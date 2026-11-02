@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { DEFAULT_ROLE_PERMISSIONS } from '@/lib/services/systemSettingsService';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  ROLE_TITLES,
+  getPermissionModuleTitle,
+  SYSTEM_PERMISSIONS,
+} from '@/lib/services/systemSettingsService';
+import { logAuditEvent } from '@/lib/services/serverAuditService';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -10,6 +16,43 @@ const NO_CACHE_HEADERS = {
   'Pragma': 'no-cache',
   'Expires': '0',
 };
+
+function resolveCaller(req: Request) {
+  const cookieHeader = req.headers.get('cookie') || '';
+  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
+  if (simMatch) {
+    try {
+      const decoded = simMatch[1].includes('%') ? decodeURIComponent(simMatch[1]) : simMatch[1];
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          id: parsed.id || null,
+          role: parsed.role || 'SUPER_ADMIN',
+          name: parsed.name || 'System Admin',
+          email: parsed.email || null,
+        };
+      }
+    } catch {}
+  }
+
+  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
+  if (realMatch) {
+    try {
+      const decoded = realMatch[1].includes('%') ? decodeURIComponent(realMatch[1]) : realMatch[1];
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          id: parsed.id || null,
+          role: parsed.role || 'SUPER_ADMIN',
+          name: parsed.name || 'System Admin',
+          email: parsed.email || null,
+        };
+      }
+    } catch {}
+  }
+
+  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
+}
 
 export async function GET() {
   try {
@@ -96,6 +139,14 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
     const admin = createAdminClient();
+    const caller = resolveCaller(req);
+
+    // Fetch previous settings for diff audit
+    const { data: oldSettings } = await admin
+      .from('system_settings')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle();
 
     const updatePayload: Record<string, unknown> = {};
     if (body.base_currency !== undefined) updatePayload.base_currency = body.base_currency;
@@ -120,6 +171,110 @@ export async function POST(req: Request) {
         },
         { status: 500, headers: NO_CACHE_HEADERS }
       );
+    }
+
+    // 1. Audit Currency / Exchange Rate Settings ONLY when they actually change
+    try {
+      const isRateChange =
+        body.exchange_rate !== undefined && oldSettings?.exchange_rate !== body.exchange_rate;
+      const isCurrencyChange =
+        body.base_currency !== undefined && oldSettings?.base_currency !== body.base_currency;
+
+      if (isRateChange || isCurrencyChange) {
+        let summary = '';
+        if (isRateChange && isCurrencyChange) {
+          summary = `Exchange Rate: ${Number(oldSettings?.exchange_rate || 0).toLocaleString()} → ${Number(body.exchange_rate).toLocaleString()} IQD/$1.00 USD | Currency: ${oldSettings?.base_currency} → ${body.base_currency}`;
+        } else if (isRateChange) {
+          summary = `Exchange Rate: ${Number(oldSettings?.exchange_rate || 0).toLocaleString()} → ${Number(body.exchange_rate).toLocaleString()} IQD/$1.00 USD`;
+        } else {
+          summary = `Base Currency: ${oldSettings?.base_currency} → ${body.base_currency}`;
+        }
+
+        await logAuditEvent({
+          action_type: 'RATE_MODIFIED',
+          category: 'FINANCE',
+          entity_type: 'system_setting',
+          entity_id: '1',
+          actor_id: caller.id,
+          actor_name: caller.name,
+          actor_email: caller.email,
+          actor_role: caller.role,
+          target_label: 'University Base Currency Exchange',
+          summary,
+          old_values: {
+            exchange_rate: oldSettings?.exchange_rate,
+            base_currency: oldSettings?.base_currency,
+          },
+          new_values: {
+            exchange_rate: data.exchange_rate,
+            base_currency: data.base_currency,
+          },
+        });
+      }
+    } catch (auditErr) {
+      console.warn('[API /api/system-settings] Currency audit notice:', auditErr);
+    }
+
+    // 2. Audit Role-Level Permissions separately with exact changed keys
+    try {
+      if (body.role_permissions && typeof body.role_permissions === 'object') {
+        const oldRolePerms = (oldSettings?.role_permissions || DEFAULT_ROLE_PERMISSIONS) as Record<string, Record<string, boolean>>;
+        const newRolePerms = body.role_permissions as Record<string, Record<string, boolean>>;
+
+        // If body.role was specified, focus on that role; otherwise inspect all roles
+        const rolesToCheck = body.role
+          ? [body.role]
+          : Array.from(new Set([...Object.keys(oldRolePerms), ...Object.keys(newRolePerms)]));
+
+        for (const roleKey of rolesToCheck) {
+          const oldMap = (oldRolePerms[roleKey] || (DEFAULT_ROLE_PERMISSIONS as Record<string, Record<string, boolean>>)[roleKey] || {}) as Record<string, boolean>;
+          const newMap = (newRolePerms[roleKey] || {}) as Record<string, boolean>;
+
+          const roleTitle = ROLE_TITLES[roleKey] || roleKey;
+          const oldValues: Record<string, boolean> = {};
+          const newValues: Record<string, boolean> = {};
+          const changePhrases: string[] = [];
+
+          const allPermKeys = Array.from(
+            new Set([
+              ...SYSTEM_PERMISSIONS.map((p) => p.key),
+              ...Object.keys(oldMap),
+              ...Object.keys(newMap),
+            ])
+          );
+
+          for (const pKey of allPermKeys) {
+            const oldVal = !!oldMap[pKey];
+            const newVal = !!newMap[pKey];
+            if (oldVal !== newVal) {
+              const moduleTitle = getPermissionModuleTitle(pKey);
+              oldValues[moduleTitle] = oldVal;
+              newValues[moduleTitle] = newVal;
+              changePhrases.push(`${newVal ? 'Enabled' : 'Disabled'} ${moduleTitle}`);
+            }
+          }
+
+          if (changePhrases.length > 0) {
+            const summary = `${roleTitle}: ${changePhrases.join('; ')}`;
+            await logAuditEvent({
+              action_type: 'PERMISSIONS_UPDATED',
+              category: 'GOVERNANCE',
+              entity_type: 'role_permissions',
+              entity_id: roleKey,
+              actor_id: caller.id,
+              actor_name: caller.name,
+              actor_email: caller.email,
+              actor_role: caller.role,
+              target_label: `Role Permissions: ${roleTitle}`,
+              summary,
+              old_values: oldValues,
+              new_values: newValues,
+            });
+          }
+        }
+      }
+    } catch (auditErr) {
+      console.warn('[API /api/system-settings] Role permissions audit notice:', auditErr);
     }
 
     return NextResponse.json(

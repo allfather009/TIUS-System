@@ -62,7 +62,7 @@ export async function getPayrollDisbursalSummary(
     if (options.startDate && options.endDate) {
       filterStartDate = options.startDate;
       filterEndDate = options.endDate;
-    } else if (options.month && options.month !== 'all') {
+    } else if (options.month && options.month !== 'all' && options.month !== 'active') {
       const [yearStr, monthStr] = options.month.split('-');
       const year = parseInt(yearStr, 10);
       const monthIdx = parseInt(monthStr, 10) - 1;
@@ -71,31 +71,72 @@ export async function getPayrollDisbursalSummary(
       filterEndDate = `${options.month}-${String(lastDay).padStart(2, '0')}`;
     }
 
-    // Build Supabase query strictly gated to coordinator-approved / paid requests
-    let query = supabase
-      .from('timesheets')
-      .select('*, teacher:users!timesheets_teacher_id_fkey!inner(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)')
-      .in('status', safeStatus);
-
-    if (filterStartDate) {
-      query = query.gte('date', filterStartDate);
-    }
-    if (filterEndDate) {
-      query = query.lte('date', filterEndDate);
-    }
-
-    query = query
-      .order('created_at', { ascending: false })
-      .order('date', { ascending: false });
-
-    const [timesheetsRes, academicRatesRes] = await Promise.all([
-      query,
+    // Build Supabase query strictly gated to coordinator-approved / paid requests.
+    // We fetch timesheets, academic rates, and registered departments concurrently.
+    const [timesheetsRes, academicRatesRes, departmentsRes] = await Promise.all([
+      supabase
+        .from('timesheets')
+        .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)')
+        .in('status', safeStatus)
+        .order('created_at', { ascending: false })
+        .order('date', { ascending: false }),
       supabase.from('academic_rates').select('title, hourly_rate, is_active'),
+      supabase.from('departments').select('id, name, code'),
     ]);
 
-    const timesheets = timesheetsRes.data;
+    const rawTimesheets = timesheetsRes.data || [];
     const error = timesheetsRes.error;
     const dbRates = (academicRatesRes.data || []) as { title: string; hourly_rate: number; is_active?: boolean }[];
+    const dbDepartments = (departmentsRes.data || []) as { id: string; name: string; code?: string }[];
+
+    // Resilient Date / Cycle Filtering:
+    // Approved requests waiting for payout must never be hidden by a strict UTC calendar-month string check.
+    const isMatchingCycleOrMonth = (ts: any) => {
+      // 1. If 'all' or no month filter, include all approved/paid requests
+      if (!options.month || options.month === 'all') return true;
+
+      // 2. If 'active' cycle filter
+      if (options.month === 'active') {
+        if (!settings.start_date || !settings.end_date) return true;
+        const startMs = new Date(settings.start_date).getTime();
+        const endMs = new Date(settings.end_date).getTime();
+        const bufferMs = 14 * 60 * 60 * 1000; // 14-hour buffer to comfortably span UTC vs GMT+3 boundaries
+        const datesToCheck = [ts.date, ts.created_at, ts.approved_at].filter(Boolean);
+        return datesToCheck.some((dStr) => {
+          const t = new Date(dStr).getTime();
+          return !isNaN(t) && t >= startMs - bufferMs && t <= endMs + bufferMs;
+        });
+      }
+
+      // 3. If explicit start/end dates specified
+      if (filterStartDate && filterEndDate) {
+        const startMs = new Date(filterStartDate).getTime();
+        const endMs = new Date(filterEndDate).getTime();
+        const bufferMs = 14 * 60 * 60 * 1000;
+        const datesToCheck = [ts.date, ts.created_at, ts.approved_at].filter(Boolean);
+        return datesToCheck.some((dStr) => {
+          const t = new Date(dStr).getTime();
+          return !isNaN(t) && t >= startMs - bufferMs && t <= endMs + bufferMs;
+        });
+      }
+
+      // 4. If month is a specific calendar month, e.g. '2026-11'
+      const targetMonth = options.month;
+      const datesToCheck = [ts.date, ts.created_at, ts.approved_at].filter(Boolean);
+      return datesToCheck.some((dStr) => {
+        const d = new Date(dStr);
+        if (isNaN(d.getTime())) return false;
+        const utcMonth = d.toISOString().slice(0, 7);
+        if (utcMonth === targetMonth) return true;
+        try {
+          const baghdadDate = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Baghdad' });
+          if (baghdadDate.slice(0, 7) === targetMonth) return true;
+        } catch {}
+        return false;
+      });
+    };
+
+    const timesheets = rawTimesheets.filter(isMatchingCycleOrMonth);
 
     if (!error && timesheets) {
       if (timesheets.length === 0) {
@@ -127,8 +168,24 @@ export async function getPayrollDisbursalSummary(
         const teacher = ts.teacher;
         if (!teacher) continue;
 
-        const deptId = teacher.department_id || 'unassigned';
-        const deptName = teacher.department?.name || 'General Academic Department';
+        // Resilient By-Department Matching:
+        // Match timesheet.department_id === dept.id, timesheet.department === dept.name/code,
+        // or fall back to teacher.department / teacher.department_id
+        let matchedDept = dbDepartments.find((d) => {
+          if (ts.department_id && d.id === ts.department_id) return true;
+          if (ts.department && (d.name.toLowerCase() === ts.department.toLowerCase() || (d.code && d.code.toLowerCase() === ts.department.toLowerCase()))) return true;
+          if (teacher.department_id && d.id === teacher.department_id) return true;
+          if (teacher.department?.id && d.id === teacher.department.id) return true;
+          if (teacher.department?.name && d.name.toLowerCase() === teacher.department.name.toLowerCase()) return true;
+          if (typeof teacher.department === 'string' && d.name.toLowerCase() === teacher.department.toLowerCase()) return true;
+          if (Array.isArray(teacher.department) && teacher.department.some((dn: string) => dn && d.name.toLowerCase() === dn.toLowerCase())) return true;
+          if (Array.isArray(teacher.departments) && teacher.departments.some((dn: string) => dn && d.name.toLowerCase() === dn.toLowerCase())) return true;
+          if (Array.isArray(teacher.department_ids) && teacher.department_ids.includes(d.id)) return true;
+          return false;
+        });
+
+        const deptId = matchedDept ? matchedDept.id : (ts.department_id || teacher.department_id || 'unassigned');
+        const deptName = matchedDept ? matchedDept.name : (ts.department || teacher.department?.name || (typeof teacher.department === 'string' ? teacher.department : '') || 'General Academic Department');
         const hours = Number(ts.hours) || 0;
         
         // Dynamically pull the actual hourly_rate associated with the staff member's academic title/role from the database
@@ -144,6 +201,12 @@ export async function getPayrollDisbursalSummary(
         } else if (!rate || isNaN(rate) || rate <= 0) {
           rate = getRateForTitle(teacher.academic_title || teacher.role, dbRates as any);
         }
+
+        // Historical Rate Locking: Prefer immutable snapshot locked_rate_iqd if present
+        const effectiveTsRate =
+          ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
+            ? Number(ts.locked_rate_iqd)
+            : rate;
 
         const isFT = teacher.employment_type === 'FULL_TIME';
 
@@ -183,7 +246,7 @@ export async function getPayrollDisbursalSummary(
             avatarInitials: initials,
             avatarBgColor: 'blue',
             contractType: isFT ? 'Full-Time' : 'Part-Time',
-            approvedRate: rate,
+            approvedRate: effectiveTsRate,
             billedHours: 0,
             calculatedGross: 0,
             requestedAt: ts.created_at,
@@ -198,7 +261,8 @@ export async function getPayrollDisbursalSummary(
 
         const teacherRow = deptGroup.teacherRows.get(teacher.id)!;
         teacherRow.billedHours += hours;
-        teacherRow.calculatedGross += hours * rate;
+        teacherRow.calculatedGross += hours * effectiveTsRate;
+        teacherRow.approvedRate = effectiveTsRate;
         teacherRow.timesheetIds.push(ts.id);
         if (!teacherRow.submittedByName && submitterName) {
           teacherRow.submittedByName = submitterName;
@@ -217,6 +281,8 @@ export async function getPayrollDisbursalSummary(
           approvedAt: ts.approved_at || ts.updated_at,
           submittedByName: submitterName,
           approvedByName,
+          lockedRateIQD: ts.locked_rate_iqd != null ? Number(ts.locked_rate_iqd) : null,
+          lockedExchangeRate: ts.locked_exchange_rate != null ? Number(ts.locked_exchange_rate) : null,
         };
         teacherRow.timesheetEntries.push(breakdownEntry);
 
@@ -308,9 +374,10 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
   try {
     const supabase = createClient();
     const settings = await getPayrollSettings();
+    const activeCycleLabel = formatCycleDates(settings.start_date, settings.end_date);
 
     // Query dates of timesheets strictly restricted to approved/paid states
-    let query = supabase.from('timesheets').select('date');
+    let query = supabase.from('timesheets').select('date, created_at, approved_at');
     if (status === 'PAID') {
       query = query.eq('status', 'PAID');
     } else if (status === 'APPROVED') {
@@ -321,15 +388,39 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
     }
     const { data: timesheets } = await query;
 
+    const startMs = settings.start_date ? new Date(settings.start_date).getTime() : 0;
+    const endMs = settings.end_date ? new Date(settings.end_date).getTime() : 0;
+    const bufferMs = 14 * 60 * 60 * 1000;
+
+    let activeCount = 0;
     const monthMap = new Map<string, number>();
     let totalCount = 0;
 
     if (timesheets) {
       for (const t of timesheets) {
-        if (!t.date) continue;
-        const key = t.date.slice(0, 7); // 'YYYY-MM'
-        monthMap.set(key, (monthMap.get(key) || 0) + 1);
         totalCount++;
+
+        // Check if falls within active cycle
+        const dates = [t.date, t.created_at, t.approved_at].filter(Boolean);
+        const inActive = startMs && endMs && dates.some((dStr) => {
+          const ms = new Date(dStr).getTime();
+          return !isNaN(ms) && ms >= startMs - bufferMs && ms <= endMs + bufferMs;
+        });
+        if (inActive) activeCount++;
+
+        // Add to month map with Iraq/local timezone awareness
+        const primaryDate = t.date || t.created_at || t.approved_at;
+        if (primaryDate) {
+          const d = new Date(primaryDate);
+          if (!isNaN(d.getTime())) {
+            let key = d.toISOString().slice(0, 7);
+            try {
+              const bgDate = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Baghdad' });
+              if (bgDate && bgDate.length >= 7) key = bgDate.slice(0, 7);
+            } catch {}
+            monthMap.set(key, (monthMap.get(key) || 0) + 1);
+          }
+        }
       }
     }
 
@@ -337,13 +428,20 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
     if (settings.end_date) {
       const activeKey = settings.end_date.slice(0, 7);
       if (!monthMap.has(activeKey)) {
-        monthMap.set(activeKey, 0);
+        monthMap.set(activeKey, activeCount);
       }
     }
 
     const options: HistoricalCycleOption[] = [
       {
-        label: 'All Cycles',
+        label: activeCycleLabel,
+        value: 'active',
+        startDate: settings.start_date,
+        endDate: settings.end_date,
+        count: activeCount,
+      },
+      {
+        label: 'All Active Approved',
         value: 'all',
         startDate: '',
         endDate: '',

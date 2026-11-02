@@ -73,13 +73,20 @@ export function printCashSlipsWindow(
                 <div class="sub-title">Official Cash Disbursal Record</div>
               </div>
             </div>
-            <div class="header-right">
-              <div class="staff-name">${row.name}</div>
-              <div class="staff-dept">${row.departmentName || 'Computer Engineering'}</div>
-            </div>
+            <div class="header-badge">Envelope Cash Disbursal Slip</div>
           </div>
 
           <div class="body">
+            <!-- 1. Top Prominent Name Box (Orange Box) -->
+            <div class="recipient-box">
+              <div class="recipient-name">${row.name}</div>
+              <div class="recipient-dept">${row.departmentName || 'Computer Engineering'}</div>
+            </div>
+
+            <!-- 2. Total Payment Amount Box (Blue Box - placed directly underneath Name box) -->
+            ${amountHtml}
+
+            <!-- 3. Shifted Metadata Detail Rows (Moved down below payment amount) -->
             <div class="meta-strip">
               <div class="meta-item">
                 <span class="meta-label">Contract Type &amp; Rate:</span>
@@ -94,7 +101,7 @@ export function printCashSlipsWindow(
                 <span class="meta-value">${printDate}</span>
               </div>
             </div>
-            <div class="meta-strip" style="margin-top: 4px; font-size: 10px;">
+            <div class="meta-strip meta-strip-sub">
               <div class="meta-item">
                 <span class="meta-label">Submitted By (HoD):</span>
                 <span class="meta-value">${row.submittedByName || 'Head of Department'}</span>
@@ -104,8 +111,6 @@ export function printCashSlipsWindow(
                 <span class="meta-value font-bold" style="color: #047857;">${row.approvedByName || 'Academic Coordinator'}</span>
               </div>
             </div>
-
-            ${amountHtml}
           </div>
         </div>
       </div>
@@ -157,7 +162,7 @@ export function printCashSlipsWindow(
             border-bottom: 1.5px solid #cbd5e1;
             padding-bottom: 8px;
             display: flex;
-            align-items: flex-start;
+            align-items: center;
             justify-content: space-between;
           }
           .header-left {
@@ -165,26 +170,38 @@ export function printCashSlipsWindow(
             align-items: center;
             gap: 12px;
           }
-          .header-right {
-            text-align: right;
-            display: flex;
-            flex-direction: column;
-            align-items: flex-end;
-            max-width: 50%;
+          .header-badge {
+            font-size: 10px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: #475569;
+            background: #f1f5f9;
+            padding: 4px 10px;
+            border-radius: 9999px;
+            border: 1px solid #e2e8f0;
           }
-          .staff-name {
-            font-size: 20px;
+          .recipient-box {
+            border: 2px solid #cbd5e1;
+            border-radius: 12px;
+            padding: 10px 14px;
+            background-color: #f8fafc;
+            text-align: center;
+            margin-top: 4px;
+            margin-bottom: 2px;
+          }
+          .recipient-name {
+            font-size: 22px;
             font-weight: 800;
-            color: #111827;
+            color: #0f172a;
             letter-spacing: -0.3px;
             line-height: 1.15;
           }
-          .staff-dept {
-            font-size: 14px;
+          .recipient-dept {
+            font-size: 13px;
             font-weight: 600;
-            color: #4b5563;
-            line-height: 1.25;
-            margin-top: 2px;
+            color: #475569;
+            margin-top: 3px;
           }
           .tiu-logo {
             width: 40px;
@@ -210,11 +227,13 @@ export function printCashSlipsWindow(
             font-weight: 600;
           }
           .body {
-            padding: 4px 0;
-            margin-top: 24px;
+            padding: 2px 0;
+            margin-top: 6px;
             display: flex;
             flex-direction: column;
             gap: 6px;
+            flex: 1;
+            justify-content: center;
           }
           .meta-strip {
             display: flex;
@@ -222,9 +241,13 @@ export function printCashSlipsWindow(
             align-items: center;
             font-size: 11px;
             background: #f8fafc;
-            padding: 6px 12px;
+            padding: 6px 14px;
             border-radius: 8px;
-            border: 1px solid #f1f5f9;
+            border: 1px solid #e2e8f0;
+          }
+          .meta-strip-sub {
+            padding: 5px 14px;
+            font-size: 10.5px;
           }
           .meta-item {
             display: flex;
@@ -243,11 +266,10 @@ export function printCashSlipsWindow(
             font-weight: 700;
           }
           .amount-box {
-            margin-top: 2px;
             background-color: #fef3c7;
-            border: 1.5px solid #fde68a;
-            border-radius: 8px;
-            padding: 6px 14px;
+            border: 2px solid #fde68a;
+            border-radius: 10px;
+            padding: 8px 16px;
           }
           .amount-row {
             display: flex;
@@ -255,10 +277,11 @@ export function printCashSlipsWindow(
             align-items: center;
           }
           .amount-label {
-            font-size: 10px;
+            font-size: 11px;
             font-weight: 800;
             color: #78350f;
             letter-spacing: 0.5px;
+            text-transform: uppercase;
           }
           .amount-values {
             display: flex;
@@ -266,18 +289,20 @@ export function printCashSlipsWindow(
             gap: 8px;
           }
           .amount-usd {
-            font-size: 16px;
+            font-size: 20px;
             font-weight: 900;
-            color: #540225;
+            color: #700c2f;
           }
           .amount-iqd {
-            font-size: 12px;
+            font-size: 13px;
             font-weight: 700;
             color: #78350f;
           }
           .amount-iqd-only {
-            font-size: 18px;
+            font-size: 22px;
             font-weight: 900;
+            color: #700c2f;
+          }
             color: #540225;
           }
           .rate-note {

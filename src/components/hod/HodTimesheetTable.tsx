@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Timesheet } from '@/types/database';
+import { createClient } from '@/lib/supabase/client';
 import {
   Search,
   CheckCircle2,
@@ -11,11 +12,9 @@ import {
   CheckCheck,
   MoreVertical,
   Eye,
-  Clock,
   Building2,
   Send,
-  AlertCircle,
-  HelpCircle,
+  RotateCcw,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -29,16 +28,120 @@ interface HodTimesheetTableProps {
   timesheets: Timesheet[];
   onEdit: (timesheet: Timesheet) => void;
   onDelete: (id: string) => void;
+  onResubmit?: (timesheet: Timesheet) => void;
 }
+
+interface CourseCatalogItem {
+  code: string;
+  name: string;
+  stage: string;
+  fullTitle: string;
+}
+
+// Built-in static catalog for instant resolution without network delay
+const STATIC_COURSES: Record<string, CourseCatalogItem> = {
+  DENT101: { code: 'DENT101', name: 'Dental Anatomy & Morphology', stage: 'Stage 1', fullTitle: 'DENT101: Dental Anatomy & Morphology (Stage 1)' },
+  DENT105: { code: 'DENT105', name: 'Oral Biology & Histology', stage: 'Stage 1', fullTitle: 'DENT105: Oral Biology & Histology (Stage 1)' },
+  DENT201: { code: 'DENT201', name: 'Operative Dentistry I', stage: 'Stage 2', fullTitle: 'DENT201: Operative Dentistry I (Stage 2)' },
+  DENT206: { code: 'DENT206', name: 'Dental Materials & Technology', stage: 'Stage 2', fullTitle: 'DENT206: Dental Materials & Technology (Stage 2)' },
+  DENT301: { code: 'DENT301', name: 'Oral Pathology & Diagnostics', stage: 'Stage 3', fullTitle: 'DENT301: Oral Pathology & Diagnostics (Stage 3)' },
+  DENT305: { code: 'DENT305', name: 'Prosthodontics Pre-clinical', stage: 'Stage 3', fullTitle: 'DENT305: Prosthodontics Pre-clinical (Stage 3)' },
+  DENT401: { code: 'DENT401', name: 'Periodontology & Oral Surgery', stage: 'Stage 4', fullTitle: 'DENT401: Periodontology & Oral Surgery (Stage 4)' },
+  IT101: { code: 'IT101', name: 'Fundamentals of Information Technology', stage: 'Stage 1', fullTitle: 'IT101: Fundamentals of Information Technology (Stage 1)' },
+  IT104: { code: 'IT104', name: 'Web Development Fundamentals', stage: 'Stage 1', fullTitle: 'IT104: Web Development Fundamentals (Stage 1)' },
+  IT201: { code: 'IT201', name: 'Data Communications & Networking', stage: 'Stage 2', fullTitle: 'IT201: Data Communications & Networking (Stage 2)' },
+  IT205: { code: 'IT205', name: 'Database Administration', stage: 'Stage 2', fullTitle: 'IT205: Database Administration (Stage 2)' },
+  IT301: { code: 'IT301', name: 'Cloud Computing Infrastructure', stage: 'Stage 3', fullTitle: 'IT301: Cloud Computing Infrastructure (Stage 3)' },
+  IT306: { code: 'IT306', name: 'Cybersecurity Fundamentals', stage: 'Stage 3', fullTitle: 'IT306: Cybersecurity Fundamentals (Stage 3)' },
+  IT401: { code: 'IT401', name: 'Enterprise Network Architecture', stage: 'Stage 4', fullTitle: 'IT401: Enterprise Network Architecture (Stage 4)' },
+  CE101: { code: 'CE101', name: 'Introduction to Computer Engineering', stage: 'Stage 1', fullTitle: 'CE101: Introduction to Computer Engineering (Stage 1)' },
+  CE102: { code: 'CE102', name: 'Computer Programming I (C++)', stage: 'Stage 1', fullTitle: 'CE102: Computer Programming I (C++) (Stage 1)' },
+  CE201: { code: 'CE201', name: 'Digital Logic Design & Systems', stage: 'Stage 2', fullTitle: 'CE201: Digital Logic Design & Systems (Stage 2)' },
+  CE205: { code: 'CE205', name: 'Object-Oriented Programming (Java)', stage: 'Stage 2', fullTitle: 'CE205: Object-Oriented Programming (Java) (Stage 2)' },
+  CE301: { code: 'CE301', name: 'Advanced Data Structures & Algorithms', stage: 'Stage 3', fullTitle: 'CE301: Advanced Data Structures & Algorithms (Stage 3)' },
+  CE302: { code: 'CE302', name: 'Database Management Systems', stage: 'Stage 3', fullTitle: 'CE302: Database Management Systems (Stage 3)' },
+  CE308: { code: 'CE308', name: 'Computer Networks & Protocols', stage: 'Stage 3', fullTitle: 'CE308: Computer Networks & Protocols (Stage 3)' },
+  CE401: { code: 'CE401', name: 'Operating Systems & Architecture', stage: 'Stage 4', fullTitle: 'CE401: Operating Systems & Architecture (Stage 4)' },
+  CE409: { code: 'CE409', name: 'Artificial Intelligence & Machine Learning', stage: 'Stage 4', fullTitle: 'CE409: Artificial Intelligence & Machine Learning (Stage 4)' },
+};
 
 export function HodTimesheetTable({
   timesheets,
   onEdit,
   onDelete,
+  onResubmit,
 }: HodTimesheetTableProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
   const [selectedForDetails, setSelectedForDetails] = useState<Timesheet | null>(null);
+  const [dynamicCourses, setDynamicCourses] = useState<Record<string, CourseCatalogItem>>({});
+
+  // Fetch full courses and stages catalog from Supabase
+  useEffect(() => {
+    let isCancelled = false;
+    async function loadCatalog() {
+      try {
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from('courses')
+          .select('id, code, course_code, name, course_name, stage_id, stages:stages(name, level)');
+
+        if (!error && data && !isCancelled) {
+          const map: Record<string, CourseCatalogItem> = {};
+          for (const item of data) {
+            const code = (item.code || item.course_code || '').trim().toUpperCase();
+            const name = (item.course_name || item.name || '').trim();
+            const stageObj = (item as any).stages;
+            const stageStr = stageObj?.name || (stageObj?.level ? `Stage ${stageObj.level}` : '');
+            if (code) {
+              map[code] = {
+                code,
+                name,
+                stage: stageStr,
+                fullTitle: `${code}: ${name}${stageStr ? ` (${stageStr})` : ''}`,
+              };
+            }
+          }
+          setDynamicCourses(map);
+        }
+      } catch (err) {
+        console.error('[HodTimesheetTable] Error loading courses catalog:', err);
+      }
+    }
+
+    loadCatalog();
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
+
+  // Helper: Resolve clean Course Title & Stage without [Rejected by...] corruption
+  const resolveCourseInfo = (ts: Timesheet) => {
+    const code = (ts.course_code || '').trim().toUpperCase();
+    const matched = dynamicCourses[code] || STATIC_COURSES[code];
+
+    if (matched) {
+      return {
+        code: matched.code,
+        title: `${matched.name}${matched.stage ? ` (${matched.stage})` : ''}`,
+        fullTitle: matched.fullTitle,
+      };
+    }
+
+    // Fallback: Strip any bracketed rejection tags from course_activity or notes
+    const raw = (ts.course_activity || ts.notes || 'Instructional Extra Session')
+      .replace(/\[Rejected by (?:Coordinator|HoD):[^\]]*\]/gi, '')
+      .trim();
+
+    // Strip course code prefix if duplicate
+    const cleanTitle = raw.replace(new RegExp(`^${code}:?\\s*`, 'i'), '').trim() || 'Instructional Extra Session';
+
+    return {
+      code: code || 'GEN',
+      title: cleanTitle,
+      fullTitle: `${code || 'GEN'}: ${cleanTitle}`,
+    };
+  };
 
   // Filter and sort timesheets (newest on top)
   const filtered = useMemo(() => {
@@ -106,8 +209,8 @@ export function HodTimesheetTable({
     };
   }, [timesheets]);
 
-  // Helper for status badge
-  const renderStatusBadge = (status: string, notes?: string | null) => {
+  // Helper for status badge & real coordinator feedback
+  const renderStatusBadge = (status: string, rejectionReason?: string | null) => {
     switch (status) {
       case 'PENDING':
       case 'PENDING_HOD_APPROVAL':
@@ -128,17 +231,28 @@ export function HodTimesheetTable({
         );
       case 'REJECTED':
       case 'REJECTED_BY_HOD':
-      case 'REJECTED_BY_COORDINATOR':
+      case 'REJECTED_BY_COORDINATOR': {
+        const feedback = rejectionReason && rejectionReason.trim().length > 0 ? rejectionReason.trim() : null;
         return (
-          <span
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 text-rose-800 text-[11px] font-bold border border-rose-200 shadow-2xs group relative cursor-help"
-            title={notes || 'Request rejected by Academic Coordinator.'}
-          >
-            <XCircle className="w-3.5 h-3.5 text-rose-600" />
-            <span>Rejected by Coordinator</span>
-            {notes && <HelpCircle className="w-3 h-3 text-rose-400" />}
-          </span>
+          <div className="flex flex-col gap-1 items-start text-left">
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 text-rose-800 text-[11px] font-bold border border-rose-200 shadow-2xs cursor-help"
+              title={feedback ? `Coordinator Feedback: ${feedback}` : 'Request rejected by Academic Coordinator.'}
+            >
+              <XCircle className="w-3.5 h-3.5 text-rose-600" />
+              <span>Rejected by Coordinator</span>
+            </span>
+            {feedback && (
+              <span
+                className="text-[10px] text-rose-700 max-w-[210px] truncate font-medium bg-rose-50/70 px-2 py-0.5 rounded border border-rose-200"
+                title={feedback}
+              >
+                Feedback: {feedback}
+              </span>
+            )}
+          </div>
         );
+      }
       case 'PAID':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 text-[11px] font-bold border border-indigo-200">
@@ -239,8 +353,9 @@ export function HodTimesheetTable({
         </div>
       </div>
 
-      {/* Outbox Table */}
+      {/* Outbox Table Card */}
       <div className="bg-white rounded-2xl shadow-xs border border-slate-100 overflow-hidden">
+        {/* Table Header Summary */}
         <div className="p-4 px-6 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Send className="w-4 h-4 text-[#540225]" />
@@ -254,23 +369,23 @@ export function HodTimesheetTable({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Sticky Table Wrapper */}
+        <div className="relative overflow-x-auto max-h-[720px]">
           <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-[#eff4ff]/60 border-b border-slate-100 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-                <th className="py-3 px-6">Faculty Member</th>
-                <th className="py-3 px-4">Course &amp; Code</th>
-                <th className="py-3 px-4">Hours Breakdown</th>
-                <th className="py-3 px-4">Department</th>
-                <th className="py-3 px-4">Submission Date</th>
-                <th className="py-3 px-4">Coordinator Status</th>
-                <th className="py-3 px-6 text-right">Actions</th>
+            <thead className="sticky top-0 z-10 bg-[#eff4ff] border-b border-slate-200 shadow-2xs">
+              <tr className="text-[11px] uppercase tracking-wider text-slate-500 font-bold">
+                <th className="py-3.5 px-6 whitespace-nowrap min-w-[200px]">STAFF MEMBER</th>
+                <th className="py-3.5 px-4 whitespace-nowrap min-w-[220px]">COURSE &amp; STAGE</th>
+                <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">HOURS BREAKDOWN</th>
+                <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">DEPARTMENT</th>
+                <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">DATE COMPLETED</th>
+                <th className="py-3.5 px-6 whitespace-nowrap min-w-[200px] text-right">WORKFLOW STATUS &amp; ACTION</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                  <td colSpan={6} className="py-12 text-center text-slate-400">
                     No submitted request records found for this filter.
                   </td>
                 </tr>
@@ -279,13 +394,14 @@ export function HodTimesheetTable({
                   const teacher = ts.teacher;
                   const isPaid = ts.status === 'PAID';
                   const isPending = ts.status === 'PENDING' || ts.status === 'PENDING_HOD_APPROVAL';
+                  const courseInfo = resolveCourseInfo(ts);
                   const initials = teacher?.name
                     ? teacher.name.split(' ').map((n) => n[0]).join('').slice(0, 2)
                     : 'FA';
 
                   return (
                     <tr key={ts.id} className="hover:bg-[#f8f9ff] transition-colors group">
-                      {/* Faculty Avatar & Details */}
+                      {/* 1. Staff Member Avatar & Details */}
                       <td className="py-3.5 px-6">
                         <div className="flex items-center gap-3">
                           {teacher?.avatar_url ? (
@@ -311,42 +427,42 @@ export function HodTimesheetTable({
                         </div>
                       </td>
 
-                      {/* Course & Code */}
+                      {/* 2. Course & Stage (Zero [Rejected by...] & No duplicate Theoretical text) */}
                       <td className="py-3.5 px-4 max-w-xs">
-                        <div className="space-y-1">
+                        <div className="flex flex-col gap-1 max-w-[220px]">
                           <div className="flex items-center gap-1.5">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold border font-mono ${getCourseBadgeColor(
-                                ts.course_code
+                                courseInfo.code
                               )}`}
                             >
-                              {ts.course_code || 'GEN'}
-                            </span>
-                            <span className="text-[11px] text-slate-500 font-medium truncate">
-                              {ts.session_type || 'Instructional Extra Session'}
+                              {courseInfo.code}
                             </span>
                           </div>
-                          <p className="text-slate-700 leading-snug line-clamp-1">
-                            {ts.notes || ts.course_activity || 'Extra teaching session'}
+                          <p
+                            className="text-slate-800 font-semibold text-xs leading-snug line-clamp-2"
+                            title={courseInfo.fullTitle}
+                          >
+                            {courseInfo.title}
                           </p>
                         </div>
                       </td>
 
-                      {/* Hours Breakdown */}
+                      {/* 3. Hours Breakdown (Clean theoretical + practical exclusive to this column) */}
                       <td className="py-3.5 px-4">
                         <div className="flex flex-col gap-0.5">
-                          <span className="inline-block px-2.5 py-0.5 rounded-md bg-pink-50 text-[#540225] border border-pink-200 font-headline font-extrabold text-xs">
+                          <span className="inline-block px-2.5 py-0.5 rounded-md bg-pink-50 text-[#540225] border border-pink-200 font-headline font-extrabold text-xs w-fit">
                             {Number(ts.hours).toFixed(1)} hrs total
                           </span>
-                          {ts.session_type && ts.session_type.includes('Theoretical') && (
-                            <span className="text-[10px] text-slate-400">
+                          {ts.session_type && (
+                            <span className="text-[10px] text-slate-400 font-medium leading-tight">
                               {ts.session_type}
                             </span>
                           )}
                         </div>
                       </td>
 
-                      {/* Department */}
+                      {/* 4. Department */}
                       <td className="py-3.5 px-4">
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium text-[11px]">
                           <Building2 className="w-3 h-3 text-slate-400" />
@@ -354,7 +470,7 @@ export function HodTimesheetTable({
                         </span>
                       </td>
 
-                      {/* Submission Date */}
+                      {/* 5. Date Completed */}
                       <td className="py-3.5 px-4">
                         <div className="flex flex-col">
                           <span className="font-semibold text-slate-800">
@@ -370,59 +486,78 @@ export function HodTimesheetTable({
                         </div>
                       </td>
 
-                      {/* Coordinator Status */}
-                      <td className="py-3.5 px-4">{renderStatusBadge(ts.status, ts.notes)}</td>
+                      {/* 6. Workflow Status & Action (Uniform row height, clean status badge + single-line feedback, 3-dot menu) */}
+                      <td className="py-3.5 px-6 pr-6 text-right">
+                        <div className="flex items-center justify-between gap-3">
+                          {/* Left: Status Badge & Single-Line Feedback */}
+                          <div className="text-left shrink-0">
+                            {renderStatusBadge(ts.status, ts.rejection_reason)}
+                          </div>
 
-                      {/* Actions */}
-                      <td className="py-3.5 px-6 text-right">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <button
-                              type="button"
-                              className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer outline-none"
-                              title="Actions"
-                            >
-                              <MoreVertical className="w-4 h-4" />
-                            </button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-44">
-                            <DropdownMenuItem
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedForDetails(ts);
-                              }}
-                              className="gap-2 cursor-pointer font-medium text-xs text-slate-700"
-                            >
-                              <Eye className="w-4 h-4 text-slate-500" /> View Details
-                            </DropdownMenuItem>
+                          {/* Right: 3-Dot Action Menu */}
+                          <div className="shrink-0 ml-auto">
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <button
+                                  type="button"
+                                  className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer outline-none"
+                                  title="Actions"
+                                >
+                                  <MoreVertical className="w-4 h-4" />
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-52">
+                                {ts.status === 'REJECTED' && onResubmit && (
+                                  <DropdownMenuItem
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onResubmit(ts);
+                                    }}
+                                    className="gap-2 cursor-pointer font-bold text-xs text-amber-700 focus:text-amber-800 focus:bg-amber-50"
+                                  >
+                                    <RotateCcw className="w-4 h-4 text-amber-600" /> Revise &amp; Resubmit
+                                  </DropdownMenuItem>
+                                )}
 
-                            {isPending && (
-                              <DropdownMenuItem
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onEdit(ts);
-                                }}
-                                disabled={isPaid}
-                                className="gap-2 cursor-pointer font-medium text-xs text-slate-700 disabled:opacity-40"
-                              >
-                                <Edit2 className="w-4 h-4 text-slate-500" /> Edit Request
-                              </DropdownMenuItem>
-                            )}
+                                <DropdownMenuItem
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedForDetails(ts);
+                                  }}
+                                  className="gap-2 cursor-pointer font-medium text-xs text-slate-700"
+                                >
+                                  <Eye className="w-4 h-4 text-slate-500" /> View Submission Details
+                                </DropdownMenuItem>
 
-                            {isPending && (
-                              <DropdownMenuItem
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onDelete(ts.id);
-                                }}
-                                disabled={isPaid}
-                                className="gap-2 cursor-pointer font-medium text-xs text-rose-600 focus:text-rose-700 focus:bg-rose-50 disabled:opacity-40"
-                              >
-                                <Trash2 className="w-4 h-4 text-rose-500" /> Delete Request
-                              </DropdownMenuItem>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                                {isPending && (
+                                  <DropdownMenuItem
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onEdit(ts);
+                                    }}
+                                    disabled={isPaid}
+                                    className="gap-2 cursor-pointer font-medium text-xs text-slate-700 disabled:opacity-40"
+                                  >
+                                    <Edit2 className="w-4 h-4 text-slate-500" /> Edit Request
+                                  </DropdownMenuItem>
+                                )}
+
+                                {isPending && (
+                                  <DropdownMenuItem
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onDelete(ts.id);
+                                    }}
+                                    disabled={isPaid}
+                                    className="gap-2 cursor-pointer font-medium text-xs text-rose-600 focus:text-rose-700 focus:bg-rose-50 disabled:opacity-40"
+                                  >
+                                    <Trash2 className="w-4 h-4 text-rose-500" /> Cancel Request
+                                  </DropdownMenuItem>
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          </div>
+                        </div>
                       </td>
                     </tr>
                   );

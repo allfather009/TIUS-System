@@ -61,8 +61,7 @@ export function Sidebar({
   const currentRole =
     session.user?.role ||
     session.role ||
-    activeRole ||
-    (typeof window !== 'undefined' ? localStorage.getItem('tius_session_role') : null);
+    activeRole;
 
   const isSuperAdminUser =
     !session.isSimulating &&
@@ -105,7 +104,11 @@ export function Sidebar({
   const canManageRates = session.hasPermission?.('can_manage_rates') ?? false;
   const canExportPayroll = session.hasPermission?.('can_export_payroll') ?? false;
   const canAuditLogs = session.hasPermission?.('can_audit_logs') ?? false;
-  const canManageStructure = session.hasPermission?.('can_manage_structure') ?? false;
+  const canManageStructure =
+    currentRole === 'SUPER_ADMIN' ||
+    currentRole === 'IT_ADMIN' ||
+    currentRole === 'COORDINATOR' ||
+    (session.hasPermission?.('can_manage_structure') ?? false);
   const canManageSettings = session.hasPermission?.('can_manage_settings') ?? false;
   const canBatchImport = session.hasPermission?.('can_batch_import') ?? false;
   const canViewCurrency = session.hasPermission?.('can_view_currency_settings') ?? false;

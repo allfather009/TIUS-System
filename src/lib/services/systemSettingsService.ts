@@ -8,6 +8,77 @@ export interface PermissionDefinition {
   route?: string;
 }
 
+export const ROLE_TITLES: Record<string, string> = {
+  SUPER_ADMIN: 'Super Administrator',
+  IT_ADMIN: 'IT Support Admin',
+  DEAN: 'Dean',
+  VICE_DEAN: 'Vice Dean',
+  HOD: 'Head of Department',
+  COORDINATOR: 'Academic Coordinator',
+  ACCOUNTANT: 'Finance & Payroll',
+  TEACHER: 'Teacher / Faculty',
+};
+
+export function getPermissionModuleTitle(key: string): string {
+  const clean = key.toLowerCase().trim();
+  if (
+    clean === 'can_export_payroll' ||
+    clean === 'reports_analytics' ||
+    clean === 'can_view_reports' ||
+    clean === 'reports'
+  ) {
+    return 'Reports & Analytics (/admin/reports)';
+  }
+  if (clean === 'can_manage_roles' || clean === 'can_edit_roles' || clean === 'roles') {
+    return 'Manage User Roles (/admin/roles)';
+  }
+  if (clean === 'can_manage_rates' || clean === 'can_edit_rates' || clean === 'rates') {
+    return 'Academic Rates (/admin/rates)';
+  }
+  if (clean === 'can_manage_structure' || clean === 'structure') {
+    return 'Academic Structure (/admin/structure)';
+  }
+  if (clean === 'can_manage_settings' || clean === 'settings') {
+    return 'System & Currency Settings (/admin/settings)';
+  }
+  if (clean === 'can_audit_logs' || clean === 'can_view_audit' || clean === 'audit') {
+    return 'Audit Logs (/admin/audit)';
+  }
+  if (clean === 'can_batch_import' || clean === 'can_import_data' || clean === 'import') {
+    return 'Batch Import Data (/admin/import)';
+  }
+  if (clean === 'can_view_finance' || clean === 'finance') {
+    return 'Payroll & Finance Portal (/finance)';
+  }
+  if (clean === 'can_view_payment_archive' || clean === 'archive') {
+    return 'Payment Archive (/finance/archive)';
+  }
+  if (clean === 'can_export_csv') {
+    return 'Export Payroll to CSV';
+  }
+  if (clean === 'can_generate_payroll_report') {
+    return 'Generate Payroll Report';
+  }
+  if (clean === 'can_lock_cycles') {
+    return 'Payroll Cycle Settings & Lockout';
+  }
+  if (clean === 'can_view_currency_settings') {
+    return 'Currency Settings';
+  }
+  if (clean === 'can_manage_currency' || clean === 'can_edit_exchange_rate') {
+    return 'Manage Currency & Rates';
+  }
+  if (clean === 'can_view_all_departments') {
+    return 'View All Departments';
+  }
+
+  const def = SYSTEM_PERMISSIONS.find((p) => p.key === key);
+  if (def) {
+    return def.route ? `${def.label} (${def.route})` : def.label;
+  }
+  return key;
+}
+
 export const SYSTEM_PERMISSIONS: PermissionDefinition[] = [
   // Admin Portal Modules
   {
@@ -134,7 +205,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
   IT_ADMIN: {
     can_manage_roles: true,
     can_manage_rates: false,
-    can_manage_structure: false,
+    can_manage_structure: true,
     can_manage_settings: false,
     can_audit_logs: false,
     can_batch_import: false,
@@ -185,7 +256,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
   COORDINATOR: {
     can_manage_roles: false,
     can_manage_rates: false,
-    can_manage_structure: false,
+    can_manage_structure: true,
     can_manage_settings: false,
     can_audit_logs: false,
     can_batch_import: false,
@@ -375,6 +446,20 @@ export async function updateSystemSettings(settings: Partial<SystemSettings>): P
       return false;
     }
     const json = await res.json();
+
+    // Immediately clear/synchronize any client-side cached exchange rates
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem('tius_exchange_rate');
+        localStorage.removeItem('tius_system_settings');
+        localStorage.removeItem('tius_currency_settings');
+        if (settings.exchange_rate !== undefined) {
+          localStorage.setItem('tius_exchange_rate', String(settings.exchange_rate));
+        }
+        window.dispatchEvent(new CustomEvent('tius_currency_settings_updated', { detail: settings }));
+      } catch {}
+    }
+
     return Boolean(json.success);
   } catch (err) {
     console.error('Error updating system settings:', err);
@@ -402,9 +487,17 @@ export async function updateRolePermissions(
       },
     };
 
-    return await updateSystemSettings({
-      role_permissions: updatedRolePerms,
+    const res = await fetch('/api/system-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role,
+        role_permissions: updatedRolePerms,
+      }),
     });
+    if (!res.ok) return false;
+    const json = await res.json();
+    return Boolean(json.success);
   } catch (err) {
     console.error('Error saving role permissions:', err);
     return false;

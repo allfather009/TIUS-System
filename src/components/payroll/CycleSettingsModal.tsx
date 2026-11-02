@@ -20,6 +20,7 @@ import {
   formatCycleDates,
   getDayOrdinal,
 } from '@/lib/services/payrollSettingsService';
+import { getTIUPayrollCyclePresets, TIUPayrollPresetBox } from '@/lib/utils';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
 
 interface CycleSettingsModalProps {
@@ -50,15 +51,20 @@ export function CycleSettingsModal({
     }));
   }, []);
 
+  // 100% Dynamic 3 TIU Payroll Cycle Presets [Previous Cycle, Current Cycle, Next Cycle]
+  const cyclePresets: TIUPayrollPresetBox[] = useMemo(() => {
+    return getTIUPayrollCyclePresets(new Date());
+  }, []);
+
   // Sync state whenever modal opens or settings change
   useEffect(() => {
     if (isOpen && settings) {
       const isAuto = settings.auto_lock ?? true;
-      const day = settings.auto_cycle_day ?? 25;
+      const day = settings.auto_cycle_day ?? 26;
       setAutoLock(isAuto);
       setAutoCycleDay(day);
       if (isAuto) {
-        const auto = computeAutoCycleDates(day);
+        const auto = computeAutoCycleDates(day, new Date());
         setStartDate(auto.startDate);
         setEndDate(auto.endDate);
       } else {
@@ -77,7 +83,7 @@ export function CycleSettingsModal({
     const nextAuto = !autoLock;
     setAutoLock(nextAuto);
     if (nextAuto) {
-      const auto = computeAutoCycleDates(autoCycleDay);
+      const auto = computeAutoCycleDates(undefined, new Date());
       setStartDate(auto.startDate);
       setEndDate(auto.endDate);
     }
@@ -205,7 +211,7 @@ export function CycleSettingsModal({
                   </label>
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Automatically aligns the billing window from the {getDayOrdinal(autoCycleDay)} of the previous month to the {getDayOrdinal(autoCycleDay)} of the current month.
+                  Automatically advances the active payroll cycle on the first Sunday after each month&apos;s last Thursday (TIU Official Calendar).
                 </p>
               </div>
 
@@ -227,31 +233,72 @@ export function CycleSettingsModal({
               </button>
             </div>
 
-            {/* When toggle is active: Reveal Cycle Rollover Day Dropdown */}
+            {/* When toggle is active: Display Active TIU Rolling Indicator */}
             {autoLock && (
-              <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in slide-in-from-top-1 duration-200">
-                <div className="space-y-0.5">
-                  <label htmlFor="cycle-rollover-day" className="block text-xs font-bold text-slate-800">
-                    Cycle Rollover Day
-                  </label>
-                  <span className="text-[11px] text-slate-500">
-                    Select monthly rollover boundary (1 through 31)
+              <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-600 bg-emerald-50/60 -mx-4 -mb-4 px-4 py-2.5 rounded-b-2xl border-t border-emerald-100/80 animate-in fade-in duration-200">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="font-bold text-emerald-950 text-[11px]">
+                    Automatic TIU Calendar Sync Active
                   </span>
                 </div>
-
-                <div className="min-w-[150px]">
-                  <CustomSelect
-                    id="cycle-rollover-day"
-                    value={String(autoCycleDay)}
-                    onChange={(val) => handleCycleDayChange(Number(val))}
-                    options={cycleDayOptions}
-                    placeholder="Select Day..."
-                    searchable={false}
-                    triggerClassName="h-10"
-                  />
-                </div>
+                <span className="text-[10px] font-mono text-emerald-850 bg-emerald-100/60 px-2 py-0.5 rounded-md font-semibold">
+                  Advances on First Sunday
+                </span>
               </div>
             )}
+          </div>
+
+          {/* Quick TIU Institutional Cycle Presets */}
+          <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-[#540225]" />
+                TIU Official Payroll Cycle Presets
+              </span>
+              <span className="text-[10px] text-slate-400 font-medium">
+                Sunday → Last Thursday
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {cyclePresets.map((preset) => {
+                const isSelected = startDate === preset.startDate && endDate === preset.endDate;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setAutoLock(false);
+                      setStartDate(preset.startDate);
+                      setEndDate(preset.endDate);
+                    }}
+                    className={`px-3 py-2.5 rounded-xl text-left border transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-burgundy-50 border-[#540225] text-[#540225] shadow-xs ring-1 ring-[#540225]'
+                        : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-bold truncate">{preset.name}</span>
+                        {preset.isCurrent && (
+                          <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 shrink-0">
+                            Current
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-white/80 border border-slate-200 text-slate-600 shrink-0">
+                        {preset.weeksCount}w
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono mt-1">
+                      <span>{preset.dateRange}</span>
+                      <span className="text-[10px] text-slate-400 capitalize font-sans">{preset.badge}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Control 2: Date Overrides */}

@@ -1,5 +1,12 @@
 import { createClient } from '@/lib/supabase/client';
 import { PayrollSettings } from '@/types/database';
+import {
+  getTIUPayrollCycleForMonth,
+  getActiveTIUPayrollCycle,
+  getActiveTIUYearMonth,
+  getTIUPayrollCyclePresets,
+  TIUPayrollPresetBox,
+} from '@/lib/utils';
 
 const STORAGE_SETTINGS_KEY = 'tius_payroll_settings_v1';
 export const SETTINGS_SINGLETON_ID = '00000000-0000-0000-0000-000000000001';
@@ -20,75 +27,43 @@ export function getDayOrdinal(day: number): string {
 }
 
 /**
- * Computes automatic university cycle dates for any customizable rollover day (1 to 31).
- * Aligns the billing window from the {auto_cycle_day}th of the previous month
- * to the {auto_cycle_day}th of the current month.
- *
- * Example: If current month is October and rolloverDay is 20:
- * Start Date: Sept 20, End Date: Oct 20.
+ * Computes automatic university cycle dates following the official TIU calendar rule:
+ * Automatically advances the active payroll cycle on the first Sunday after each month's last Thursday.
  */
 export function computeAutoCycleDates(
-  rolloverDay: number = 25,
+  _rolloverDay?: number,
   referenceDate: Date = new Date()
 ): {
   startDate: string;
   endDate: string;
   label: string;
+  weeksCount?: number;
 } {
-  const safeDay = Math.min(Math.max(Number(rolloverDay) || 25, 1), 31);
-  const year = referenceDate.getFullYear();
-  const month = referenceDate.getMonth(); // 0-indexed: 0 = Jan, 9 = Oct
-
-  // Previous month and current month
-  let startYear = year;
-  let startMonth = month; // in 1-indexed (e.g. if month is 9 (Oct), startMonth is 9 (Sep))
-  if (month === 0) {
-    startYear = year - 1;
-    startMonth = 12;
-  }
-
-  const endYear = year;
-  const endMonth = month + 1; // current month in 1-indexed
-
-  // Clamped days to safely handle months with fewer days (e.g. Feb 28/29, Sep 30)
-  const maxDaysInStartMonth = new Date(startYear, startMonth, 0).getDate();
-  const maxDaysInEndMonth = new Date(endYear, endMonth, 0).getDate();
-
-  const clampedStartDay = Math.min(safeDay, maxDaysInStartMonth);
-  const clampedEndDay = Math.min(safeDay, maxDaysInEndMonth);
-
-  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
-  const startDate = `${startYear}-${pad(startMonth)}-${pad(clampedStartDay)}`;
-  const endDate = `${endYear}-${pad(endMonth)}-${pad(clampedEndDay)}`;
-
-  const monthNames = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-  const startMonthName = monthNames[startMonth - 1] || 'Sep';
-  const endMonthName = monthNames[endMonth - 1] || 'Oct';
-
-  const label = `Active Cycle: ${startMonthName} ${clampedStartDay} - ${endMonthName} ${clampedEndDay}`;
-
-  return { startDate, endDate, label };
+  const cycle = getActiveTIUPayrollCycle(referenceDate);
+  return {
+    startDate: cycle.startDate,
+    endDate: cycle.endDate,
+    label: cycle.label,
+    weeksCount: cycle.weeksCount,
+  };
 }
 
 /**
- * Backwards compatible alias for 25th-to-25th schedule.
+ * Backwards compatible alias for automatic cycle dates.
  */
 export function compute25thCycleDates(referenceDate: Date = new Date()): {
   startDate: string;
   endDate: string;
   label: string;
 } {
-  return computeAutoCycleDates(25, referenceDate);
+  return computeAutoCycleDates(undefined, referenceDate);
 }
 
 /**
- * Format cycle dates into human-friendly string (e.g., "Sep 25 - Oct 25")
+ * Format cycle dates into human-friendly string (e.g., "Nov 1 - Nov 26")
  */
 export function formatCycleDates(startDateStr: string, endDateStr: string): string {
-  if (!startDateStr || !endDateStr) return 'Active Cycle: Sep 25 - Oct 25';
+  if (!startDateStr || !endDateStr) return 'Active Cycle';
 
   const monthNames = [
     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -99,8 +74,8 @@ export function formatCycleDates(startDateStr: string, endDateStr: string): stri
     const [sY, sM, sD] = startDateStr.split('-').map(Number);
     const [eY, eM, eD] = endDateStr.split('-').map(Number);
 
-    const startMonth = monthNames[sM - 1] || 'Sep';
-    const endMonth = monthNames[eM - 1] || 'Oct';
+    const startMonth = monthNames[sM - 1] || 'Nov';
+    const endMonth = monthNames[eM - 1] || 'Nov';
 
     return `Active Cycle: ${startMonth} ${sD} - ${endMonth} ${eD}`;
   } catch {
@@ -109,19 +84,18 @@ export function formatCycleDates(startDateStr: string, endDateStr: string): stri
 }
 
 /**
- * Returns default fallback settings
+ * Returns default fallback settings aligned with official TIU payroll cycle rule for today's active cycle.
  */
 export function getDefaultPayrollSettings(): PayrollSettings {
-  const defaultDay = 25;
-  const { startDate, endDate, label } = computeAutoCycleDates(defaultDay);
+  const cycle = getActiveTIUPayrollCycle(new Date());
   return {
     id: SETTINGS_SINGLETON_ID,
-    auto_lock: true,
-    auto_cycle_day: defaultDay,
-    start_date: startDate,
-    end_date: endDate,
+    auto_lock: false,
+    auto_cycle_day: 26,
+    start_date: cycle.startDate,
+    end_date: cycle.endDate,
     is_locked: false,
-    cycle_name: label,
+    cycle_name: cycle.label,
   };
 }
 
@@ -143,13 +117,13 @@ export async function getPayrollSettings(): Promise<PayrollSettings> {
 
     if (!error && data) {
       const isAuto = Boolean(data.auto_lock);
-      const autoDay = Number(data.auto_cycle_day) || defaults.auto_cycle_day || 25;
+      const autoDay = Number(data.auto_cycle_day) || defaults.auto_cycle_day || 26;
       let finalStartDate = String(data.start_date || defaults.start_date);
       let finalEndDate = String(data.end_date || defaults.end_date);
 
-      // If auto_lock is enabled, dynamically align with auto_cycle_day schedule
+      // If auto_lock is enabled, dynamically align with TIU official rolling cycle schedule
       if (isAuto) {
-        const autoDates = computeAutoCycleDates(autoDay);
+        const autoDates = computeAutoCycleDates(autoDay, new Date());
         finalStartDate = autoDates.startDate;
         finalEndDate = autoDates.endDate;
       }
@@ -181,9 +155,9 @@ export async function getPayrollSettings(): Promise<PayrollSettings> {
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed?.start_date && parsed?.end_date) {
-          const autoDay = Number(parsed.auto_cycle_day) || 25;
+          const autoDay = Number(parsed.auto_cycle_day) || 26;
           if (parsed.auto_lock) {
-            const autoDates = computeAutoCycleDates(autoDay);
+            const autoDates = computeAutoCycleDates(autoDay, new Date());
             parsed.start_date = autoDates.startDate;
             parsed.end_date = autoDates.endDate;
             parsed.cycle_name = autoDates.label;
@@ -208,12 +182,12 @@ export async function updatePayrollSettings(
   const now = new Date().toISOString();
 
   const isAuto = updates.auto_lock !== undefined ? updates.auto_lock : current.auto_lock;
-  const autoDay = updates.auto_cycle_day !== undefined ? updates.auto_cycle_day : (current.auto_cycle_day ?? 25);
+  const autoDay = updates.auto_cycle_day !== undefined ? updates.auto_cycle_day : (current.auto_cycle_day ?? 26);
   let nextStartDate = updates.start_date ?? current.start_date;
   let nextEndDate = updates.end_date ?? current.end_date;
 
   if (isAuto) {
-    const auto = computeAutoCycleDates(autoDay);
+    const auto = computeAutoCycleDates(autoDay, new Date());
     nextStartDate = auto.startDate;
     nextEndDate = auto.endDate;
   }
@@ -324,7 +298,19 @@ export async function isDateInLockedPayrollCycle(
       return { isLocked: false, cycleLabel: '' };
     }
 
-    if (dateStr >= settings.start_date && dateStr <= settings.end_date) {
+    const cleanDate = dateStr.includes('T') ? dateStr.split('T')[0] : dateStr;
+    const cleanStart = settings.start_date
+      ? settings.start_date.includes('T')
+        ? settings.start_date.split('T')[0]
+        : settings.start_date
+      : '';
+    const cleanEnd = settings.end_date
+      ? settings.end_date.includes('T')
+        ? settings.end_date.split('T')[0]
+        : settings.end_date
+      : '';
+
+    if (cleanStart && cleanEnd && cleanDate >= cleanStart && cleanDate <= cleanEnd) {
       return {
         isLocked: true,
         cycleLabel: formatCycleDates(settings.start_date, settings.end_date),

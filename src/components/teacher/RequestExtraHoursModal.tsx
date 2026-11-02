@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Calendar, Clock, BookOpen, User, Check, Building2 } from 'lucide-react';
+import { X, Calendar, Clock, BookOpen, User, Check, Building2, AlertTriangle } from 'lucide-react';
 import { UniversityUser } from '@/types/database';
 import { useSession } from '@/lib/context/SessionContext';
 import { createClient } from '@/lib/supabase/client';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
+import { isUniversityWeekend, getDefaultWorkingDate } from '@/lib/utils';
 
 interface ScopedCourse {
   id: string;
@@ -40,13 +41,16 @@ export function RequestExtraHoursModal({
   const session = useSession();
   const today = new Date().toISOString().split('T')[0];
 
-  const [date, setDate] = useState<string>(today);
+  const [date, setDate] = useState<string>(() => getDefaultWorkingDate());
   const [hours, setHours] = useState<string>('2.0');
   const [courseCode, setCourseCode] = useState<string>('');
   const [availableCourses, setAvailableCourses] = useState<ScopedCourse[]>([]);
   const [isLoadingCourses, setIsLoadingCourses] = useState<boolean>(false);
   const [activityDescription, setActivityDescription] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  // Weekend check
+  const isWeekend = useMemo(() => isUniversityWeekend(date), [date]);
 
   // Resolve list of affiliated departments for the teacher
   const userDepartments: string[] = useMemo(() => {
@@ -61,6 +65,7 @@ export function RequestExtraHoursModal({
 
   useEffect(() => {
     if (isOpen) {
+      setDate(getDefaultWorkingDate());
       if (userDepartments.length === 1) {
         setTargetDepartment(userDepartments[0]);
       } else if (userDepartments.length > 1) {
@@ -194,6 +199,11 @@ export function RequestExtraHoursModal({
     const numHours = parseFloat(hours);
     if (isNaN(numHours) || numHours <= 0) return;
 
+    if (isWeekend) {
+      alert('Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).');
+      return;
+    }
+
     const finalDepartment = targetDepartment || (userDepartments.length === 1 ? userDepartments[0] : '');
     if (!finalDepartment) {
       alert('Please select a target department for this submission.');
@@ -326,9 +336,17 @@ export function RequestExtraHoursModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Date Picker */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                Date Completed <span className="text-red-500">*</span>
+              <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
+                <div className="flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Date Completed</span>
+                  <span className="text-red-500">*</span>
+                </div>
+                {isWeekend && (
+                  <span className="text-[10px] font-bold text-red-600 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded uppercase tracking-wide">
+                    Weekend
+                  </span>
+                )}
               </label>
               <input
                 type="date"
@@ -336,7 +354,11 @@ export function RequestExtraHoursModal({
                 max={today}
                 onChange={(e) => setDate(e.target.value)}
                 required
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all cursor-pointer"
+                className={`w-full h-11 px-3.5 rounded-xl border text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 transition-all cursor-pointer ${
+                  isWeekend
+                    ? 'border-red-400 bg-red-50/30 text-red-900 focus:ring-red-400/30'
+                    : 'bg-slate-50 border-slate-200 focus:ring-[#721c3b]/30 focus:bg-white'
+                }`}
               />
             </div>
 
@@ -359,6 +381,17 @@ export function RequestExtraHoursModal({
               />
             </div>
           </div>
+
+          {/* Weekend Restriction Error Banner */}
+          {isWeekend && (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-start gap-2.5 text-xs text-red-800 animate-in fade-in duration-150">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-bold block text-red-900 text-xs mb-0.5">Official University Weekend Restriction</span>
+                Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).
+              </div>
+            </div>
+          )}
 
           {/* Field 4: Course Code (Cascading Dynamic Dropdown) */}
           <div className="space-y-1.5">
@@ -427,7 +460,7 @@ export function RequestExtraHoursModal({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || (userDepartments.length > 1 && !targetDepartment) || !courseCode}
+              disabled={isSubmitting || isWeekend || (userDepartments.length > 1 && !targetDepartment) || !courseCode}
               className="px-6 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-md cursor-pointer flex items-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed"
             >
               {isSubmitting ? (

@@ -13,6 +13,8 @@ export interface TimesheetBreakdownEntry {
   approvedAt?: string | null;
   submittedByName?: string;
   approvedByName?: string;
+  lockedRateIQD?: number | null;
+  lockedExchangeRate?: number | null;
 }
 
 export interface PayrollFacultyRow {

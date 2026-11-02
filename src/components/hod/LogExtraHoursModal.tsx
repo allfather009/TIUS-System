@@ -4,7 +4,6 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Calendar,
-  Clock,
   BookOpen,
   User,
   Users,
@@ -12,14 +11,14 @@ import {
   Building2,
   GraduationCap,
   Layers,
-  Calculator,
-  Info,
   AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
-import { UniversityUser } from '@/types/database';
+import { UniversityUser, Timesheet } from '@/types/database';
 import { createClient } from '@/lib/supabase/client';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
-import { getWeekRange } from '@/lib/utils/weekRange';
+import { getUniversityWeekBounds, isUniversityWeekend, getDefaultWorkingDate } from '@/lib/utils';
+import { isDateInLockedPayrollCycle } from '@/lib/services/payrollSettingsService';
 
 interface ScopedCourse {
   id: string;
@@ -37,6 +36,7 @@ interface LogExtraHoursModalProps {
   departmentName: string;
   departments?: string[];
   activeDepartmentId?: string;
+  initialData?: Timesheet | null;
   onSubmit: (data: {
     teacher_id: string;
     submitted_by_id?: string;
@@ -50,6 +50,7 @@ interface LogExtraHoursModalProps {
     department_id?: string;
     is_special_condition?: boolean;
     special_condition_reason?: string;
+    resubmitTimesheetId?: string;
   }) => Promise<void>;
 }
 
@@ -62,6 +63,7 @@ export function LogExtraHoursModal({
   departmentName,
   departments,
   activeDepartmentId,
+  initialData,
   onSubmit,
 }: LogExtraHoursModalProps) {
   const currentHod = hodUser || teachers.find((t) => t.id === hodId || t.role === 'HOD');
@@ -89,8 +91,8 @@ export function LogExtraHoursModal({
 
   const [targetDepartment, setTargetDepartment] = useState<string>(userDepartments[0] || departmentName || '');
 
-  // Form Fields
-  const [date, setDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  // Form Fields - defaults to today if Sun–Thu, or most recent Thursday if opened on Fri/Sat
+  const [date, setDate] = useState<string>(() => getDefaultWorkingDate());
   const [courseCode, setCourseCode] = useState<string>('');
   const [courseName, setCourseName] = useState<string>('');
   const [stage, setStage] = useState<string>('Stage 3');
@@ -99,6 +101,22 @@ export function LogExtraHoursModal({
   // Hour Types: Theoretical & Practical
   const [theoreticalHours, setTheoreticalHours] = useState<string>('2.0');
   const [practicalHours, setPracticalHours] = useState<string>('1.0');
+
+  // Cycle lockout state
+  const [cycleLock, setCycleLock] = useState<{ isLocked: boolean; cycleLabel: string }>({
+    isLocked: false,
+    cycleLabel: '',
+  });
+
+  // Extract coordinator rejection feedback if resubmitting
+  const rejectionFeedback = useMemo(() => {
+    if (initialData?.rejection_reason && initialData.rejection_reason.trim().length > 0) {
+      return initialData.rejection_reason.trim();
+    }
+    if (!initialData?.notes) return null;
+    const match = initialData.notes.match(/\[Rejected by (?:Coordinator|HoD):\s*([^\]]+)\]/i);
+    return match ? match[1].trim() : null;
+  }, [initialData]);
 
   // Computed Total Extra Hours
   const totalExtraHours = useMemo(() => {
@@ -122,12 +140,20 @@ export function LogExtraHoursModal({
   const [requestSpecialException, setRequestSpecialException] = useState<boolean>(false);
   const [specialConditionReason, setSpecialConditionReason] = useState<string>('');
 
-  const weekRange = useMemo(() => getWeekRange(date), [date]);
+  // Sunday-to-Saturday Academic Week bounds and weekend check
+  const weekBounds = useMemo(() => getUniversityWeekBounds(date), [date]);
+  const isWeekend = useMemo(() => isUniversityWeekend(date), [date]);
+
   const newHours = totalExtraHours;
   const projectedTotal = Number((currentWeekLogged + Number(newHours || 0)).toFixed(1));
   const exceedsCap = projectedTotal > teacherWeeklyCap;
 
-  // Live Weekly Calculation: Fetch existing logged hours for selected teacher & calendar week
+  const maxScale = Math.max(teacherWeeklyCap * 1.25, projectedTotal, 1);
+  const currentPercent = Math.min(100, (currentWeekLogged / maxScale) * 100);
+  const newPercent = Math.min(100 - currentPercent, (newHours / maxScale) * 100);
+  const capPercent = Math.min(100, (teacherWeeklyCap / maxScale) * 100);
+
+  // Live Weekly Calculation: Fetch existing logged hours for selected teacher & Sunday-Saturday week
   useEffect(() => {
     if (!chosenTeacherId || !date) return;
     let isCancelled = false;
@@ -135,7 +161,7 @@ export function LogExtraHoursModal({
 
     async function fetchWeeklyHours() {
       try {
-        const { startDate, endDate } = getWeekRange(date);
+        const { startDate, endDate } = getUniversityWeekBounds(date);
         const supabase = createClient();
         const { data: existingWeekRecords, error } = await supabase
           .from('timesheets')
@@ -165,20 +191,88 @@ export function LogExtraHoursModal({
     };
   }, [chosenTeacherId, date]);
 
-  // Sync active department on open & reset exception state
+  // Live Date Lockout Verification: Check if selected date is in a locked payroll cycle
+  useEffect(() => {
+    if (!date) return;
+    let isCancelled = false;
+    isDateInLockedPayrollCycle(date).then((res) => {
+      if (!isCancelled) {
+        setCycleLock(res);
+      }
+    });
+    return () => {
+      isCancelled = true;
+    };
+  }, [date]);
+
+  // Sync initialData (Revise & Resubmit) or defaults on modal open
   useEffect(() => {
     if (isOpen) {
-      if (departmentName && userDepartments.includes(departmentName)) {
-        setTargetDepartment(departmentName);
-      } else if (userDepartments.length > 0) {
-        setTargetDepartment(userDepartments[0]);
+      if (initialData) {
+        // Pre-populate with rejected claim's data
+        setDate(initialData.date || getDefaultWorkingDate());
+        if (initialData.teacher_id === targetHodId) {
+          setSelectedTeacherId(targetHodId);
+          setTargetMode('self');
+        } else {
+          setSelectedTeacherId(initialData.teacher_id);
+          setTargetMode('teacher');
+        }
+
+        if (initialData.department && userDepartments.includes(initialData.department)) {
+          setTargetDepartment(initialData.department);
+        } else if (userDepartments.length > 0) {
+          setTargetDepartment(userDepartments[0]);
+        }
+
+        setCourseCode(initialData.course_code || '');
+        setCourseName((initialData as any).course_name || (initialData as any).subject || '');
+
+        // Parse hours
+        const rawHours = Number(initialData.hours) || 0;
+        const sessionStr = initialData.session_type || '';
+        const theoMatch = sessionStr.match(/Theoretical\s*\((\d+(?:\.\d+)?)\s*h\)/i);
+        const pracMatch = sessionStr.match(/Practical\s*\((\d+(?:\.\d+)?)\s*h\)/i);
+
+        if (theoMatch || pracMatch) {
+          setTheoreticalHours(theoMatch ? theoMatch[1] : '0');
+          setPracticalHours(pracMatch ? pracMatch[1] : '0');
+        } else if (sessionStr.toLowerCase().includes('practical') || sessionStr.toLowerCase().includes('lab')) {
+          setTheoreticalHours('0');
+          setPracticalHours(String(rawHours));
+        } else {
+          setTheoreticalHours(String(rawHours));
+          setPracticalHours('0');
+        }
+
+        // Clean notes of rejection tags
+        const cleanedNotes = (initialData.notes || '')
+          .replace(/\[Rejected by (?:Coordinator|HoD):[^\]]*\]/gi, '')
+          .trim();
+        setActivityDescription(cleanedNotes);
+
+        setRequestSpecialException(Boolean(initialData.is_special_condition));
+        setSpecialConditionReason(initialData.special_condition_reason || '');
+      } else {
+        // Fresh submission defaults
+        setDate(getDefaultWorkingDate());
+        if (departmentName && userDepartments.includes(departmentName)) {
+          setTargetDepartment(departmentName);
+        } else if (userDepartments.length > 0) {
+          setTargetDepartment(userDepartments[0]);
+        }
+        setSelectedTeacherId(targetHodId);
+        setTargetMode('self');
+        setCourseCode('');
+        setCourseName('');
+        setActivityDescription('');
+        setTheoreticalHours('2.0');
+        setPracticalHours('1.0');
+        setRequestSpecialException(false);
+        setSpecialConditionReason('');
       }
-      setSelectedTeacherId(targetHodId);
-      setTargetMode('self');
-      setRequestSpecialException(false);
-      setSpecialConditionReason('');
     }
-  }, [isOpen, departmentName, userDepartments, targetHodId]);
+  }, [isOpen, initialData, departmentName, userDepartments, targetHodId]);
 
   // Reset exception fields whenever teacher changes
   useEffect(() => {
@@ -341,6 +435,16 @@ export function LogExtraHoursModal({
       return;
     }
 
+    if (cycleLock.isLocked) {
+      alert('Payroll Cycle Locked: Finance has frozen submissions for this billing window while disbursals are finalized.');
+      return;
+    }
+
+    if (isWeekend) {
+      alert('Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).');
+      return;
+    }
+
     if (!courseCode.trim()) {
       alert('Please select or specify a Course Code.');
       return;
@@ -377,6 +481,7 @@ export function LogExtraHoursModal({
         is_special_condition: exceedsCap && requestSpecialException,
         special_condition_reason:
           exceedsCap && requestSpecialException ? specialConditionReason.trim() : undefined,
+        resubmitTimesheetId: initialData?.id,
       });
 
       // Reset fields
@@ -399,77 +504,111 @@ export function LogExtraHoursModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full border border-slate-200 overflow-hidden text-left flex flex-col max-h-[92vh]">
+      <div className="bg-white rounded-2xl shadow-xl max-w-xl w-full border border-slate-200 overflow-hidden text-left flex flex-col max-h-[90vh]">
         {/* Header */}
-        <div className="p-6 pb-4 border-b border-slate-100 flex items-start justify-between bg-gradient-to-r from-slate-50 via-white to-pink-50/20">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#540225]" />
-              <h2 className="font-headline text-xl font-bold text-[#0b1c30]">
-                Submit Extra Hours Request
-              </h2>
-            </div>
-            <p className="text-xs text-slate-500">
-              Draft and submit faculty extra hours directly to the Academic Coordinator for institutional sign-off.
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+          <div>
+            <h2 className="font-headline text-lg font-bold text-slate-900 flex items-center gap-2">
+              {initialData ? (
+                <>
+                  <RotateCcw className="w-5 h-5 text-amber-600" />
+                  <span>Revise &amp; Resubmit Extra Hours Request</span>
+                </>
+              ) : (
+                <span>Submit Extra Hours Request</span>
+              )}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {initialData
+                ? 'Update rejected claim details and return to Academic Coordinator for review'
+                : 'Draft faculty teaching hours for Academic Coordinator approval'}
             </p>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
+        {/* Previous Coordinator Rejection Feedback Banner */}
+        {initialData && rejectionFeedback && (
+          <div className="mx-6 mt-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-3 text-amber-900 text-xs">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-amber-950">Coordinator Rejection Feedback:</p>
+              <p className="mt-0.5 text-amber-800 leading-relaxed font-medium">{rejectionFeedback}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Locked Cycle Alert Banner */}
+        {cycleLock.isLocked && (
+          <div className="mx-6 mt-4 p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 text-rose-800 text-xs">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-rose-900">Payroll Cycle Locked</p>
+              <p className="mt-0.5 text-rose-700 leading-relaxed">
+                Payroll Cycle Locked: Finance has frozen submissions for this billing window while disbursals are finalized.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-5 overflow-y-auto flex-1">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
           {/* Multi-Department Switcher if HoD oversees multiple departments */}
           {userDepartments.length > 1 && (
-            <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
-                  <Building2 className="w-4 h-4 text-amber-700" />
-                  <span>Target Department Scope</span>
-                  <span className="text-red-500">*</span>
-                </label>
-                <span className="text-[10px] font-bold text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-md">
-                  HoD Dual Jurisdiction
-                </span>
+            <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 text-xs">
+              <label className="font-semibold text-amber-950 flex items-center gap-1.5 shrink-0">
+                <Building2 className="w-3.5 h-3.5 text-amber-700" />
+                <span>Department Scope:</span>
+              </label>
+              <div className="flex-1 max-w-xs">
+                <CustomSelect
+                  value={targetDepartment}
+                  onChange={(val) => {
+                    setTargetDepartment(val);
+                    setCourseCode('');
+                  }}
+                  options={departmentOptions}
+                  placeholder="Select Department..."
+                  triggerClassName="!border-amber-300 !rounded-lg !min-h-[36px] !h-9 bg-white text-xs"
+                />
               </div>
-              <CustomSelect
-                value={targetDepartment}
-                onChange={(val) => {
-                  setTargetDepartment(val);
-                  setCourseCode('');
-                }}
-                options={departmentOptions}
-                placeholder="-- Select Department --"
-                variant="amber"
-              />
             </div>
           )}
 
-          {/* Section 1: Beneficiary / Faculty Member */}
-          <div className="space-y-2 bg-slate-50/60 p-4 rounded-2xl border border-slate-100">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <User className="w-3.5 h-3.5 text-slate-600" />
-                <span>Faculty Beneficiary (Performing Hours)</span>
-                <span className="text-red-500">*</span>
-              </label>
+          {/* 1. Faculty Beneficiary Section */}
+          <div className="space-y-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                  <User className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Faculty Beneficiary</span>
+                  <span className="text-red-500">*</span>
+                </label>
+                {targetMode === 'self' && (
+                  <span className="text-xs text-slate-500">
+                    Submitting as <strong className="text-slate-800 font-medium">{currentHod?.name || 'Head of Department'}</strong> (Head of Department)
+                  </span>
+                )}
+              </div>
 
-              {/* Segmented Switcher: Myself (HoD) vs Department Faculty */}
-              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/80 border border-slate-300/60">
+              {/* Clean Segmented Toggle */}
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     setTargetMode('self');
                     setSelectedTeacherId(targetHodId);
                   }}
-                  className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
                     targetMode === 'self'
-                      ? 'bg-white text-[#540225] shadow-xs font-bold'
+                      ? 'bg-white text-[#700c2f] shadow-xs font-semibold'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -485,9 +624,9 @@ export function LogExtraHoursModal({
                       setSelectedTeacherId(deptTeachers[0].id);
                     }
                   }}
-                  className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
                     targetMode === 'teacher'
-                      ? 'bg-white text-[#540225] shadow-xs font-bold'
+                      ? 'bg-white text-[#700c2f] shadow-xs font-semibold'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -497,41 +636,27 @@ export function LogExtraHoursModal({
               </div>
             </div>
 
-            {targetMode === 'self' ? (
-              <div className="relative">
-                <input
-                  type="text"
-                  readOnly
-                  disabled
-                  value={`★ Myself (${currentHod?.name || 'Head of Department'}) — Head of Department (Self)`}
-                  className="w-full h-11 px-3.5 pr-24 rounded-xl bg-white border border-pink-200 text-xs font-bold text-[#540225] shadow-2xs"
+            {/* Department Faculty Dropdown (Only when Department Faculty is selected) */}
+            {targetMode === 'teacher' && (
+              <div className="pt-0.5">
+                <CustomSelect
+                  value={selectedTeacherId}
+                  onChange={setSelectedTeacherId}
+                  options={facultyOptions}
+                  placeholder="Select Department Faculty Member..."
+                  searchPlaceholder="Search faculty by name..."
+                  searchable={facultyOptions.length > 4}
+                  triggerClassName="!border-slate-300 !rounded-lg !min-h-[40px] !h-10 bg-white hover:border-slate-400 text-xs"
                 />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-extrabold text-[#540225] bg-pink-100/80 px-2.5 py-0.5 rounded-md border border-pink-200">
-                  HoD Self
-                </span>
               </div>
-            ) : (
-              <CustomSelect
-                value={selectedTeacherId}
-                onChange={setSelectedTeacherId}
-                options={facultyOptions}
-                placeholder="Select Faculty Member, Dean, or Vice Dean..."
-                searchPlaceholder="Search faculty by name..."
-                searchable={facultyOptions.length > 4}
-              />
             )}
-            <p className="text-[11px] text-slate-500">
-              {targetMode === 'self'
-                ? 'Requests for yourself will be logged under your HoD profile and forwarded directly to the Academic Coordinator.'
-                : 'Select any active faculty member, Lecturer, Dean, or Vice Dean affiliated with this department.'}
-            </p>
           </div>
 
-          {/* Section 2: Course & Academic Cycle (2x2 Grid) */}
+          {/* 2. Flatten Course, Stage, Semester & Date Fields in 2-Column Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Course Code & Name Dropdown */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
+            {/* Course Code */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   <BookOpen className="w-3.5 h-3.5 text-slate-500" />
                   <span>Course Code</span>
@@ -543,7 +668,6 @@ export function LogExtraHoursModal({
                   </span>
                 )}
               </label>
-
               <CustomSelect
                 value={courseCode}
                 onChange={(selected) => {
@@ -558,12 +682,13 @@ export function LogExtraHoursModal({
                 placeholder={isLoadingCourses ? 'Loading Courses...' : availableCourses.length === 0 ? 'Enter Course Code' : 'Select Registered Course'}
                 searchPlaceholder="Search course code or title..."
                 searchable={availableCourses.length > 4}
+                triggerClassName="!border-slate-300 !rounded-lg !min-h-[40px] !h-10 bg-white hover:border-slate-400 text-xs"
               />
             </div>
 
             {/* Stage / Year */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                 <GraduationCap className="w-3.5 h-3.5 text-slate-500" />
                 <span>Stage / Year</span>
                 <span className="text-red-500">*</span>
@@ -572,13 +697,14 @@ export function LogExtraHoursModal({
                 value={stage}
                 onChange={setStage}
                 options={stageOptions}
-                placeholder="Select Stage / Year..."
+                placeholder="Select Stage..."
+                triggerClassName="!border-slate-300 !rounded-lg !min-h-[40px] !h-10 bg-white hover:border-slate-400 text-xs"
               />
             </div>
 
-            {/* Academic Cycle / Semester */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+            {/* Academic Semester / Cycle */}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                 <Layers className="w-3.5 h-3.5 text-slate-500" />
                 <span>Academic Semester / Cycle</span>
                 <span className="text-red-500">*</span>
@@ -587,275 +713,219 @@ export function LogExtraHoursModal({
                 value={semester}
                 onChange={setSemester}
                 options={semesterOptions}
-                placeholder="Select Semester Cycle..."
+                placeholder="Select Semester..."
+                triggerClassName="!border-slate-300 !rounded-lg !min-h-[40px] !h-10 bg-white hover:border-slate-400 text-xs"
               />
             </div>
 
             {/* Date Completed */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                <span>Date Completed</span>
-                <span className="text-red-500">*</span>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Date Completed</span>
+                  <span className="text-red-500">*</span>
+                </div>
+                {isWeekend && (
+                  <span className="text-[10px] font-bold text-red-600 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded uppercase tracking-wide">
+                    Weekend Selected
+                  </span>
+                )}
               </label>
               <input
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
                 required
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all cursor-pointer"
+                className={`w-full h-10 px-3 rounded-lg bg-white border text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 transition-all cursor-pointer ${
+                  isWeekend
+                    ? 'border-red-400 ring-2 ring-red-400/20 focus:ring-red-500 focus:border-red-500 text-red-900 bg-red-50/20'
+                    : 'border-slate-300 focus:ring-[#700c2f] focus:border-[#700c2f] hover:border-slate-400'
+                }`}
               />
             </div>
           </div>
 
-          {/* Section 3: Hour Types Breakdown & Total Calculator Card */}
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-50 to-pink-50/30 border border-slate-200 space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <Clock className="w-4 h-4 text-[#540225]" />
-                <span>Extra Hours Breakdown</span>
-                <span className="text-red-500">*</span>
-              </label>
-              <span className="text-[10px] font-semibold text-slate-500">
-                0.5 hour increments
-              </span>
+          {/* Weekend Restriction Error Banner */}
+          {isWeekend && (
+            <div className="bg-red-50 border border-red-300 rounded-lg p-3.5 flex items-start gap-2.5 text-xs text-red-800 animate-in fade-in duration-150 shadow-xs">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-bold block text-red-900 text-xs mb-0.5">Official University Weekend Restriction</span>
+                Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).
+              </div>
             </div>
+          )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* Theoretical Hours */}
+          {/* 3. Consolidated Single Unified Hours & Weekly Tally Section */}
+          <div className="space-y-2.5">
+            {/* Row 1: Theoretical Hours input (left) and Practical / Lab Hours input (right) */}
+            <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1">
-                <span className="text-[11px] font-semibold text-slate-600">Theoretical Hours</span>
+                <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
+                  <span>Theoretical Hours</span>
+                  <span className="text-[10px] text-slate-400 font-normal">Lecture</span>
+                </label>
                 <div className="relative">
                   <input
                     type="number"
                     step="0.5"
                     min="0"
-                    max="12"
+                    max="16"
                     value={theoreticalHours}
                     onChange={(e) => setTheoreticalHours(e.target.value)}
-                    placeholder="2.0"
-                    className="w-full h-10 px-3 pr-10 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 font-mono"
+                    placeholder="0.0"
+                    className="w-full h-10 px-3 pr-10 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#700c2f] focus:border-[#700c2f] font-mono transition-all"
                   />
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400">
                     hrs
                   </span>
                 </div>
               </div>
 
-              {/* Practical / Lab Hours */}
               <div className="space-y-1">
-                <span className="text-[11px] font-semibold text-slate-600">Practical / Lab Hours</span>
+                <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
+                  <span>Practical / Lab Hours</span>
+                  <span className="text-[10px] text-slate-400 font-normal">Lab / Clinical</span>
+                </label>
                 <div className="relative">
                   <input
                     type="number"
                     step="0.5"
                     min="0"
-                    max="12"
+                    max="16"
                     value={practicalHours}
                     onChange={(e) => setPracticalHours(e.target.value)}
-                    placeholder="1.0"
-                    className="w-full h-10 px-3 pr-10 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 font-mono"
+                    placeholder="0.0"
+                    className="w-full h-10 px-3 pr-10 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#700c2f] focus:border-[#700c2f] font-mono transition-all"
                   />
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400">
                     hrs
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Live Total Card */}
-            <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-pink-100 shadow-2xs">
-              <div className="flex items-center gap-2">
-                <Calculator className="w-4 h-4 text-[#540225]" />
-                <span className="text-xs font-bold text-slate-700">Total Extra Hours:</span>
-                <span className="text-xs text-slate-400">
-                  ({parseFloat(theoreticalHours) || 0} theo + {parseFloat(practicalHours) || 0} prac)
-                </span>
-              </div>
-              <div className="text-sm font-extrabold text-[#540225] font-mono px-3 py-1 bg-pink-50 rounded-lg border border-pink-200">
-                {newHours.toFixed(1)} hrs
-              </div>
-            </div>
-
-            {/* Clean Weekly Breakdown under the hours input */}
-            <div
-              className={`p-3 rounded-xl border text-xs transition-all ${
-                exceedsCap
-                  ? 'bg-amber-50/90 border-amber-300 text-amber-950'
-                  : 'bg-white border-slate-200 text-slate-700'
-              }`}
-            >
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <Clock className={`w-3.5 h-3.5 ${exceedsCap ? 'text-amber-700' : 'text-[#540225]'}`} />
-                  <span className="font-semibold text-slate-800">
-                    Already logged this week: <span className="font-mono text-slate-900">{currentWeekLogged} hrs</span> | This request: <span className="font-mono text-slate-900">{newHours} hrs</span> | Total: <span className={`font-mono ${exceedsCap ? 'text-amber-800 font-extrabold' : 'text-slate-900'}`}>{projectedTotal} / {teacherWeeklyCap} hrs cap</span>
+            {/* Row 2: Compact Summary Strip & Sleek 6px Progress Bar */}
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/90 space-y-2">
+              <div className="flex items-center justify-between text-xs flex-wrap gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-600 font-medium">Total this request:</span>
+                  <span className="font-bold text-slate-900 font-mono text-sm">
+                    {newHours.toFixed(1)} hrs
                   </span>
                 </div>
-                {isLoadingWeekHours ? (
-                  <span className="text-[10px] text-slate-400 font-medium animate-pulse">Calculating...</span>
-                ) : (
-                  <span className="text-[10px] text-slate-500 font-medium">({weekRange.label})</span>
+
+                <div className="text-right text-xs">
+                  <div className="text-[10px] text-slate-500 font-mono font-medium mb-0.5">
+                    {weekBounds.label} (Sun – Sat)
+                  </div>
+                  <span className="text-slate-600">Weekly Total: </span>
+                  <span className="font-mono text-slate-700">
+                    (Current: {currentWeekLogged.toFixed(1)}h + New: {newHours.toFixed(1)}h) ={' '}
+                  </span>
+                  <span className={`font-mono font-bold ${exceedsCap ? 'text-amber-800' : 'text-slate-900'}`}>
+                    {projectedTotal.toFixed(1)}h
+                  </span>
+                  <span className="font-mono text-slate-500"> / {teacherWeeklyCap.toFixed(1)}h cap</span>
+                </div>
+              </div>
+
+              {/* 6px two-tone progress bar with vertical cap line */}
+              <div className="relative w-full h-1.5 bg-slate-200 rounded-full">
+                <div className="w-full h-full rounded-full overflow-hidden flex">
+                  {/* Blue/slate segment = existing logged hours */}
+                  <div
+                    className="h-full bg-slate-600 transition-all duration-300"
+                    style={{ width: `${currentPercent}%` }}
+                    title={`Currently logged: ${currentWeekLogged.toFixed(1)}h`}
+                  />
+                  {/* Amber segment = new request hours */}
+                  <div
+                    className="h-full bg-amber-500 transition-all duration-300"
+                    style={{ width: `${newPercent}%` }}
+                    title={`This request: ${newHours.toFixed(1)}h`}
+                  />
+                </div>
+                {/* Subdued vertical indicator marker showing the cap line */}
+                {capPercent <= 100 && (
+                  <div
+                    className="absolute -top-1 -bottom-1 w-[2px] bg-slate-700/80 rounded-full z-10 pointer-events-none"
+                    style={{ left: `${capPercent}%` }}
+                    title={`Authorized Cap: ${teacherWeeklyCap.toFixed(1)}h`}
+                  />
                 )}
               </div>
             </div>
           </div>
 
-          {/* Live Weekly Hours Tally & Dynamic Cap Progress Indicator */}
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-50 to-blue-50/20 border border-slate-200 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-[#540225]" />
-                <span className="text-xs font-bold text-slate-800">Weekly Hours Tally</span>
-                <span className="text-[11px] font-semibold text-slate-500">
-                  ({weekRange.label})
-                </span>
+          {/* 4. Contextual Over-Cap Warning & Justification */}
+          {exceedsCap ? (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3.5 space-y-3 animate-in fade-in duration-150">
+              <div className="text-amber-800 font-semibold text-xs flex items-center gap-1.5">
+                <span>⚠️</span>
+                <span>Exceeds Authorized Weekly Cap</span>
               </div>
-              {isLoadingWeekHours ? (
-                <span className="text-[10px] text-slate-400 font-medium animate-pulse">
-                  Querying calendar week...
+              <p className="text-xs text-amber-900 leading-relaxed">
+                This request brings the week's total to <strong className="font-mono">{projectedTotal.toFixed(1)} hrs</strong>, exceeding the <strong className="font-mono">{teacherWeeklyCap.toFixed(1)} hrs</strong> institutional limit by <strong className="font-mono">{(projectedTotal - teacherWeeklyCap).toFixed(1)} hrs</strong>.
+              </p>
+              <label className="flex items-start gap-2.5 cursor-pointer select-none pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={requestSpecialException}
+                  onChange={(e) => setRequestSpecialException(e.target.checked)}
+                  className="w-4 h-4 mt-0.5 rounded border-amber-300 text-[#700c2f] focus:ring-[#700c2f]/30 cursor-pointer"
+                />
+                <span className="text-xs font-medium text-amber-950">
+                  Request Special Condition Exception (Coordinator Review Required)
                 </span>
-              ) : (
-                <span className="text-xs font-mono font-bold text-slate-700">
-                  Logged: {currentWeekLogged.toFixed(1)}h / Max: {teacherWeeklyCap.toFixed(1)}h
-                </span>
+              </label>
+
+              {requestSpecialException && (
+                <div className="space-y-1.5 pt-1 animate-in fade-in duration-150">
+                  <label className="text-xs font-semibold text-amber-950 flex items-center justify-between">
+                    <span>Justification Reason <span className="text-red-600">*</span></span>
+                    <span className="text-[10px] text-amber-700">Required</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={specialConditionReason}
+                    onChange={(e) => setSpecialConditionReason(e.target.value)}
+                    placeholder="Provide justification for Dean/Coordinator authorization..."
+                    className="w-full p-2.5 rounded-lg bg-white border border-amber-300 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#700c2f] focus:border-[#700c2f] transition-all resize-none font-medium"
+                  />
+                  {specialConditionReason.trim().length === 0 && (
+                    <p className="text-[10px] text-red-600 font-semibold">
+                      * Please provide a justification reason to enable submission.
+                    </p>
+                  )}
+                </div>
               )}
             </div>
-
-            {/* Clean Progress Indicator Bar */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-600 font-medium">
-                  {weekRange.label}: <strong className="text-slate-900">Currently logged {currentWeekLogged.toFixed(1)}h</strong> / Max allowed: <strong className="text-slate-900">{teacherWeeklyCap.toFixed(1)}h</strong>
-                </span>
-                <span className={`font-mono font-bold text-xs ${exceedsCap ? 'text-amber-700' : 'text-slate-700'}`}>
-                  + {newHours.toFixed(1)}h new = {projectedTotal.toFixed(1)}h
-                </span>
-              </div>
-
-              {/* Visual Progress Bar */}
-              <div className="w-full h-3 bg-slate-200/90 rounded-full overflow-hidden flex relative">
-                {/* Existing Logged Hours */}
-                <div
-                  className="h-full bg-slate-600 transition-all duration-300"
-                  style={{
-                    width: `${Math.min(100, (currentWeekLogged / Math.max(teacherWeeklyCap, projectedTotal, 1)) * 100)}%`,
-                  }}
-                  title={`Currently logged: ${currentWeekLogged.toFixed(1)}h`}
-                />
-                {/* New Requested Hours */}
-                <div
-                  className={`h-full transition-all duration-300 ${
-                    exceedsCap ? 'bg-amber-500' : 'bg-[#540225]'
-                  }`}
-                  style={{
-                    width: `${Math.min(
-                      100 - (currentWeekLogged / Math.max(teacherWeeklyCap, projectedTotal, 1)) * 100,
-                      (newHours / Math.max(teacherWeeklyCap, projectedTotal, 1)) * 100
-                    )}%`,
-                  }}
-                  title={`This request: ${newHours.toFixed(1)}h`}
-                />
-              </div>
-
-              <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                <span>0.0h</span>
-                <span className="font-semibold text-slate-600">Authorized Cap: {teacherWeeklyCap.toFixed(1)}h/wk</span>
-                <span>{Math.max(teacherWeeklyCap, projectedTotal).toFixed(1)}h</span>
-              </div>
+          ) : (
+            /* If not over-cap: Simple, optional single-line "Session Activity Notes (Optional)" input */
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
+                <span>Session Activity Notes</span>
+                <span className="text-[10px] text-slate-400 font-normal">Optional</span>
+              </label>
+              <input
+                type="text"
+                value={activityDescription}
+                onChange={(e) => setActivityDescription(e.target.value)}
+                placeholder="e.g., Extended practical laboratory supervision for Stage 3 midterm preparation"
+                className="w-full h-10 px-3 rounded-lg bg-white border border-slate-300 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#700c2f] focus:border-[#700c2f] transition-all"
+              />
             </div>
+          )}
 
-            {/* Cap Exceeded Warning Banner & Special Condition Authorization */}
-            {exceedsCap && (
-              <div className="mt-3 p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-3 animate-in fade-in slide-in-from-top-1 duration-200">
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-bold text-amber-950">
-                      This request will bring the weekly total to {projectedTotal} hrs, exceeding the {teacherWeeklyCap} hrs weekly limit.
-                    </p>
-                    <p className="text-[11px] text-amber-800 leading-snug">
-                      Already logged this week: {currentWeekLogged} hrs | This request: {newHours} hrs | Total: {projectedTotal} / {teacherWeeklyCap} hrs cap. Standard submission is blocked unless an authorized special condition override is provided.
-                    </p>
-                  </div>
-                </div>
-
-                {/* Checkbox: Request Special Exception */}
-                <div className="pt-2 border-t border-amber-200/80">
-                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={requestSpecialException}
-                      onChange={(e) => setRequestSpecialException(e.target.checked)}
-                      className="w-4 h-4 mt-0.5 rounded border-amber-400 text-[#540225] focus:ring-[#721c3b]/30 cursor-pointer"
-                    />
-                    <div className="space-y-0.5">
-                      <span className="text-xs font-bold text-amber-950">
-                        Request Special Exception / Over-Cap Authorization
-                      </span>
-                      <p className="text-[11px] text-amber-800">
-                        Check this box to submit this request under institutional special condition authorization for Academic Coordinator review.
-                      </p>
-                    </div>
-                  </label>
-                </div>
-
-                {/* Mandatory Justification Textarea when Checkbox is ticked */}
-                {requestSpecialException && (
-                  <div className="pt-2 space-y-1.5 animate-in fade-in duration-150">
-                    <label className="text-xs font-bold text-amber-950 flex items-center justify-between">
-                      <span>Special Condition Justification (e.g., Coordinator/Dean in-person authorization)</span>
-                      <span className="text-red-600 font-bold text-[10px]">Mandatory *</span>
-                    </label>
-                    <textarea
-                      rows={2}
-                      required
-                      value={specialConditionReason}
-                      onChange={(e) => setSpecialConditionReason(e.target.value)}
-                      placeholder="Specify reason for over-cap exception (e.g., Authorized in-person by Dean / Coordinator for urgent lab preparation)..."
-                      className="w-full p-2.5 rounded-xl bg-white border border-amber-300 text-xs text-slate-800 placeholder:text-amber-700/60 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:border-[#540225] transition-all resize-none shadow-2xs font-medium"
-                    />
-                    {specialConditionReason.trim().length === 0 && (
-                      <p className="text-[10px] text-red-600 font-semibold">
-                        * Please type the justification reason above to unlock request submission.
-                      </p>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Section 4: Justification / Notes */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-              <span>Justification & Session Activity Notes</span>
-              <span className="text-[10px] text-slate-400 font-normal">Optional</span>
-            </label>
-            <textarea
-              rows={2}
-              value={activityDescription}
-              onChange={(e) => setActivityDescription(e.target.value)}
-              placeholder="e.g., Extended laboratory practical supervision for Stage 3 students prior to midterm exams."
-              className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all resize-none"
-            />
-          </div>
-
-          {/* Notice Box */}
-          <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-100 text-[11px] text-blue-900 flex items-start gap-2">
-            <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-            <p className="leading-relaxed">
-              Once submitted, this request will be entered with status <strong>Pending Coordinator Review</strong>.
-              The Academic Coordinator will perform institutional validation before it reaches Central Finance.
-            </p>
-          </div>
-
-          {/* Form Actions */}
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-3">
+          {/* 5. Modal Footer Polish */}
+          <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-3">
             <button
               type="button"
               onClick={onClose}
-              className="px-5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -863,16 +933,23 @@ export function LogExtraHoursModal({
               type="submit"
               disabled={
                 isSubmitting ||
+                isWeekend ||
+                cycleLock.isLocked ||
                 newHours <= 0 ||
                 !courseCode ||
                 (exceedsCap && (!requestSpecialException || specialConditionReason.trim().length === 0))
               }
-              className="px-6 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-md cursor-pointer flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+              className="bg-[#700c2f] hover:bg-[#580924] text-white font-medium px-5 py-2.5 rounded-lg shadow-sm text-xs transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSubmitting ? (
                 <>
                   <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Submitting to Coordinator...</span>
+                  <span>Submitting...</span>
+                </>
+              ) : initialData ? (
+                <>
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Resubmit Revised Claim</span>
                 </>
               ) : exceedsCap && requestSpecialException ? (
                 <>

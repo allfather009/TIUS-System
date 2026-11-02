@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
-import { UserRole } from '@/types/database';
+import { UserRole, ALL_ROLES, VALID_ROLES } from '@/types/database';
 import { createClient } from '@/lib/supabase/client';
 import { DEFAULT_ROLE_PERMISSIONS, resolveEffectivePermission } from '@/lib/services/systemSettingsService';
 
@@ -15,6 +15,8 @@ export interface SessionUser {
   avatarUrl: string;
   staffId: string;
   departmentName?: string;
+  department_id?: string | null;
+  managed_department_ids?: string[];
   department_ids?: string[];
   departments?: string[];
   custom_permissions?: Record<string, boolean>;
@@ -22,6 +24,8 @@ export interface SessionUser {
   academic_title?: string;
   avatar_url?: string | null;
 }
+
+export { ALL_ROLES, VALID_ROLES } from '@/types/database';
 
 interface SessionContextType {
   role: UserRole | null;
@@ -36,105 +40,10 @@ interface SessionContextType {
   rolePermissions: Record<string, Record<string, boolean>>;
   hasPermission: (key: string) => boolean;
   refreshPermissions: () => Promise<void>;
-  setRole: (newRole: UserRole, customPerms?: Record<string, boolean>) => void;
   simulateUser: (user: any) => Promise<void> | void;
   exitSimulation: () => void;
   logout: () => void;
 }
-
-export const DEFAULT_USERS: Record<UserRole, SessionUser> = {
-  SUPER_ADMIN: {
-    id: '3173be76-e43d-499e-869c-fefc30cac0e5',
-    name: 'Barez Hassan',
-    email: 'barez.hassan@tiu.edu.iq',
-    role: 'SUPER_ADMIN',
-    roleTitle: 'Super Admin',
-    academic_title: 'Super Admin',
-    avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80',
-    staffId: 'TIU-SUPER-001',
-    departmentName: 'Central University Administration',
-  },
-  COORDINATOR: {
-    id: 'u1111111-1111-1111-1111-111111111111',
-    name: 'Dr. Sarah Al-Bayati',
-    email: 'sarah.bayati@tiu.edu.iq',
-    role: 'COORDINATOR',
-    roleTitle: 'Academic Coordinator',
-    academic_title: 'Academic Coordinator',
-    avatarUrl: 'https://lh3.googleusercontent.com/aida-public/AB6AXuDi_rhOoAnU0dCCIZzwWJzlPTStvQ0i2xVlLfrpvE-UM02VNwSEJEqpAzEu1UxsrVZFvFziGMcZYPbuEHCEFu-owfquciCIKADZEL5yCfpqjqt-AW7UciRILindl61y0tBj5fdk_q5wFjMWeOAAHFlW1gj1EQeNc178N9kiJHG_nHkPIvo3UDQA82Cmv15L4e_0ce_i96NHEIT5gmiN_HHg8eINlrCyGTN2uKGseLd8oXuNKnxK1npo',
-    staffId: 'TIU-4119',
-    departmentName: 'Academic Coordination Office',
-  },
-  HOD: {
-    id: 'u2222222-2222-2222-2222-222222222222',
-    name: 'Prof. Dr. Kawa Rashid',
-    email: 'kawa.rashid@tiu.edu.iq',
-    role: 'HOD',
-    roleTitle: 'Head of Department (HoD)',
-    academic_title: 'Professor',
-    avatarUrl: 'https://lh3.googleusercontent.com/aida-public/AB6AXuCX2p6NwcVU0pCAxARYDeyTLZutJFLjcth9uydwQh63jB3qJH5ALx7OwVMb8vPHGe6pDab5oik_gI9YuypAnWxgp5i5EfTnxdVCPIifX8ust1tuNXFgQljoI51HHI17tXYtwK5jztSqKV4_L7JkW6ROjhPQRkXiN4zcvEDrncOJ7svg7YReLxujgnUW2fsOci80adG1iPGsqtxgj0ABlPu3vFoMpBHtFGHC7wRnTlYOoySnEhPSUsRN',
-    staffId: 'TIU-1002',
-    departmentName: 'Computer Engineering',
-    department_ids: ['b7dcb16f-034b-41f3-9dc6-cb43118116f2'],
-    departments: ['Computer Engineering'],
-  },
-  ACCOUNTANT: {
-    id: 'u4444444-4444-4444-4444-444444444444',
-    name: 'Rezan K. Faraj',
-    email: 'rezan.faraj@tiu.edu.iq',
-    role: 'ACCOUNTANT',
-    roleTitle: 'Chief Payroll Officer',
-    academic_title: 'Chief Payroll Officer',
-    avatarUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=150&q=80',
-    staffId: 'TIU-0941',
-    departmentName: 'University Finance & Treasury',
-  },
-  IT_ADMIN: {
-    id: 'u3333333-3333-3333-3333-333333333333',
-    name: 'Sarkawt Ahmed',
-    email: 'sarkawt.ahmed@tiu.edu.iq',
-    role: 'IT_ADMIN',
-    roleTitle: 'IT Support Admin',
-    academic_title: 'IT Support Admin',
-    avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=150&q=80',
-    staffId: 'TIU-IT-004',
-    departmentName: 'IT & Technical Services',
-  },
-  DEAN: {
-    id: 'u5555555-5555-5555-5555-555555555555',
-    name: 'Prof. Dr. Halmat Jaza',
-    email: 'halmat.jaza@tiu.edu.iq',
-    role: 'DEAN',
-    roleTitle: 'Dean',
-    academic_title: 'Professor & Dean',
-    avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=150&q=80',
-    staffId: 'TIU-DEAN-001',
-    departmentName: 'Faculty of Engineering',
-  },
-  VICE_DEAN: {
-    id: 'u6666666-6666-6666-6666-666666666666',
-    name: 'Assoc. Prof. Dr. Dilshad Ameen',
-    email: 'dilshad.ameen@tiu.edu.iq',
-    role: 'VICE_DEAN',
-    roleTitle: 'Vice Dean',
-    academic_title: 'Associate Professor & Vice Dean',
-    avatarUrl: 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=150&q=80',
-    staffId: 'TIU-VDEAN-002',
-    departmentName: 'Faculty of Engineering',
-  },
-  TEACHER: {
-    id: 'u8888888-8888-8888-8888-888888888888',
-    name: 'Dr. Ali Rashid',
-    email: 'ali.rashid@tiu.edu.iq',
-    role: 'TEACHER',
-    roleTitle: 'Assistant Professor',
-    academic_title: 'Lecturer',
-    avatarUrl: 'https://lh3.googleusercontent.com/aida-public/AB6AXuCX2p6NwcVU0pCAxARYDeyTLZutJFLjcth9uydwQh63jB3qJH5ALx7OwVMb8vPHGe6pDab5oik_gI9YuypAnWxgp5i5EfTnxdVCPIifX8ust1tuNXFgQljoI51HHI17tXYtwK5jztSqKV4_L7JkW6ROjhPQRkXiN4zcvEDrncOJ7svg7YReLxujgnUW2fsOci80adG1iPGsqtxgj0ABlPu3vFoMpBHtFGHC7wRnTlYOoySnEhPSUsRN',
-    staffId: 'TIU-2490',
-    departmentName: 'Computer Engineering',
-    departments: ['Computer Engineering', 'Information Technology'],
-  },
-};
 
 const VIEW_LABELS: Record<UserRole, string> = {
   SUPER_ADMIN: 'Super Admin',
@@ -146,6 +55,44 @@ const VIEW_LABELS: Record<UserRole, string> = {
   ACCOUNTANT: 'Finance & Payroll',
   TEACHER: 'Teacher',
 };
+
+const SESSION_CACHE_KEY = 'tius_session_cache_v1';
+
+interface CachedSessionPayload {
+  realUser: SessionUser | null;
+  simulatedUser: SessionUser | null;
+  isSimulating: boolean;
+  role: UserRole | null;
+  customPermissions: Record<string, boolean>;
+  rolePermissions: Record<string, Record<string, boolean>>;
+}
+
+function getInitialCachedSession(): CachedSessionPayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(SESSION_CACHE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedSession(payload: Partial<CachedSessionPayload>) {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing = getInitialCachedSession() || {
+      realUser: null,
+      simulatedUser: null,
+      isSimulating: false,
+      role: null,
+      customPermissions: {},
+      rolePermissions: DEFAULT_ROLE_PERMISSIONS,
+    };
+    const updated = { ...existing, ...payload };
+    sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(updated));
+  } catch {}
+}
 
 const SessionContext = createContext<SessionContextType | undefined>(undefined);
 
@@ -168,15 +115,9 @@ export function SessionProvider({
 }: SessionProviderProps) {
   const pathname = usePathname();
 
-  // Pure deterministic role based on pathname
-  const getDeterministicRole = (path: string): UserRole => {
-    if (path.startsWith('/admin')) return 'SUPER_ADMIN';
-    if (path.startsWith('/coordinator')) return 'COORDINATOR';
-    if (path.startsWith('/hod')) return 'HOD';
-    if (path.startsWith('/payroll') || path.startsWith('/finance')) return 'ACCOUNTANT';
-    if (path.startsWith('/teacher')) return 'TEACHER';
-    return 'SUPER_ADMIN';
-  };
+  // Note: Initial state is strictly initialized from server-provided props to guarantee
+  // 100% deterministic initial HTML between SSR and client hydration.
+  // Client-only cached storage is synced post-mount inside useEffect to prevent hydration mismatches.
 
   // 1. Real Authenticated User State (Must never be overwritten by simulation; strictly null for unauthenticated guests)
   const [realUser, setRealUser] = useState<SessionUser | null>(() => {
@@ -207,7 +148,16 @@ export function SessionProvider({
     return {};
   });
 
-  const [rolePermissions, setRolePermissions] = useState<Record<string, Record<string, boolean>>>(DEFAULT_ROLE_PERMISSIONS);
+  const [rolePermissions, setRolePermissions] = useState<Record<string, Record<string, boolean>>>(() => {
+    return DEFAULT_ROLE_PERMISSIONS;
+  });
+
+  const [role, setRoleState] = useState<UserRole | null>(() => {
+    if (initialRole && VALID_ROLES.has(initialRole)) return initialRole;
+    if (initialSimulatedUser?.role && VALID_ROLES.has(initialSimulatedUser.role)) return initialSimulatedUser.role;
+    if (initialRealUser?.role && VALID_ROLES.has(initialRealUser.role)) return initialRealUser.role;
+    return null;
+  });
 
   const mergeWithDefaultRolePermissions = (incoming?: Record<string, Record<string, boolean>> | null) => {
     const merged: Record<string, Record<string, boolean>> = {};
@@ -225,67 +175,58 @@ export function SessionProvider({
     return merged;
   };
 
-  useEffect(() => {
-    async function loadRolePerms() {
-      try {
-        const res = await fetch('/api/system-settings', { cache: 'no-store' });
-        if (res.ok) {
-          const json = await res.json();
-          if (json.success && json.data?.role_permissions) {
-            setRolePermissions(mergeWithDefaultRolePermissions(json.data.role_permissions));
-          }
-        }
-      } catch (err) {
-        console.error('Failed to load role permissions in session:', err);
-      }
-    }
-    loadRolePerms();
-  }, []);
-
+  // Re-verify system role permissions in background without blocking
   const refreshPermissions = async () => {
     try {
-      const res = await fetch('/api/system-settings', { cache: 'no-store' });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data?.role_permissions) {
-          setRolePermissions(mergeWithDefaultRolePermissions(json.data.role_permissions));
-        }
+      const targetUserId = isSimulating ? simulatedUser?.id : realUser?.id;
+      const supabase = createClient();
+
+      // Parallel fetch: system settings + user custom_permissions + department_heads
+      const [settingsRes, userRes, deptHeadsRes] = await Promise.all([
+        fetch('/api/system-settings', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        targetUserId && !targetUserId.startsWith('demo-') && !targetUserId.startsWith('u1111') && !targetUserId.startsWith('u8888')
+          ? supabase.from('users').select('custom_permissions, managed_department_ids').eq('id', targetUserId).maybeSingle()
+          : Promise.resolve({ data: null }),
+        targetUserId && !targetUserId.startsWith('demo-') && !targetUserId.startsWith('u1111') && !targetUserId.startsWith('u8888')
+          ? supabase.from('department_heads').select('department_id').eq('user_id', targetUserId)
+          : Promise.resolve({ data: null }),
+      ]);
+
+      if (settingsRes?.success && settingsRes.data?.role_permissions) {
+        const merged = mergeWithDefaultRolePermissions(settingsRes.data.role_permissions);
+        setRolePermissions(merged);
+        saveCachedSession({ rolePermissions: merged });
       }
 
-      // Re-sync active user custom_permissions from Supabase
-      const targetUserId = isSimulating ? simulatedUser?.id : realUser?.id;
-      if (targetUserId && !targetUserId.startsWith('demo-') && !targetUserId.startsWith('u1111') && !targetUserId.startsWith('u8888')) {
-        const supabase = createClient();
-        const { data: dbUser } = await supabase
-          .from('users')
-          .select('custom_permissions')
-          .eq('id', targetUserId)
-          .maybeSingle();
+      if (userRes?.data) {
+        const freshPerms: Record<string, boolean> =
+          userRes.data.custom_permissions && typeof userRes.data.custom_permissions === 'object'
+            ? userRes.data.custom_permissions
+            : {};
 
-        if (dbUser) {
-          const freshPerms: Record<string, boolean> =
-            dbUser.custom_permissions && typeof dbUser.custom_permissions === 'object'
-              ? dbUser.custom_permissions
-              : {};
-          setCustomPermissions(freshPerms);
-          if (isSimulating && simulatedUser) {
-            setSimulatedUser((prev) => (prev ? { ...prev, custom_permissions: freshPerms } : null));
-          } else {
-            setRealUser((prev) => (prev ? { ...prev, custom_permissions: freshPerms } : null));
-          }
+        const managedDeptIds = Array.from(
+          new Set([
+            ...(userRes.data.managed_department_ids || []),
+            ...(deptHeadsRes.data || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
+          ])
+        );
+
+        setCustomPermissions(freshPerms);
+
+        if (isSimulating && simulatedUser) {
+          const updated = { ...simulatedUser, custom_permissions: freshPerms, managed_department_ids: managedDeptIds };
+          setSimulatedUser(updated);
+          saveCachedSession({ simulatedUser: updated, customPermissions: freshPerms });
+        } else if (realUser) {
+          const updated = { ...realUser, custom_permissions: freshPerms, managed_department_ids: managedDeptIds };
+          setRealUser(updated);
+          saveCachedSession({ realUser: updated, customPermissions: freshPerms });
         }
       }
     } catch (err) {
       console.error('Failed to refresh permissions:', err);
     }
   };
-
-  const [role, setRoleState] = useState<UserRole | null>(() => {
-    if (initialRole && initialRole in DEFAULT_USERS) return initialRole;
-    if (initialSimulatedUser?.role && initialSimulatedUser.role in DEFAULT_USERS) return initialSimulatedUser.role;
-    if (initialRealUser?.role && initialRealUser.role in DEFAULT_USERS) return initialRealUser.role;
-    return null;
-  });
 
   const [prevPathname, setPrevPathname] = useState(pathname);
 
@@ -298,7 +239,14 @@ export function SessionProvider({
   }
 
   // Synchronize client session, cookies, and database state on mount & route changes
+  // Runs in the background without blocking navigation
   useEffect(() => {
+    // 0. Post-mount hydration safety: restore cached role permissions without triggering hydration mismatch
+    const cached = getInitialCachedSession();
+    if (cached?.rolePermissions) {
+      setRolePermissions(mergeWithDefaultRolePermissions(cached.rolePermissions));
+    }
+
     // 1. URL search params override (dev/preview testing)
     const params = new URLSearchParams(window.location.search);
     const queryRole = params.get('role');
@@ -336,7 +284,7 @@ export function SessionProvider({
     const effectiveRealRole = parsedRealUser?.role || realUser?.role;
     const isSuperAdminReal = effectiveRealRole === 'SUPER_ADMIN';
 
-    if (queryRole && queryRole in DEFAULT_USERS && isSuperAdminReal) {
+    if (queryRole && VALID_ROLES.has(queryRole) && isSuperAdminReal) {
       setRoleState(queryRole as UserRole);
       return;
     }
@@ -362,7 +310,7 @@ export function SessionProvider({
       setIsSimulating(true);
       if (parsedSimUser) {
         setSimulatedUser(parsedSimUser);
-        if (parsedSimUser.role && parsedSimUser.role in DEFAULT_USERS) {
+        if (parsedSimUser.role && VALID_ROLES.has(parsedSimUser.role)) {
           setRoleState(parsedSimUser.role as UserRole);
         }
         if (parsedSimUser.custom_permissions) {
@@ -370,14 +318,14 @@ export function SessionProvider({
         }
       } else if (simRoleMatch) {
         const r = simRoleMatch[1] as UserRole;
-        if (r in DEFAULT_USERS) {
+        if (VALID_ROLES.has(r)) {
           setRoleState(r);
         }
       }
     } else {
       setIsSimulating(false);
       setSimulatedUser(null);
-      if (parsedRealUser?.role && parsedRealUser.role in DEFAULT_USERS) {
+      if (parsedRealUser?.role && VALID_ROLES.has(parsedRealUser.role)) {
         setRoleState(parsedRealUser.role as UserRole);
       }
       if (parsedRealUser?.custom_permissions) {
@@ -385,33 +333,62 @@ export function SessionProvider({
       }
     }
 
-    // 4. Fetch fresh custom_permissions directly from Supabase users table
+    // 4. Background re-verification: fetch user profile, managed departments, and system settings concurrently
     async function syncPermissionsFromSupabase() {
       try {
         const supabase = createClient();
 
-        // If currently simulating, fetch fresh permissions for simulated target user
+        // Concurrently initiate auth & settings check
+        const [authDataRes, settingsRes] = await Promise.all([
+          supabase.auth.getUser(),
+          fetch('/api/system-settings', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+        ]);
+
+        if (settingsRes?.success && settingsRes.data?.role_permissions) {
+          const merged = mergeWithDefaultRolePermissions(settingsRes.data.role_permissions);
+          setRolePermissions(merged);
+          saveCachedSession({ rolePermissions: merged });
+        }
+
+        // A. If currently simulating, fetch fresh permissions & managed departments for simulated target user
         if (isSuperAdminReal && (parsedSimUser || simCookieMatch)) {
-          let targetSimId = parsedSimUser?.id || simulatedUser?.id;
-          let targetSimEmail = parsedSimUser?.email || simulatedUser?.email;
+          const targetSimId = parsedSimUser?.id || simulatedUser?.id;
+          const targetSimEmail = parsedSimUser?.email || simulatedUser?.email;
 
           if (targetSimId || targetSimEmail) {
-            let query = supabase
+            let userQuery = supabase
               .from('users')
-              .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_ids, departments, department:departments(name)');
+              .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, department_ids, departments, department:departments(name)');
 
             if (targetSimId && !targetSimId.startsWith('demo-') && !targetSimId.startsWith('u1111') && !targetSimId.startsWith('u8888')) {
-              query = query.eq('id', targetSimId);
+              userQuery = userQuery.eq('id', targetSimId);
             } else if (targetSimEmail) {
-              query = query.ilike('email', targetSimEmail);
+              userQuery = userQuery.ilike('email', targetSimEmail);
             }
 
-            const { data: dbUser } = await query.maybeSingle();
+            // Fetch user profile and department_heads in parallel
+            const [userRes, deptHeadsRes] = await Promise.all([
+              userQuery.maybeSingle(),
+              targetSimId && !targetSimId.startsWith('demo-') && !targetSimId.startsWith('u1111') && !targetSimId.startsWith('u8888')
+                ? supabase.from('department_heads').select('department_id').eq('user_id', targetSimId)
+                : Promise.resolve({ data: null }),
+            ]);
+
+            const dbUser = userRes.data;
             if (dbUser) {
               const fetchedPerms: Record<string, boolean> =
                 dbUser.custom_permissions && typeof dbUser.custom_permissions === 'object'
                   ? dbUser.custom_permissions
                   : {};
+
+              const managedDeptIds = Array.from(
+                new Set([
+                  ...(dbUser.managed_department_ids || []),
+                  ...(deptHeadsRes.data || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
+                ])
+              );
 
               setCustomPermissions(fetchedPerms);
 
@@ -426,6 +403,8 @@ export function SessionProvider({
                 avatar_url: dbUser.avatar_url || null,
                 staffId: dbUser.staff_id || '',
                 departmentName: (dbUser.department as any)?.name || '',
+                department_id: dbUser.department_id || null,
+                managed_department_ids: managedDeptIds,
                 department_ids: dbUser.department_ids || [],
                 departments: dbUser.departments || [],
                 custom_permissions: fetchedPerms,
@@ -435,7 +414,14 @@ export function SessionProvider({
               setSimulatedUser(updatedSim);
               setRoleState(dbUser.role as UserRole);
 
-              // Update temporary simulation cookie ONLY (leave tius_session untouched!)
+              saveCachedSession({
+                simulatedUser: updatedSim,
+                isSimulating: true,
+                role: dbUser.role as UserRole,
+                customPermissions: fetchedPerms,
+              });
+
+              // Update temporary simulation cookies ONLY (leave tius_session untouched!)
               document.cookie = `tius_simulated_user=${encodeURIComponent(JSON.stringify(updatedSim))}; path=/; max-age=86400; SameSite=Lax`;
               document.cookie = `simulated_role=${encodeURIComponent(dbUser.role)}; path=/; max-age=86400; SameSite=Lax`;
             }
@@ -443,122 +429,101 @@ export function SessionProvider({
           return;
         }
 
-        // If not simulating: Sync real user's permissions and session ONLY if verified user exists
+        // B. If not simulating: Sync real user's permissions and session ONLY if verified user exists
         let targetId: string | null = parsedRealUser?.id || realUser?.id || null;
         let targetEmail: string | null = parsedRealUser?.email || realUser?.email || null;
 
-        const { data: authData } = await supabase.auth.getUser();
-        if (authData?.user?.email) targetEmail = authData.user.email;
-        if (authData?.user?.id && !targetId) targetId = authData.user.id;
+        if (authDataRes.data?.user?.email) targetEmail = authDataRes.data.user.email;
+        if (authDataRes.data?.user?.id && !targetId) targetId = authDataRes.data.user.id;
 
         // If not authenticated, DO NOT query or persist any session
         if (!targetId && !targetEmail) {
           return;
         }
 
-        if (targetId || targetEmail) {
-          let query = supabase
-            .from('users')
-            .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_ids, departments, department:departments(name)');
+        let query = supabase
+          .from('users')
+          .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, department_ids, departments, department:departments(name)');
 
-          if (targetId && !targetId.startsWith('demo-') && !targetId.startsWith('u1111') && !targetId.startsWith('u8888')) {
-            query = query.eq('id', targetId);
-          } else if (targetEmail) {
-            query = query.ilike('email', targetEmail);
+        if (targetId && !targetId.startsWith('demo-') && !targetId.startsWith('u1111') && !targetId.startsWith('u8888')) {
+          query = query.eq('id', targetId);
+        } else if (targetEmail) {
+          query = query.ilike('email', targetEmail);
+        }
+
+        // Fetch user profile and relational department_heads in parallel
+        const [userRes, deptHeadsRes] = await Promise.all([
+          query.maybeSingle(),
+          targetId && !targetId.startsWith('demo-') && !targetId.startsWith('u1111') && !targetId.startsWith('u8888')
+            ? supabase.from('department_heads').select('department_id').eq('user_id', targetId)
+            : Promise.resolve({ data: null }),
+        ]);
+
+        const dbUser = userRes.data;
+        if (dbUser) {
+          const fetchedPerms: Record<string, boolean> =
+            dbUser.custom_permissions && typeof dbUser.custom_permissions === 'object'
+              ? dbUser.custom_permissions
+              : {};
+
+          const managedDeptIds = Array.from(
+            new Set([
+              ...(dbUser.managed_department_ids || []),
+              ...(deptHeadsRes.data || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
+            ])
+          );
+
+          setCustomPermissions(fetchedPerms);
+
+          const updatedReal: SessionUser = {
+            id: dbUser.id,
+            name: dbUser.name,
+            email: dbUser.email,
+            role: dbUser.role as UserRole,
+            roleTitle: dbUser.academic_title || dbUser.role,
+            academic_title: dbUser.academic_title || undefined,
+            avatarUrl: dbUser.avatar_url || '',
+            avatar_url: dbUser.avatar_url || null,
+            staffId: dbUser.staff_id || '',
+            departmentName: (dbUser.department as any)?.name || '',
+            department_id: dbUser.department_id || null,
+            managed_department_ids: managedDeptIds,
+            department_ids: dbUser.department_ids || [],
+            departments: dbUser.departments || [],
+            custom_permissions: fetchedPerms,
+            isSimulation: false,
+          };
+
+          setRealUser(updatedReal);
+          if (!isSimulating && VALID_ROLES.has(dbUser.role)) {
+            setRoleState(dbUser.role as UserRole);
           }
 
-          const { data: dbUser } = await query.maybeSingle();
-          if (dbUser) {
-            const fetchedPerms: Record<string, boolean> =
-              dbUser.custom_permissions && typeof dbUser.custom_permissions === 'object'
-                ? dbUser.custom_permissions
-                : {};
+          saveCachedSession({
+            realUser: updatedReal,
+            role: !isSimulating ? (dbUser.role as UserRole) : undefined,
+            customPermissions: fetchedPerms,
+          });
 
-            setCustomPermissions(fetchedPerms);
-
-            const updatedReal: SessionUser = {
-              id: dbUser.id,
-              name: dbUser.name,
-              email: dbUser.email,
-              role: dbUser.role as UserRole,
-              roleTitle: dbUser.academic_title || dbUser.role,
-              academic_title: dbUser.academic_title || undefined,
-              avatarUrl: dbUser.avatar_url || '',
-              avatar_url: dbUser.avatar_url || null,
-              staffId: dbUser.staff_id || '',
-              departmentName: (dbUser.department as any)?.name || '',
-              department_ids: dbUser.department_ids || [],
-              departments: dbUser.departments || [],
-              custom_permissions: fetchedPerms,
-              isSimulation: false,
-            };
-
-            setRealUser(updatedReal);
-            if (!isSimulating && dbUser.role in DEFAULT_USERS) {
-              setRoleState(dbUser.role as UserRole);
-            }
-
-            // Sync updated real session to tius_session cookie
-            document.cookie = `tius_session=${encodeURIComponent(JSON.stringify(updatedReal))}; path=/; max-age=604800; SameSite=Lax`;
-            try {
-              localStorage.setItem('tius_session_role', dbUser.role);
-              localStorage.setItem('tius_session_email', dbUser.email);
-              localStorage.setItem('tius_custom_permissions', JSON.stringify(fetchedPerms));
-            } catch {}
-          }
+          // Sync updated real session to tius_session cookie
+          document.cookie = `tius_session=${encodeURIComponent(JSON.stringify(updatedReal))}; path=/; max-age=604800; SameSite=Lax`;
+          try {
+            localStorage.setItem('tius_session_role', dbUser.role);
+            localStorage.setItem('tius_session_email', dbUser.email);
+            localStorage.setItem('tius_custom_permissions', JSON.stringify(fetchedPerms));
+          } catch {}
         }
       } catch (err) {
-        // ignore network error
+        // ignore background network error
       }
     }
 
     syncPermissionsFromSupabase();
   }, [pathname]);
 
-  const setRole = (newRole: UserRole, customPerms?: Record<string, boolean>) => {
-    // setRole is only called for real role switches (or dev switcher)
-    setIsSimulating(false);
-    setSimulatedUser(null);
-    setRoleState(newRole);
-
-    const effectivePerms = customPerms || customPermissions || {};
-    if (customPerms) {
-      setCustomPermissions(customPerms);
-    }
-
-    if (typeof document !== 'undefined') {
-      // Clear simulation cookies
-      document.cookie = 'tius_simulated_user=; path=/; max-age=0; SameSite=Lax';
-      document.cookie = 'simulated_role=; path=/; max-age=0; SameSite=Lax';
-      document.cookie = 'simulated_user_id=; path=/; max-age=0; SameSite=Lax';
-
-      const template = DEFAULT_USERS[newRole];
-      const sessionData: SessionUser = {
-        email: template.email,
-        role: newRole,
-        name: template.name,
-        id: template.id,
-        roleTitle: template.roleTitle,
-        avatarUrl: template.avatarUrl,
-        staffId: template.staffId,
-        departmentName: template.departmentName,
-        custom_permissions: effectivePerms,
-        isSimulation: false,
-      };
-
-      setRealUser(sessionData);
-      document.cookie = `tius_session=${encodeURIComponent(JSON.stringify(sessionData))}; path=/; max-age=604800; SameSite=Lax`;
-      try {
-        localStorage.setItem('tius_session_role', newRole);
-        localStorage.setItem('tius_session_email', template.email);
-        localStorage.setItem('tius_custom_permissions', JSON.stringify(effectivePerms));
-      } catch {}
-    }
-  };
-
   /**
    * Safe Simulate User handler:
-   * 1. Fetches target user record (with custom_permissions) from database
+   * 1. Fetches target user record (with custom_permissions) and managed departments from database concurrently
    * 2. Sets target user as activeUser while leaving realUser (Super Admin) intact
    * 3. Sets temporary simulation cookies (tius_simulated_user, simulated_role, simulated_user_id)
    * 4. NEVER overwrites or touches tius_session or real JWT
@@ -576,14 +541,26 @@ export function SessionProvider({
       let targetRecord = targetUser;
 
       if (targetUser?.id && !targetUser.id.startsWith('demo-')) {
-        const { data: dbUser } = await supabase
-          .from('users')
-          .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_ids, departments, department:departments(name)')
-          .eq('id', targetUser.id)
-          .maybeSingle();
+        const [userRes, deptHeadsRes] = await Promise.all([
+          supabase
+            .from('users')
+            .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, department_ids, departments, department:departments(name)')
+            .eq('id', targetUser.id)
+            .maybeSingle(),
+          supabase
+            .from('department_heads')
+            .select('department_id')
+            .eq('user_id', targetUser.id),
+        ]);
 
-        if (dbUser) {
-          targetRecord = { ...targetUser, ...dbUser };
+        if (userRes.data) {
+          const managedDeptIds = Array.from(
+            new Set([
+              ...(userRes.data.managed_department_ids || []),
+              ...(deptHeadsRes.data || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
+            ])
+          );
+          targetRecord = { ...targetUser, ...userRes.data, managed_department_ids: managedDeptIds };
         }
       }
 
@@ -601,6 +578,8 @@ export function SessionProvider({
         avatarUrl: targetRecord.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(targetRecord.name)}&background=e5eeff&color=0b1c30&bold=true`,
         staffId: targetRecord.staff_id || '',
         departmentName: (targetRecord.department as any)?.name || targetRecord.departmentName || '',
+        department_id: targetRecord.department_id || null,
+        managed_department_ids: targetRecord.managed_department_ids || [],
         department_ids: targetRecord.department_ids || [],
         departments: targetRecord.departments || [],
         custom_permissions: userPerms,
@@ -612,6 +591,13 @@ export function SessionProvider({
       setIsSimulating(true);
       setRoleState(simData.role);
       setCustomPermissions(userPerms);
+
+      saveCachedSession({
+        simulatedUser: simData,
+        isSimulating: true,
+        role: simData.role,
+        customPermissions: userPerms,
+      });
 
       // Set dedicated simulation cookies WITHOUT touching primary tius_session!
       if (typeof document !== 'undefined') {
@@ -669,6 +655,13 @@ export function SessionProvider({
       setCustomPermissions(realUser.custom_permissions || {});
     }
 
+    saveCachedSession({
+      simulatedUser: null,
+      isSimulating: false,
+      role: realUser ? realUser.role : null,
+      customPermissions: realUser?.custom_permissions || {},
+    });
+
     // 3. Forcefully push back to /admin/roles
     if (typeof window !== 'undefined') {
       window.location.href = '/admin/roles';
@@ -688,6 +681,9 @@ export function SessionProvider({
         localStorage.removeItem('tius_simulated_user');
         localStorage.removeItem('simulated_role');
         localStorage.removeItem('simulated_user_id');
+      } catch {}
+      try {
+        sessionStorage.removeItem(SESSION_CACHE_KEY);
       } catch {}
       try {
         const supabase = createClient();
@@ -765,7 +761,6 @@ export function SessionProvider({
         rolePermissions,
         hasPermission,
         refreshPermissions,
-        setRole,
         simulateUser,
         exitSimulation,
         logout,
@@ -807,7 +802,6 @@ export function useSession(): SessionContextType {
       rolePermissions: DEFAULT_ROLE_PERMISSIONS,
       hasPermission: () => false,
       refreshPermissions: async () => {},
-      setRole: () => {},
       simulateUser: () => {},
       exitSimulation: () => {},
       logout: () => {},

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import { useSession } from '@/lib/context/SessionContext';
+import { createClient } from '@/lib/supabase/client';
 import { 
   getHierarchyData, 
   createFaculty, 
@@ -40,18 +41,27 @@ export default function AcademicStructurePage() {
 
   const isSuper = isSuperAdmin || activeRole === 'SUPER_ADMIN' || user?.role === 'SUPER_ADMIN';
   const isItAdmin = activeRole === 'IT_ADMIN' || user?.role === 'IT_ADMIN';
-  const canManageAll =
-    isSuper ||
-    hasPermission?.('can_manage_structure') ||
+  const isCoordinator = activeRole === 'COORDINATOR' || user?.role === 'COORDINATOR';
+
+  // Determine user permissions & assigned department IDs
+  const isGlobalAdminOrCoordinator = 
+    isSuper || 
+    isItAdmin || 
+    isCoordinator;
+
+  const isHod = !isGlobalAdminOrCoordinator && (activeRole === 'HOD' || user?.role === 'HOD');
+  const isAuthorized = 
+    isGlobalAdminOrCoordinator || 
+    isHod || 
+    hasPermission?.('can_manage_structure') || 
     user?.custom_permissions?.['can_manage_structure'] === true;
-  const isHod = !canManageAll && (activeRole === 'HOD' || user?.role === 'HOD');
-  const isAuthorized = canManageAll || isHod;
 
   const [faculties, setFaculties] = useState<Faculty[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [stages, setStages] = useState<Stage[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [users, setUsers] = useState<UniversityUser[]>([]);
+  const [userAssignedDeptIds, setUserAssignedDeptIds] = useState<string[]>([]);
   
   const [loading, setLoading] = useState(true);
   
@@ -105,6 +115,14 @@ export default function AcademicStructurePage() {
       user.department_ids.forEach(pushItem);
     }
 
+    if (Array.isArray(user.managed_department_ids)) {
+      user.managed_department_ids.forEach(pushItem);
+    }
+
+    if (user.department_id) {
+      pushItem(user.department_id);
+    }
+
     if (user.departmentName) {
       pushItem(user.departmentName);
     }
@@ -112,18 +130,6 @@ export default function AcademicStructurePage() {
     return Array.from(new Set(list.filter(Boolean).map(s => s.toLowerCase())));
   }, [user]);
 
-  const isDeptInJurisdiction = (dept: Department) => {
-    if (canManageAll) return true;
-    const idLower = (dept.id || '').toLowerCase();
-    const nameLower = (dept.name || '').toLowerCase();
-    const codeLower = (dept.code || '').toLowerCase();
-    return (
-      userDeptJurisdictions.includes(idLower) ||
-      userDeptJurisdictions.includes(nameLower) ||
-      (codeLower ? userDeptJurisdictions.includes(codeLower) : false)
-    );
-  };
-  
   useEffect(() => {
     loadData();
   }, [user, activeRole, isSuperAdmin, userDeptJurisdictions]);
@@ -136,55 +142,166 @@ export default function AcademicStructurePage() {
         getUsers(),
       ]);
 
+      setFaculties(data.faculties);
+      setDepartments(data.departments);
+      setStages(data.stages);
+      setCourses(data.courses);
       setUsers(usersData || []);
 
-      if (canManageAll) {
-        setFaculties(data.faculties);
-        setDepartments(data.departments);
-        setStages(data.stages);
-        setCourses(data.courses);
-      } else if (isHod) {
-        // Scoped tree for HoD: only include jurisdictions assigned to this HoD
-        const filteredDepts = data.departments.filter(dept => isDeptInJurisdiction(dept));
-        const allowedDeptIds = new Set(filteredDepts.map(d => d.id));
+      // Fetch all departments assigned to this HoD (supporting multi-department HoDs)
+      const assignedDeptIdsSet = new Set<string>();
 
-        // Only include faculties containing at least one department in the HoD's jurisdiction
-        const filteredFacs = data.faculties.filter(fac =>
-          filteredDepts.some(d => d.faculty_id === fac.id)
-        );
-
-        // Only include stages belonging to the allowed departments
-        const filteredStages = data.stages.filter(s => allowedDeptIds.has(s.department_id));
-        const allowedStageIds = new Set(filteredStages.map(s => s.id));
-
-        // Only include courses belonging to the allowed stages
-        const filteredCourses = data.courses.filter(c => allowedStageIds.has(c.stage_id));
-
-        setFaculties(filteredFacs);
-        setDepartments(filteredDepts);
-        setStages(filteredStages);
-        setCourses(filteredCourses);
-
-        // Automatically expand the HoD's faculties and departments for fast access
-        const autoExpFacs: Record<string, boolean> = {};
-        filteredFacs.forEach(f => { autoExpFacs[f.id] = true; });
-        setExpandedFaculties(autoExpFacs);
-
-        const autoExpDepts: Record<string, boolean> = {};
-        filteredDepts.forEach(d => { autoExpDepts[d.id] = true; });
-        setExpandedDepts(autoExpDepts);
-      } else {
-        setFaculties([]);
-        setDepartments([]);
-        setStages([]);
-        setCourses([]);
+      // 1. From session user object directly
+      if (user) {
+        if (user.department_id) assignedDeptIdsSet.add(user.department_id);
+        if (Array.isArray(user.managed_department_ids)) {
+          user.managed_department_ids.forEach(id => { if (id) assignedDeptIdsSet.add(id); });
+        }
+        if (Array.isArray(user.department_ids)) {
+          user.department_ids.forEach(id => { if (id) assignedDeptIdsSet.add(id); });
+        }
+        if (typeof (user as any).department === 'string') {
+          assignedDeptIdsSet.add((user as any).department);
+        } else if ((user as any).department && typeof (user as any).department === 'object' && (user as any).department.id) {
+          assignedDeptIdsSet.add((user as any).department.id);
+        }
       }
+
+      // 2. From departments.hod_id = user.id
+      if (user?.id) {
+        data.departments.forEach(dept => {
+          if (dept.hod_id === user.id) {
+            assignedDeptIdsSet.add(dept.id);
+          }
+        });
+      }
+
+      // 3. From relational department_heads junction table
+      if (user?.id) {
+        try {
+          const supabase = createClient();
+          const { data: deptHeads, error: dhError } = await supabase
+            .from('department_heads')
+            .select('department_id')
+            .eq('user_id', user.id);
+
+          if (!dhError && deptHeads && Array.isArray(deptHeads)) {
+            deptHeads.forEach((dh: { department_id: string }) => {
+              if (dh.department_id) assignedDeptIdsSet.add(dh.department_id);
+            });
+          }
+        } catch (e) {
+          console.warn('[Academic Structure] Failed to query department_heads table:', e);
+        }
+      }
+
+      // 4. From database user record (in case user in session had stale fields)
+      if (user?.id && usersData && usersData.length > 0) {
+        const dbUser = usersData.find(u => u.id === user.id || (u.email && user.email && u.email.toLowerCase() === user.email.toLowerCase()));
+        if (dbUser) {
+          if (dbUser.department_id) assignedDeptIdsSet.add(dbUser.department_id);
+          if (Array.isArray(dbUser.managed_department_ids)) {
+            dbUser.managed_department_ids.forEach(id => { if (id) assignedDeptIdsSet.add(id); });
+          }
+          if (Array.isArray(dbUser.department_ids)) {
+            dbUser.department_ids.forEach(id => { if (id) assignedDeptIdsSet.add(id); });
+          }
+          if (Array.isArray(dbUser.departments)) {
+            dbUser.departments.forEach(deptName => {
+              const matchedDept = data.departments.find(d => d.name.toLowerCase() === deptName.toLowerCase());
+              if (matchedDept) assignedDeptIdsSet.add(matchedDept.id);
+            });
+          }
+        }
+      }
+
+      // 5. Match department names from user.departments or user.departmentName
+      if (user) {
+        const namesToMatch = [
+          ...(Array.isArray(user.departments) ? user.departments : []),
+          user.departmentName,
+          typeof (user as any).department === 'string' ? (user as any).department : null,
+          (user as any).department?.name || null
+        ].filter(Boolean);
+
+        namesToMatch.forEach(name => {
+          const matchedDept = data.departments.find(d => 
+            d.name.toLowerCase() === String(name).toLowerCase() ||
+            (d.code && d.code.toLowerCase() === String(name).toLowerCase())
+          );
+          if (matchedDept) assignedDeptIdsSet.add(matchedDept.id);
+        });
+      }
+
+      setUserAssignedDeptIds(Array.from(assignedDeptIdsSet));
     } catch (e) {
       console.error('[Academic Structure] Error loading data:', e);
     } finally {
       setLoading(false);
     }
   };
+
+  // Group all faculties with their child departments
+  const allFaculties: Faculty[] = useMemo(() => {
+    return faculties.map(faculty => ({
+      ...faculty,
+      departments: departments.filter(d => d.faculty_id === faculty.id)
+    }));
+  }, [faculties, departments]);
+
+  // Filter faculties and their child departments based on user role and permissions
+  const visibleFaculties = useMemo(() => {
+    if (isGlobalAdminOrCoordinator) {
+      return allFaculties;
+    }
+
+    return allFaculties
+      .map(faculty => {
+        // Filter child departments to only those belonging to this HoD
+        const hodDepartments = faculty.departments?.filter(dept => 
+          userAssignedDeptIds.includes(dept.id) || 
+          dept.hod_id === user?.id || 
+          (Array.isArray(user?.departments) && user.departments.includes(dept.name)) ||
+          userDeptJurisdictions.includes((dept.id || '').toLowerCase()) ||
+          userDeptJurisdictions.includes((dept.name || '').toLowerCase())
+        );
+        return { ...faculty, departments: hodDepartments };
+      })
+      // Keep only faculties that have at least one department for this HoD
+      .filter(faculty => faculty.departments && faculty.departments.length > 0);
+  }, [isGlobalAdminOrCoordinator, allFaculties, userAssignedDeptIds, user, userDeptJurisdictions]);
+
+  // Flatten visible departments for jurisdiction stats and empty-state checks
+  const visibleDepartments = useMemo(() => {
+    return visibleFaculties.flatMap(f => f.departments || []);
+  }, [visibleFaculties]);
+
+  // Automatically expand HoD's faculty and department accordions on initial load
+  useEffect(() => {
+    if (isHod && visibleFaculties.length > 0) {
+      setExpandedFaculties(prev => {
+        const next = { ...prev };
+        visibleFaculties.forEach(fac => {
+          if (next[fac.id] === undefined) {
+            next[fac.id] = true;
+          }
+        });
+        return next;
+      });
+
+      setExpandedDepts(prev => {
+        const next = { ...prev };
+        visibleFaculties.forEach(fac => {
+          fac.departments?.forEach(dept => {
+            if (next[dept.id] === undefined) {
+              next[dept.id] = true;
+            }
+          });
+        });
+        return next;
+      });
+    }
+  }, [isHod, visibleFaculties]);
 
   const getDepartmentHods = (deptId: string): UniversityUser[] => {
     return users.filter((u) => {
@@ -215,8 +332,8 @@ export default function AcademicStructurePage() {
     e.preventDefault();
     if (!addingTo) return;
 
-    if (!canManageAll && (addingTo.type === 'faculty' || addingTo.type === 'department')) {
-      alert('Only Administrators can create faculties or departments.');
+    if (!isGlobalAdminOrCoordinator && (addingTo.type === 'faculty' || addingTo.type === 'department')) {
+      alert('Only Administrators and Coordinators can create faculties or departments.');
       return;
     }
 
@@ -253,8 +370,8 @@ export default function AcademicStructurePage() {
     e.preventDefault();
     if (!editingItem) return;
 
-    if (!canManageAll && (editingItem.type === 'faculty' || editingItem.type === 'department')) {
-      alert('Only Administrators can edit faculties or departments.');
+    if (!isGlobalAdminOrCoordinator && (editingItem.type === 'faculty' || editingItem.type === 'department')) {
+      alert('Only Administrators and Coordinators can edit faculties or departments.');
       return;
     }
 
@@ -281,8 +398,8 @@ export default function AcademicStructurePage() {
   };
 
   const confirmDelete = (type: 'faculty' | 'department' | 'stage' | 'course', id: string, name: string) => {
-    if (!canManageAll && (type === 'faculty' || type === 'department')) {
-      alert('Only Administrators can delete faculties or departments.');
+    if (!isGlobalAdminOrCoordinator && (type === 'faculty' || type === 'department')) {
+      alert('Only Administrators and Coordinators can delete faculties or departments.');
       return;
     }
     setDeleteConfirmation({ isOpen: true, type, id, name });
@@ -292,8 +409,8 @@ export default function AcademicStructurePage() {
     const { type, id } = deleteConfirmation;
     if (!type || !id) return;
 
-    if (!canManageAll && (type === 'faculty' || type === 'department')) {
-      alert('Only Administrators can delete faculties or departments.');
+    if (!isGlobalAdminOrCoordinator && (type === 'faculty' || type === 'department')) {
+      alert('Only Administrators and Coordinators can delete faculties or departments.');
       return;
     }
     
@@ -456,7 +573,7 @@ export default function AcademicStructurePage() {
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
-            activeViewLabel={activeRole === 'COORDINATOR' ? 'Academic Coordinator' : activeRole}
+            activeViewLabel={activeRole}
           />
           <main className="flex-1 flex items-center justify-center p-8 pt-24">
             <div className="max-w-2xl w-full bg-white rounded-3xl shadow-xl border border-red-200 p-8 sm:p-10 text-center relative overflow-hidden">
@@ -483,9 +600,9 @@ export default function AcademicStructurePage() {
 
       <div className="pl-72">
         <Header
-          breadcrumbCategory={isHod ? 'Department Administration' : 'TIU Central Administration'}
+          breadcrumbCategory={isHod ? 'Department Administration' : isCoordinator ? 'Academic Coordination' : 'TIU Central Administration'}
           breadcrumbPage="Academic Structure"
-          activeViewLabel={isHod ? 'Head of Department' : isSuper ? 'Super Admin' : isItAdmin ? 'IT Support Admin' : (user?.name || activeRole)}
+          activeViewLabel={isHod ? 'Head of Department' : isSuper ? 'Super Admin' : isItAdmin ? 'IT Support Admin' : isCoordinator ? 'Academic Coordinator' : (user?.name || activeRole)}
         />
 
         <main className="w-full pt-20 pb-16 px-8">
@@ -502,8 +619,8 @@ export default function AcademicStructurePage() {
                 </p>
               </div>
 
-              {/* Action restriction: Administrators with canManageAll can add faculties */}
-              {canManageAll && (
+              {/* UI Restriction for HoD: Hide + Add Faculty button (only Admins/Coordinators can create faculties) */}
+              {isGlobalAdminOrCoordinator && (
                 <div className="flex items-center gap-2.5">
                   <button
                     type="button"
@@ -519,7 +636,7 @@ export default function AcademicStructurePage() {
 
             {loading ? (
               <div className="p-10 text-center text-slate-400">Loading structure...</div>
-            ) : faculties.length === 0 ? (
+            ) : visibleFaculties.length === 0 ? (
               <div className="p-10 text-center bg-white border border-slate-200 rounded-2xl shadow-xs text-slate-500">
                 <Building2 className="w-10 h-10 mx-auto mb-3 text-slate-300" />
                 <h3 className="text-lg font-bold text-slate-700 mb-1">
@@ -538,15 +655,15 @@ export default function AcademicStructurePage() {
                     <Building2 className="w-4 h-4 text-slate-400" />
                     {isHod ? 'Departmental Academic Hierarchy' : 'University Hierarchy'}
                   </h3>
-                  {isHod && departments.length > 0 && (
+                  {isHod && visibleDepartments.length > 0 && (
                     <span className="text-xs font-medium text-slate-500">
-                      Jurisdiction: <strong className="text-slate-800">{departments.map(d => d.name).join(' • ')}</strong>
+                      Jurisdiction: <strong className="text-slate-800">{visibleDepartments.map(d => d.name).join(' • ')}</strong>
                     </span>
                   )}
                 </div>
                 <div className="p-2 space-y-1">
-                  {faculties.map(faculty => {
-                    const facultyDepts = departments.filter(d => d.faculty_id === faculty.id);
+                  {visibleFaculties.map(faculty => {
+                    const facultyDepts = faculty.departments || [];
                     const isFacExpanded = !!expandedFaculties[faculty.id];
 
                     return (
@@ -571,8 +688,8 @@ export default function AcademicStructurePage() {
                               {facultyDepts.length} {facultyDepts.length === 1 ? 'Dept' : 'Depts'}
                             </span>
                             
-                            {/* Action restriction: Administrators with canManageAll can Add Dept, Edit or Delete Faculty */}
-                            {canManageAll && (
+                            {/* UI Restriction for HoD: Hide root faculty-level delete/edit actions in the ... menu */}
+                            {isGlobalAdminOrCoordinator && (
                               <div onClick={(e) => e.stopPropagation()}>
                                 <DropdownMenu>
                                   <DropdownMenuTrigger className="p-1.5 rounded-md hover:bg-slate-100 text-slate-500 transition-colors focus:outline-none">
@@ -646,7 +763,7 @@ export default function AcademicStructurePage() {
                                             </div>
                                           );
                                         }
-                                        return canManageAll ? (
+                                        return isGlobalAdminOrCoordinator ? (
                                           <span className="text-[10px] text-slate-400 italic bg-slate-50 border border-slate-100 px-1.5 py-0.5 rounded">
                                             No HoD Assigned
                                           </span>
@@ -667,7 +784,7 @@ export default function AcademicStructurePage() {
                                             <DropdownMenuItem onClick={(e) => { e.stopPropagation(); setAddingTo({ type: 'stage', parentId: dept.id }); setFormData({ name: '', code: '', level: 1, credits: 3 }); }}>
                                               <Plus className="w-3.5 h-3.5 text-blue-500 mr-2" /> Add Stage
                                             </DropdownMenuItem>
-                                            {canManageAll && (
+                                            {isGlobalAdminOrCoordinator && (
                                               <>
                                                 <DropdownMenuItem onClick={(e) => { e.stopPropagation(); handleOpenAssignHod(dept); }}>
                                                   <UserCheck className="w-3.5 h-3.5 text-indigo-600 mr-2" /> Assign Head of Department

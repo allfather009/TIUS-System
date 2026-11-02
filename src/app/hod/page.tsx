@@ -237,6 +237,7 @@ export default function HodPage() {
 
     initialFetch();
 
+    let debounceTimer: NodeJS.Timeout | null = null;
     const channel = supabase
       .channel('realtime-hod-dashboard')
       .on(
@@ -250,13 +251,17 @@ export default function HodPage() {
               return [newTs, ...prev];
             });
           }
-          initialFetch();
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            initialFetch();
+          }, 300);
         }
       )
       .subscribe();
 
     return () => {
       ignore = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
   }, []);

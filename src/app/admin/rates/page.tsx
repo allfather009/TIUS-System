@@ -137,12 +137,21 @@ export default function AdminRatesPage() {
   }, [rates, search]);
 
   // Currency formatting helpers
-  const fmtRate = (usdRate: number) => {
-    if (baseCurrency === 'IQD') {
-      const iqd = usdRate * (exchangeRate / 100);
-      return `${iqd.toLocaleString('en-US', { maximumFractionDigits: 0 })} IQD`;
+  const fmtRate = (val: AcademicRate | number) => {
+    if (typeof val === 'object' && val !== null) {
+      if (baseCurrency === 'IQD') {
+        const iqd = val.hourly_rate_iqd !== undefined && val.hourly_rate_iqd !== null
+          ? Number(val.hourly_rate_iqd)
+          : val.hourly_rate * (exchangeRate / 100);
+        return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
+      }
+      return `$${val.hourly_rate.toFixed(2)}`;
     }
-    return `$${usdRate.toFixed(2)}`;
+    if (baseCurrency === 'IQD') {
+      const iqd = val * (exchangeRate / 100);
+      return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
+    }
+    return `$${val.toFixed(2)}`;
   };
 
   const currencyLabel = baseCurrency === 'IQD' ? 'IQD' : '$ USD';
@@ -176,24 +185,22 @@ export default function AdminRatesPage() {
   }, [rateToDelete, allUsers]);
 
   // Handle Edit Rate
-  const handleSaveEdit = async (id: string, newHourlyRate: number, isActive?: boolean) => {
-    const res = await updateAcademicRate(id, newHourlyRate, isActive);
-    if (res.success) {
+  const handleSaveEdit = async (id: string, newHourlyRate: number, isActive?: boolean, hourlyRateIqd?: number) => {
+    const res = await updateAcademicRate(id, newHourlyRate, isActive, {
+      id: session.user?.id,
+      name: session.user?.name || 'Super Admin',
+      role: session.user?.role || activeRole,
+      email: session.user?.email,
+    }, hourlyRateIqd);
+
+    if (res.success && res.rate) {
       setRates((prev) =>
-        prev.map((r) =>
-          r.id === id
-            ? {
-                ...r,
-                hourly_rate: newHourlyRate,
-                ...(typeof isActive === 'boolean' ? { is_active: isActive } : {}),
-              }
-            : r
-        )
+        prev.map((r) => (r.id === id ? res.rate! : r))
       );
       const target = rates.find((r) => r.id === id);
       showToast(
         'Academic Rate Updated',
-        `Updated ${target?.title || 'Title'} rate and policy settings. Changes are live.`
+        `Updated ${target?.title || 'Title'} rate to ${fmtRate(res.rate)}. Changes are live.`
       );
     }
   };
@@ -257,12 +264,24 @@ export default function AdminRatesPage() {
     try {
       const multiplier = exchangeRate / 100;
       const usdRate = baseCurrency === 'IQD' ? rateNum / multiplier : rateNum;
-      const res = await createAcademicRate(newTitle.trim(), usdRate);
+      const iqdRate = baseCurrency === 'IQD' ? Math.round(rateNum) : Math.round(rateNum * multiplier);
+      const res = await createAcademicRate(
+        newTitle.trim(),
+        usdRate,
+        true,
+        {
+          id: session.user?.id,
+          name: session.user?.name || 'Super Admin',
+          role: session.user?.role || activeRole,
+          email: session.user?.email,
+        },
+        iqdRate
+      );
       if (res.success && res.rate) {
         setRates((prev) => [res.rate!, ...prev]);
         showToast(
           'New Rate Tier Added',
-          `Successfully registered ${newTitle} at ${fmtRate(usdRate)}/hr.`
+          `Successfully registered ${newTitle} at ${fmtRate(res.rate)}/hr.`
         );
         setIsAddModalOpen(false);
         setNewTitle('');
@@ -513,8 +532,8 @@ export default function AdminRatesPage() {
                                   <span className="font-bold text-sm text-[#0b1c30] group-hover:text-[#721c3b] transition-colors">
                                     {rate.title}
                                   </span>
-                                  <span className="text-[11px] text-slate-400 font-mono">
-                                    ID: {rate.id}
+                                  <span className="text-[11px] text-slate-400 font-medium">
+                                    Standard Academic Pay Scale
                                   </span>
                                 </div>
                               </div>
@@ -523,14 +542,16 @@ export default function AdminRatesPage() {
                             {/* Hourly Rate */}
                             <td className="py-4 px-4 text-center">
                               <div className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-headline font-bold text-sm">
-                                <span>{fmtRate(rate.hourly_rate)}</span>
+                                <span>{fmtRate(rate)}</span>
                                 <span className="text-[10px] text-emerald-600 font-normal">/hr</span>
                               </div>
                             </td>
 
                             {/* Sample 4h Lab Payout */}
                             <td className="py-4 px-4 text-center font-mono font-semibold text-slate-700">
-                              {fmtRate(samplePayoutUSD)}
+                              {baseCurrency === 'IQD'
+                                ? `${Math.round((rate.hourly_rate_iqd !== undefined && rate.hourly_rate_iqd !== null ? Number(rate.hourly_rate_iqd) : rate.hourly_rate * (exchangeRate / 100)) * 4).toLocaleString('en-US')} IQD`
+                                : `$${(rate.hourly_rate * 4).toFixed(2)}`}
                             </td>
 
                             {/* Jurisdiction */}

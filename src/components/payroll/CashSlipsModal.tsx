@@ -141,8 +141,8 @@ export function CashSlipsModal({
                   className="envelope-print-container w-[22cm] h-[11cm] max-w-full bg-white rounded-2xl border-2 border-dashed border-slate-300 p-4 sm:p-5 shadow-xs flex flex-col justify-between relative overflow-hidden text-[#0b1c30] select-none shrink-0"
                   style={{ width: '22cm', height: '11cm' }}
                 >
-                  {/* Header of Envelope Slip with TIU Logo and Right-Aligned Identity Block */}
-                  <div className="border-b border-slate-200 pb-2.5 flex justify-between items-start">
+                  {/* Header of Envelope Slip with TIU Logo */}
+                  <div className="border-b border-slate-200 pb-2 flex justify-between items-center">
                     {/* Left Side: Logo and Official University Titles */}
                     <div className="flex items-center gap-3">
                       <img
@@ -163,79 +163,85 @@ export function CashSlipsModal({
                       </div>
                     </div>
 
-                    {/* Right Side: Staff Details for Stack/Locker Sorting */}
-                    <div className="text-right flex flex-col items-end max-w-[50%]">
-                      <div className="text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight leading-tight">
-                        {row.name}
-                      </div>
-                      <div className="text-base sm:text-lg font-semibold text-gray-600 leading-snug">
-                        {row.departmentName || 'Computer Engineering'}
-                      </div>
+                    {/* Right Side: Slip Tag */}
+                    <div className="text-right">
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold uppercase tracking-wider border border-slate-200">
+                        Envelope Cash Disbursal Slip
+                      </span>
                     </div>
                   </div>
 
-                  {/* Body: Payout Details & Metadata pushed down toward bottom */}
-                  <div className="mt-6 sm:mt-8 space-y-2 text-xs flex-1 flex flex-col justify-end">
-                    {/* Secondary metadata strip */}
-                    <div className="flex items-center justify-between text-xs bg-slate-50/80 p-2 px-3.5 rounded-xl border border-slate-100">
-                      <div className="flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5 text-slate-400" />
-                        <span className="text-slate-500 font-medium">Rate:</span>
-                        <span className="font-bold text-slate-800">{row.contractType} {rateStr}</span>
+                  {/* Body: 1. Prominent Name Box -> 2. Payment Amount Box -> 3. Metadata Rows shifted down */}
+                  <div className="my-auto flex flex-col gap-2.5">
+                    {/* 1. Top Prominent Name Box (Orange Box) */}
+                    <div className="border-2 border-slate-300 rounded-xl p-3 sm:p-3.5 bg-slate-50/60 text-center flex flex-col items-center justify-center shadow-2xs">
+                      <div className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight leading-tight">
+                        {row.name}
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <Clock className="w-3.5 h-3.5 text-slate-400" />
-                        <span className="text-slate-500 font-medium">Extra Hours:</span>
-                        <span className="font-extrabold text-slate-900">{row.billedHours.toFixed(1)} hrs</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                        <span className="text-slate-500 font-medium">Date of Print:</span>
-                        <span className="text-slate-700 font-semibold">{printDate}</span>
+                      <div className="text-xs sm:text-sm font-medium text-slate-600 leading-snug mt-0.5">
+                        {row.departmentName || 'Computer Engineering'}
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between text-[11px] bg-slate-50/80 p-1.5 px-3 rounded-lg border border-slate-100">
-                      <div>
-                        <span className="text-slate-400 font-medium">Submitted By: </span>
-                        <span className="font-semibold text-slate-700">{row.submittedByName || 'Head of Department'}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400 font-medium">Approved By: </span>
-                        <span className="font-bold text-emerald-700">{row.approvedByName || 'Academic Coordinator'}</span>
-                      </div>
-                    </div>
-
-                    {/* TOTAL PAYMENT AMOUNT: Conditional USD/IQD display */}
+                    {/* 2. Total Payment Amount Box (Blue Box - placed directly underneath Name box) */}
                     {currency === 'USD' ? (
-                      <div className="mt-1.5 p-2.5 px-3.5 rounded-xl bg-amber-50/90 border border-amber-200">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-amber-950 uppercase tracking-wide">
-                            TOTAL PAYMENT AMOUNT
+                      <div className="p-2.5 sm:p-3 px-4 rounded-xl bg-amber-50/90 border-2 border-amber-200/90 flex items-center justify-between shadow-2xs">
+                        <span className="text-xs sm:text-sm font-extrabold text-amber-950 uppercase tracking-wider">
+                          TOTAL PAYMENT AMOUNT
+                        </span>
+                        <div className="flex items-baseline gap-2.5">
+                          <span className="font-headline font-extrabold text-xl sm:text-2xl text-[#700c2f]">
+                            {formattedUsd}
                           </span>
-                          <div className="flex items-baseline gap-2">
-                            <span className="font-headline font-black text-lg text-[#540225]">
-                              {formattedUsd}
-                            </span>
-                            <span className="text-xs font-bold text-amber-900/80">
-                              ({formattedIqd})
-                            </span>
-                          </div>
-                        </div>
-                        <div className="text-[10px] text-amber-800/80 mt-0.5 font-semibold text-right">
-                          * Rate: {formattedRate} IQD / $100
+                          <span className="text-xs sm:text-sm font-bold text-amber-900/80">
+                            ({formattedIqd})
+                          </span>
                         </div>
                       </div>
                     ) : (
-                      <div className="mt-1.5 p-2.5 px-3.5 rounded-xl bg-amber-50/90 border border-amber-200 flex items-center justify-between">
-                        <span className="text-xs font-bold text-amber-950 uppercase tracking-wide">
+                      <div className="p-2.5 sm:p-3 px-4 rounded-xl bg-amber-50/90 border-2 border-amber-200/90 flex items-center justify-between shadow-2xs">
+                        <span className="text-xs sm:text-sm font-extrabold text-amber-950 uppercase tracking-wider">
                           TOTAL PAYMENT AMOUNT
                         </span>
-                        <span className="font-headline font-black text-xl text-[#540225]">
+                        <span className="font-headline font-extrabold text-xl sm:text-2xl text-[#700c2f]">
                           {formattedIqd}
                         </span>
                       </div>
                     )}
+
+                    {/* 3. Shifted Metadata Detail Rows (Moved down below the payment amount) */}
+                    <div className="space-y-1.5 text-xs">
+                      {/* Row 1: Contract Type & Rate | Total Extra Hours | Date of Print */}
+                      <div className="flex items-center justify-between text-xs bg-slate-50/80 p-2 px-3.5 rounded-xl border border-slate-200/80">
+                        <div className="flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5 text-slate-400" />
+                          <span className="text-slate-500 font-medium">Contract Type &amp; Rate:</span>
+                          <span className="font-bold text-slate-800">{row.contractType} {rateStr}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-slate-400" />
+                          <span className="text-slate-500 font-medium">Total Extra Hours:</span>
+                          <span className="font-extrabold text-slate-900">{row.billedHours.toFixed(1)} hrs</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                          <span className="text-slate-500 font-medium">Date of Print:</span>
+                          <span className="text-slate-700 font-semibold">{printDate}</span>
+                        </div>
+                      </div>
+
+                      {/* Row 2: Submitted By (HoD) | Approved By: Academic Coordinator */}
+                      <div className="flex items-center justify-between text-[11px] bg-slate-50/80 p-1.5 px-3.5 rounded-lg border border-slate-200/80">
+                        <div>
+                          <span className="text-slate-500 font-medium">Submitted By (HoD): </span>
+                          <span className="font-semibold text-slate-800">{row.submittedByName || 'Head of Department'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 font-medium">Approved By: </span>
+                          <span className="font-bold text-emerald-700">{row.approvedByName || 'Academic Coordinator'}</span>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               );

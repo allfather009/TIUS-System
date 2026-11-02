@@ -1,7 +1,8 @@
 import { createClient } from '@/lib/supabase/client';
 import { Timesheet, UniversityUser } from '@/types/database';
 import { isDateInLockedPayrollCycle, getPayrollSettings } from './payrollSettingsService';
-import { getWeekRange } from '@/lib/utils/weekRange';
+import { getUniversityWeekBounds, isUniversityWeekend } from '@/lib/utils';
+import { recordAuditLog, resolveClientActor } from './auditService';
 
 /**
  * Fetch all active faculty members (teachers) in one or more departments from Supabase.
@@ -274,9 +275,17 @@ export async function createTimesheet(data: {
   try {
     const supabase = createClient();
 
-    // Cumulative Weekly Extra Hours Cap Validation
+    // Weekend Validation (Friday & Saturday are official university weekend)
+    if (isUniversityWeekend(data.date)) {
+      return {
+        success: false,
+        error: 'Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).',
+      };
+    }
+
+    // Cumulative Weekly Extra Hours Cap Validation (Sunday to Saturday)
     try {
-      const weekRange = getWeekRange(data.date);
+      const weekRange = getUniversityWeekBounds(data.date);
       const { data: teacherRow } = await supabase
         .from('users')
         .select('max_weekly_hours')
@@ -347,6 +356,46 @@ export async function createTimesheet(data: {
     if (error) {
       console.error('[HOD Service] Insert timesheet/request failed:', error.message || error);
       return { success: false, error: error.message };
+    }
+
+    if (inserted) {
+      try {
+        const teacherName = (inserted as any).teacher?.name || 'Faculty Member';
+        const course = inserted.course_code || data.course_code || 'GEN';
+        const hrs = Number(inserted.hours) || 0;
+        const submitterName = (inserted as any).submitted_by?.name || 'Head of Department';
+        const submitterEmail = (inserted as any).submitted_by?.email || null;
+        const resolvedActor = resolveClientActor({
+          id: submitterId,
+          name: submitterName,
+          email: submitterEmail,
+          role: 'HOD',
+        });
+
+        recordAuditLog({
+          action_type: 'REQUEST_SUBMITTED',
+          action: 'REQUEST_SUBMITTED',
+          category: 'WORKFLOW',
+          entity_type: 'timesheet',
+          entity_id: inserted.id,
+          actor_id: resolvedActor.id,
+          actor_name: resolvedActor.name,
+          actor_email: resolvedActor.email,
+          actor_role: resolvedActor.role,
+          target_label: `${teacherName} (${course} • ${hrs.toFixed(1)} hrs)`,
+          summary: `Submitted ${hrs.toFixed(1)} hrs for ${teacherName} (${course})`,
+          old_values: {},
+          new_values: {
+            status: 'PENDING',
+            hours: hrs,
+            course_code: course,
+            teacher_id: inserted.teacher_id,
+            date: inserted.date,
+          },
+        });
+      } catch (auditErr) {
+        console.warn('[HOD Service] Audit log notice:', auditErr);
+      }
     }
 
     return {
@@ -429,10 +478,10 @@ export async function approveTimesheet(
   try {
     const supabase = createClient();
 
-    // Check if timesheet falls within a locked payroll cycle
+    // Fetch timesheet with teacher before update
     const { data: targetTs } = await supabase
       .from('timesheets')
-      .select('date')
+      .select('*, teacher:users!timesheets_teacher_id_fkey(name)')
       .eq('id', id)
       .maybeSingle();
 
@@ -446,21 +495,74 @@ export async function approveTimesheet(
       }
     }
 
+    // Historical Rate Locking: snapshot locked_rate_iqd and locked_exchange_rate
+    let snapshotRateIQD: number | undefined;
+    let snapshotExchangeRate: number | undefined;
+
+    if (!targetTs?.locked_rate_iqd || Number(targetTs.locked_rate_iqd) <= 0) {
+      const [ratesRes, settingsRes] = await Promise.all([
+        supabase.from('academic_rates').select('title, hourly_rate_iqd, hourly_rate'),
+        supabase.from('system_settings').select('exchange_rate').limit(1).maybeSingle(),
+      ]);
+      const dbRates = ratesRes.data || [];
+      const rawEx = Number(settingsRes.data?.exchange_rate || 152000);
+      snapshotExchangeRate = rawEx >= 10000 ? rawEx / 100 : rawEx > 0 ? rawEx : 1520;
+
+      const teacherTitle = (targetTs as any)?.teacher?.academic_title || 'Lecturer';
+      const matchedRate = dbRates.find(
+        (r) => r.title && r.title.toLowerCase().trim() === teacherTitle.toLowerCase().trim()
+      );
+      snapshotRateIQD = matchedRate?.hourly_rate_iqd
+        ? Number(matchedRate.hourly_rate_iqd)
+        : matchedRate?.hourly_rate
+        ? Math.round(Number(matchedRate.hourly_rate) * snapshotExchangeRate)
+        : 17000;
+    }
+
     const now = new Date().toISOString();
+    const updatePayload: Record<string, any> = {
+      status: 'APPROVED',
+      hod_id: hodId,
+      approved_at: now,
+      updated_at: now,
+    };
+    if (snapshotRateIQD !== undefined) {
+      updatePayload.locked_rate_iqd = snapshotRateIQD;
+      updatePayload.locked_exchange_rate = snapshotExchangeRate;
+    }
+
     const { error } = await supabase
       .from('timesheets')
-      .update({
-        status: 'APPROVED',
-        hod_id: hodId,
-        approved_at: now,
-        updated_at: now,
-      })
+      .update(updatePayload)
       .eq('id', id);
 
     if (error) {
       console.error('[HOD Service] Approve timesheet failed:', error);
       return { success: false, error: error.message };
     }
+
+    try {
+      const teacherName = (targetTs as any)?.teacher?.name || 'Faculty Member';
+      const course = targetTs?.course_code || 'GEN';
+      const hrs = Number(targetTs?.hours) || 0;
+      const resolvedActor = resolveClientActor({ id: hodId, role: 'HOD' });
+
+      recordAuditLog({
+        action_type: 'STATUS_APPROVED',
+        action: 'STATUS_APPROVED',
+        category: 'WORKFLOW',
+        entity_type: 'timesheet',
+        entity_id: id,
+        actor_id: resolvedActor.id,
+        actor_name: resolvedActor.name,
+        actor_email: resolvedActor.email,
+        actor_role: resolvedActor.role,
+        target_label: `${teacherName} (${course} • ${hrs.toFixed(1)} hrs)`,
+        summary: `Status: Pending → Approved (${teacherName} • ${course} • ${hrs.toFixed(1)} hrs)`,
+        old_values: { status: 'PENDING' },
+        new_values: { status: 'APPROVED', hours: hrs, course },
+      });
+    } catch {}
 
     return { success: true };
   } catch (err) {
@@ -479,12 +581,23 @@ export async function rejectTimesheet(
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const supabase = createClient();
+    const { data: targetTs } = await supabase
+      .from('timesheets')
+      .select('*, teacher:users!timesheets_teacher_id_fkey(name)')
+      .eq('id', id)
+      .maybeSingle();
+
+    const cleanNotes = (targetTs?.notes || '')
+      .replace(/\[Rejected by (?:Coordinator|HoD):[^\]]*\]/gi, '')
+      .trim();
+
     const { error } = await supabase
       .from('timesheets')
       .update({
         status: 'REJECTED',
         hod_id: hodId,
-        notes: reason ? `[Rejected by HoD: ${reason}]` : undefined,
+        rejection_reason: reason || null,
+        notes: cleanNotes || undefined,
         updated_at: new Date().toISOString(),
       })
       .eq('id', id);
@@ -493,6 +606,29 @@ export async function rejectTimesheet(
       console.error('[HOD Service] Reject timesheet failed:', error);
       return { success: false, error: error.message };
     }
+
+    try {
+      const teacherName = (targetTs as any)?.teacher?.name || 'Faculty Member';
+      const course = targetTs?.course_code || 'GEN';
+      const hrs = Number(targetTs?.hours) || 0;
+      const resolvedActor = resolveClientActor({ id: hodId, role: 'HOD' });
+
+      recordAuditLog({
+        action_type: 'STATUS_REJECTED',
+        action: 'STATUS_REJECTED',
+        category: 'WORKFLOW',
+        entity_type: 'timesheet',
+        entity_id: id,
+        actor_id: resolvedActor.id,
+        actor_name: resolvedActor.name,
+        actor_email: resolvedActor.email,
+        actor_role: resolvedActor.role,
+        target_label: `${teacherName} (${course} • ${hrs.toFixed(1)} hrs)`,
+        summary: `Status: Pending → Rejected (${teacherName} • ${course} • ${hrs.toFixed(1)} hrs) - Reason: ${reason || 'No reason specified'}`,
+        old_values: { status: 'PENDING' },
+        new_values: { status: 'REJECTED', hours: hrs, course, rejection_reason: reason || null },
+      });
+    } catch {}
 
     return { success: true };
   } catch (err) {
@@ -534,5 +670,134 @@ export async function batchApproveDepartmentTimesheets(
   } catch (err) {
     console.error('[HOD Service] Exception during batchApproveDepartmentTimesheets:', err);
     return { success: false, approvedCount: 0 };
+  }
+}
+
+/**
+ * One-Click Revise & Resubmit for a rejected timesheet claim.
+ * Resets status to PENDING, clears rejection notes, updates fields, and logs REQUEST_RESUBMITTED in audit_logs.
+ */
+export async function resubmitTimesheet(
+  id: string,
+  data: {
+    hours?: number;
+    course_code?: string;
+    session_type?: string;
+    notes?: string;
+    date?: string;
+    department?: string;
+    department_id?: string;
+    is_special_condition?: boolean;
+    special_condition_reason?: string;
+  },
+  actor?: { id?: string; name?: string; email?: string; role?: string }
+): Promise<{ success: boolean; error?: string; timesheet?: Timesheet }> {
+  try {
+    const supabase = createClient();
+
+    // Verify existing claim
+    const { data: existingTs, error: fetchErr } = await supabase
+      .from('timesheets')
+      .select('*, teacher:users!timesheets_teacher_id_fkey(*)')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (fetchErr || !existingTs) {
+      return { success: false, error: 'Timesheet claim not found.' };
+    }
+
+    const targetDate = data.date || existingTs.date;
+
+    // Check locked cycle
+    if (targetDate) {
+      const lockCheck = await isDateInLockedPayrollCycle(targetDate);
+      if (lockCheck.isLocked) {
+        return {
+          success: false,
+          error: `Resubmission blocked: The payroll cycle (${lockCheck.cycleLabel}) is currently locked by Finance.`,
+        };
+      }
+    }
+
+    // Check weekend
+    if (targetDate && isUniversityWeekend(targetDate)) {
+      return {
+        success: false,
+        error: 'Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).',
+      };
+    }
+
+    const cleanNotes = (data.notes !== undefined ? data.notes : (existingTs.notes || ''))
+      .replace(/\[Rejected by Coordinator:[^\]]*\]/g, '')
+      .replace(/\[Rejected by HoD:[^\]]*\]/g, '')
+      .trim();
+    const now = new Date().toISOString();
+
+    const updatePayload: Record<string, any> = {
+      status: 'PENDING',
+      approved_at: null,
+      rejection_reason: null,
+      updated_at: now,
+      date: targetDate,
+      hours: data.hours !== undefined ? Number(data.hours) : Number(existingTs.hours),
+      course_code: (data.course_code || existingTs.course_code || 'GEN').trim().toUpperCase(),
+      session_type: data.session_type || existingTs.session_type || 'Instructional Extra Session',
+      notes: cleanNotes,
+    };
+
+    if (data.department) updatePayload.department = data.department;
+    if (data.department_id) updatePayload.department_id = data.department_id;
+    if (data.is_special_condition !== undefined) {
+      updatePayload.is_special_condition = Boolean(data.is_special_condition);
+      updatePayload.special_condition_reason = data.is_special_condition ? (data.special_condition_reason || null) : null;
+    }
+
+    const { data: updated, error: updateErr } = await supabase
+      .from('timesheets')
+      .update(updatePayload)
+      .eq('id', id)
+      .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email)')
+      .single();
+
+    if (updateErr) {
+      console.error('[HOD Service] Resubmit update failed:', updateErr);
+      return { success: false, error: updateErr.message };
+    }
+
+    // Audit Logging: REQUEST_RESUBMITTED
+    try {
+      const teacherName = (updated as any)?.teacher?.name || 'Faculty Member';
+      const course = updated.course_code || 'GEN';
+      const hrs = Number(updated.hours) || 0;
+      const resolvedActor = resolveClientActor({
+        id: actor?.id || updated.submitted_by_id || updated.hod_id,
+        name: actor?.name,
+        email: actor?.email,
+        role: actor?.role || 'HOD',
+      });
+
+      recordAuditLog({
+        action_type: 'REQUEST_RESUBMITTED',
+        action: 'REQUEST_RESUBMITTED',
+        category: 'WORKFLOW',
+        entity_type: 'timesheet',
+        entity_id: id,
+        actor_id: resolvedActor.id,
+        actor_name: resolvedActor.name,
+        actor_email: resolvedActor.email,
+        actor_role: resolvedActor.role,
+        target_label: `${teacherName} (${course} • ${hrs.toFixed(1)} hrs)`,
+        summary: `Request Resubmitted: Rejected → Pending Coordinator Review (${teacherName} • ${course} • ${hrs.toFixed(1)} hrs)`,
+        old_values: { status: 'REJECTED' },
+        new_values: { status: 'PENDING', hours: hrs, course },
+      });
+    } catch (auditErr) {
+      console.warn('[HOD Service] Resubmit audit error:', auditErr);
+    }
+
+    return { success: true, timesheet: updated as Timesheet };
+  } catch (err) {
+    console.error('[HOD Service] Exception during resubmitTimesheet:', err);
+    return { success: false, error: err instanceof Error ? err.message : 'Resubmission failed' };
   }
 }

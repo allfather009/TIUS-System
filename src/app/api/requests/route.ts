@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { isDateInLockedPayrollCycle } from '@/lib/services/payrollSettingsService';
-import { getWeekRange } from '@/lib/utils/weekRange';
+import { getUniversityWeekBounds, isUniversityWeekend } from '@/lib/utils';
+import { logAuditEvent } from '@/lib/services/serverAuditService';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -40,7 +41,24 @@ function resolveCaller(req: Request): {
     } catch {}
   }
 
-  // 2. Check for simulated_role and simulated_user_id cookies
+  // 2. Check for real session cookie
+  const sessionMatch = cookieHeader.match(/tius_session=([^;]+)/);
+  if (sessionMatch) {
+    try {
+      const decoded = sessionMatch[1].includes('%') ? decodeURIComponent(sessionMatch[1]) : sessionMatch[1];
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          id: parsed.id || null,
+          role: parsed.role || null,
+          name: parsed.name || null,
+          email: parsed.email || null,
+        };
+      }
+    } catch {}
+  }
+
+  // 3. Check for simulated_role and simulated_user_id cookies
   const roleMatch = cookieHeader.match(/simulated_role=([^;]+)/);
   const idMatch = cookieHeader.match(/simulated_user_id=([^;]+)/);
   if (roleMatch || idMatch) {
@@ -123,7 +141,7 @@ export async function POST(req: Request) {
 
     // 4. Validate against locked payroll cycle
     const lockCheck = await isDateInLockedPayrollCycle(date);
-    if (lockCheck.isLocked) {
+    if (lockCheck.isLocked && effectiveRole !== 'SUPER_ADMIN') {
       return NextResponse.json(
         {
           success: false,
@@ -133,9 +151,19 @@ export async function POST(req: Request) {
       );
     }
 
-    // 4.5 Cumulative Weekly Extra Hours Cap Validation
-    // Calculate calendar week boundaries (Monday to Sunday)
-    const weekRange = getWeekRange(date);
+    // 4.4 Official University Weekend Validation (Friday & Saturday)
+    if (isUniversityWeekend(date)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).',
+        },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // 4.5 Cumulative Weekly Extra Hours Cap Validation (Sunday to Saturday)
+    const weekRange = getUniversityWeekBounds(date);
 
     // Fetch teacher's max weekly hours limit (default to 8.0 if unset)
     const { data: teacherProfile } = await admin
@@ -232,6 +260,37 @@ export async function POST(req: Request) {
       );
     }
 
+    // 6. Record real submission audit log to public.audit_logs
+    try {
+      const teacherName = inserted?.teacher?.name || teacherProfile?.name || 'Faculty Member';
+      const course = inserted?.course_code || courseCode;
+      const targetLabel = `${teacherName} (${course} • ${hours.toFixed(1)} hrs)`;
+      const summary = `Submitted ${hours.toFixed(1)} hrs for ${teacherName} (${course})`;
+
+      await logAuditEvent({
+        action_type: 'REQUEST_SUBMITTED',
+        category: 'WORKFLOW',
+        entity_type: 'timesheet',
+        entity_id: inserted.id,
+        actor_id: submitterUser.id,
+        actor_name: submitterUser.name,
+        actor_email: submitterUser.email,
+        actor_role: submitterUser.role,
+        target_label: targetLabel,
+        summary,
+        old_values: {},
+        new_values: {
+          status: 'PENDING',
+          hours,
+          course_code: course,
+          teacher_id: targetTeacherId,
+          date,
+        },
+      });
+    } catch (auditErr) {
+      console.warn('[API /api/requests] Submission audit logging notice:', auditErr);
+    }
+
     return NextResponse.json(
       { success: true, data: inserted },
       { status: 201, headers: NO_CACHE_HEADERS }
@@ -260,11 +319,12 @@ export async function PATCH(req: Request) {
     const caller = resolveCaller(req);
 
     // 1. Resolve reviewer identity & role
-    const reviewerId = caller.id || body.reviewer_id;
+    const reviewerId = caller.id || body.reviewer_id || body.actor_id;
     const admin = createAdminClient();
 
     let reviewerRole = caller.role;
     let reviewerName = caller.name;
+    let reviewerEmail = caller.email;
 
     if (reviewerId) {
       const { data: userRow } = await admin
@@ -275,21 +335,35 @@ export async function PATCH(req: Request) {
       if (userRow) {
         if (!reviewerRole) reviewerRole = userRow.role;
         if (!reviewerName) reviewerName = userRow.name;
+        if (!reviewerEmail) reviewerEmail = userRow.email;
       }
     }
 
     // 2. Validate status and target IDs
-    const newStatus = (body.status || '').toUpperCase();
-    if (newStatus !== 'APPROVED' && newStatus !== 'REJECTED' && newStatus !== 'PAID') {
+    const newStatus = (body.status || (body.action === 'RESUBMIT' ? 'PENDING' : '')).toUpperCase();
+    const isResubmit = newStatus === 'PENDING' || body.action === 'RESUBMIT';
+
+    if (!['APPROVED', 'REJECTED', 'PAID', 'PENDING'].includes(newStatus)) {
       return NextResponse.json(
-        { success: false, error: "Invalid status: Must be either 'APPROVED', 'REJECTED', or 'PAID'." },
+        { success: false, error: "Invalid status: Must be 'APPROVED', 'REJECTED', 'PAID', or 'PENDING'." },
         { status: 400, headers: NO_CACHE_HEADERS }
       );
     }
 
     const effectiveRole = reviewerRole || 'ANONYMOUS';
 
-    if (newStatus === 'PAID') {
+    if (isResubmit) {
+      const allowedResubmitRoles = ['HOD', 'SUPER_ADMIN', 'IT_ADMIN'];
+      if (!allowedResubmitRoles.includes(effectiveRole)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Forbidden: Only Heads of Department (HOD) or System Administrators can revise and resubmit claims.',
+          },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
+      }
+    } else if (newStatus === 'PAID') {
       const allowedPaymentRoles = ['ACCOUNTANT', 'SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR'];
       if (!allowedPaymentRoles.includes(effectiveRole)) {
         return NextResponse.json(
@@ -324,76 +398,236 @@ export async function PATCH(req: Request) {
       );
     }
 
-    const rejectionReason = (body.reason || body.rejection_reason || '').trim();
-    const nowIso = new Date().toISOString();
-
-    // 3. Perform update on timesheets
-    // If rejected with reason, update status and append/set rejection note
-    const updatePayload: Record<string, unknown> = {
-      status: newStatus,
-      updated_at: nowIso,
-    };
-
-    if (newStatus === 'APPROVED') {
-      updatePayload.approved_at = nowIso;
-    }
-
-    // Update records in timesheets
-    const { data: updatedRows, error: updateError } = await admin
+    // 2.1 Fetch target records to check cycle lock and historical rates
+    const { data: targetRows, error: fetchTargetError } = await admin
       .from('timesheets')
-      .update(updatePayload)
-      .in('id', targetIds)
-      .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)');
+      .select('id, date, status, hours, course_code, session_type, notes, teacher_id, locked_rate_iqd, locked_exchange_rate, teacher:users!timesheets_teacher_id_fkey(id, name, email, role, academic_title, hourly_rate)')
+      .in('id', targetIds);
 
-    if (updateError) {
-      console.error('[API /api/requests PATCH] Update error:', updateError);
+    if (fetchTargetError || !targetRows || targetRows.length === 0) {
       return NextResponse.json(
-        { success: false, error: updateError.message },
-        { status: 500, headers: NO_CACHE_HEADERS }
+        { success: false, error: 'Target timesheet request(s) not found.' },
+        { status: 404, headers: NO_CACHE_HEADERS }
       );
     }
 
-    // If rejection reason provided, update notes cleanly for those records
-    if (newStatus === 'REJECTED' && rejectionReason && updatedRows) {
-      for (const row of updatedRows) {
-        const existingNotes = (row.notes || '').replace(/\[Rejected by Coordinator:[^\]]*\]/g, '').trim();
-        const updatedNotes = `[Rejected by Coordinator: ${rejectionReason}]${existingNotes ? ` ${existingNotes}` : ''}`;
-        await admin
-          .from('timesheets')
-          .update({ notes: updatedNotes })
-          .eq('id', row.id);
+    // 2.2 Enforce Cycle Lockout (Skip only if SUPER_ADMIN)
+    if (effectiveRole !== 'SUPER_ADMIN') {
+      const datesToCheck = targetRows.map((r) => r.date).filter(Boolean);
+      if (body.date) datesToCheck.push(body.date);
+
+      for (const d of datesToCheck) {
+        const lockCheck = await isDateInLockedPayrollCycle(d);
+        if (lockCheck.isLocked) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Action blocked: The payroll cycle (${lockCheck.cycleLabel}) is currently locked by Finance while disbursals are finalized.`,
+            },
+            { status: 423, headers: NO_CACHE_HEADERS }
+          );
+        }
       }
     }
 
-    // 4. Record entry to audit_logs
+    const rejectionReason = (body.reason || body.rejection_reason || '').trim();
+    const nowIso = new Date().toISOString();
+
+    // 2.3 Resolve active exchange rate and academic rates for rate locking
+    let dbRates: Array<{ title: string; hourly_rate_iqd?: number; hourly_rate?: number }> = [];
+    let iqdPerUsd = 1520;
+    if (newStatus === 'APPROVED' || newStatus === 'PAID') {
+      const [ratesRes, sysRes] = await Promise.all([
+        admin.from('academic_rates').select('title, hourly_rate_iqd, hourly_rate'),
+        admin.from('system_settings').select('exchange_rate').limit(1).maybeSingle(),
+      ]);
+      dbRates = ratesRes.data || [];
+      const rawEx = Number(sysRes.data?.exchange_rate || 152000);
+      iqdPerUsd = rawEx >= 10000 ? rawEx / 100 : rawEx > 0 ? rawEx : 1520;
+    }
+
+    // 3. Perform update on timesheets
+    let updatedRows: any[] = [];
+
+    if (isResubmit) {
+      // One-Click Revise & Resubmit: update record, reset status to PENDING
+      const targetId = targetIds[0];
+      const existingRow = targetRows[0];
+      const resubmitDate = body.date || existingRow.date;
+      const resubmitHours = body.hours !== undefined ? Number(body.hours) : Number(existingRow.hours);
+      const resubmitCourse = (body.course_code || existingRow.course_code || 'GEN').trim().toUpperCase();
+      const resubmitSessionType = body.session_type || existingRow.session_type || 'Instructional Extra Session';
+      
+      // Clean notes of previous coordinator rejection prefix if present
+      let resubmitNotes = body.notes !== undefined ? body.notes : (existingRow.notes || '');
+      resubmitNotes = resubmitNotes.replace(/\[Rejected by Coordinator:[^\]]*\]/g, '').trim();
+
+      const resubmitPayload: Record<string, unknown> = {
+        status: 'PENDING',
+        approved_at: null,
+        rejection_reason: null,
+        updated_at: nowIso,
+        date: resubmitDate,
+        hours: resubmitHours,
+        course_code: resubmitCourse,
+        session_type: resubmitSessionType,
+        notes: resubmitNotes,
+      };
+
+      if (body.department) resubmitPayload.department = body.department;
+      if (body.department_id) resubmitPayload.department_id = body.department_id;
+      if (body.is_special_condition !== undefined) {
+        resubmitPayload.is_special_condition = Boolean(body.is_special_condition);
+        resubmitPayload.special_condition_reason = body.is_special_condition ? (body.special_condition_reason || null) : null;
+      }
+
+      const { data: resubmitted, error: resubmitError } = await admin
+        .from('timesheets')
+        .update(resubmitPayload)
+        .eq('id', targetId)
+        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)')
+        .single();
+
+      if (resubmitError) {
+        console.error('[API /api/requests PATCH resubmit] Error:', resubmitError);
+        return NextResponse.json({ success: false, error: resubmitError.message }, { status: 500, headers: NO_CACHE_HEADERS });
+      }
+
+      updatedRows = [resubmitted];
+    } else {
+      // Normal APPROVE / REJECT / PAID workflow
+      const updatePayload: Record<string, unknown> = {
+        status: newStatus,
+        updated_at: nowIso,
+      };
+
+      if (newStatus === 'APPROVED') {
+        updatePayload.approved_at = nowIso;
+      }
+
+      if (newStatus === 'REJECTED') {
+        updatePayload.rejection_reason = rejectionReason || null;
+      }
+
+      // Update records in timesheets
+      const { data: updated, error: updateError } = await admin
+        .from('timesheets')
+        .update(updatePayload)
+        .in('id', targetIds)
+        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)');
+
+      if (updateError) {
+        console.error('[API /api/requests PATCH] Update error:', updateError);
+        return NextResponse.json(
+          { success: false, error: updateError.message },
+          { status: 500, headers: NO_CACHE_HEADERS }
+        );
+      }
+
+      updatedRows = updated || [];
+
+      // Historical Rate Locking: Snapshot rates for each timesheet transitioning to APPROVED or PAID
+      if (newStatus === 'APPROVED' || newStatus === 'PAID') {
+        for (const row of updatedRows) {
+          if (!row.locked_rate_iqd || Number(row.locked_rate_iqd) <= 0) {
+            const teacherTitle = row.teacher?.academic_title || 'Lecturer';
+            const matchedRate = dbRates.find(
+              (r) => r.title && r.title.toLowerCase().trim() === teacherTitle.toLowerCase().trim()
+            );
+            const resolvedRateIQD = matchedRate?.hourly_rate_iqd
+              ? Number(matchedRate.hourly_rate_iqd)
+              : matchedRate?.hourly_rate
+              ? Math.round(Number(matchedRate.hourly_rate) * iqdPerUsd)
+              : Number(row.teacher?.hourly_rate || 17000);
+
+            await admin
+              .from('timesheets')
+              .update({
+                locked_rate_iqd: resolvedRateIQD,
+                locked_exchange_rate: iqdPerUsd,
+              })
+              .eq('id', row.id);
+
+            row.locked_rate_iqd = resolvedRateIQD;
+            row.locked_exchange_rate = iqdPerUsd;
+          }
+        }
+      }
+
+      // Ensure notes are clean of legacy bracketed rejection tags
+      if (newStatus === 'REJECTED' && updatedRows) {
+        for (const row of updatedRows) {
+          const cleanNotes = (row.notes || '').replace(/\[Rejected by Coordinator:[^\]]*\]/g, '').trim();
+          if (cleanNotes !== row.notes) {
+            await admin
+              .from('timesheets')
+              .update({ notes: cleanNotes })
+              .eq('id', row.id);
+            row.notes = cleanNotes;
+          }
+        }
+      }
+    }
+
+    // 4. Record real audit entries to public.audit_logs
     try {
-      const auditEntries = targetIds.map((targetId) => ({
-        entity_type: 'timesheet',
-        entity_id: targetId,
-        action:
-          newStatus === 'PAID'
+      if (updatedRows && updatedRows.length > 0) {
+        for (const row of updatedRows) {
+          const teacherName = row.teacher?.name || 'Faculty Member';
+          const courseCode = row.course_code || row.subject || row.course_name || 'GEN';
+          const hoursNum = Number(row.hours) || 0;
+          const targetLabel = `${teacherName} (${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+
+          let summary = '';
+          if (isResubmit) {
+            summary = `Request Resubmitted: Rejected → Pending Coordinator Review (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+          } else if (newStatus === 'APPROVED') {
+            summary = `Status: Pending → Approved (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+          } else if (newStatus === 'REJECTED') {
+            summary = `Status: Pending → Rejected (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs) - Reason: ${rejectionReason || 'No reason specified'}`;
+          } else {
+            summary = `Status: Approved → Paid disbursal (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+          }
+
+          const actionType = isResubmit
+            ? 'REQUEST_RESUBMITTED'
+            : newStatus === 'PAID'
             ? 'MARK_PAID_DISBURSAL'
             : newStatus === 'APPROVED'
-            ? targetIds.length > 1
+            ? updatedRows.length > 1
               ? 'BATCH_APPROVE_REQUEST'
-              : 'APPROVE_REQUEST'
-            : 'REJECT_REQUEST',
-        actor_id: reviewerId || null,
-        actor_name: reviewerName || (newStatus === 'PAID' ? 'Finance Officer' : 'Academic Coordinator'),
-        actor_role: effectiveRole,
-        details: {
-          previous_status: 'PENDING',
-          new_status: newStatus,
-          rejection_reason: rejectionReason || null,
-          processed_at: nowIso,
-          batch_count: targetIds.length,
-        },
-        created_at: nowIso,
-      }));
+              : 'STATUS_APPROVED'
+            : 'STATUS_REJECTED';
 
-      await admin.from('audit_logs').insert(auditEntries);
+          await logAuditEvent({
+            action_type: actionType,
+            category: newStatus === 'PAID' ? 'FINANCE' : 'WORKFLOW',
+            entity_type: 'timesheet',
+            entity_id: row.id,
+            actor_id: reviewerId || null,
+            actor_name: reviewerName || (isResubmit ? 'Head of Department' : newStatus === 'PAID' ? 'Finance Officer' : 'Academic Coordinator'),
+            actor_email: reviewerEmail || null,
+            actor_role: effectiveRole,
+            target_label: targetLabel,
+            summary,
+            old_values: { status: isResubmit ? 'REJECTED' : 'PENDING' },
+            new_values: {
+              status: newStatus,
+              hours: hoursNum,
+              course: courseCode,
+              rejection_reason: rejectionReason || null,
+            },
+            details: {
+              previous_status: isResubmit ? 'REJECTED' : 'PENDING',
+              new_status: newStatus,
+              rejection_reason: rejectionReason || null,
+              batch_count: updatedRows.length,
+            },
+          });
+        }
+      }
     } catch (auditErr) {
-      console.warn('[API /api/requests PATCH] Audit log notice:', auditErr);
+      console.warn('[API /api/requests PATCH] Audit log error:', auditErr);
     }
 
     return NextResponse.json(

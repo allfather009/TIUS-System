@@ -236,6 +236,19 @@ export function TimesheetDetailsModal({
             </div>
           </div>
 
+          {/* Coordinator Rejection Feedback */}
+          {timesheet.status === 'REJECTED' && timesheet.rejection_reason && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-rose-700 flex items-center gap-1.5">
+                <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                Coordinator Rejection Feedback
+              </span>
+              <p className="text-xs text-rose-900 font-medium">
+                {timesheet.rejection_reason}
+              </p>
+            </div>
+          )}
+
           {/* Notes & Activity Description */}
           <div className="space-y-1.5">
             <span className="text-[11px] uppercase tracking-wider text-slate-400 font-bold flex items-center gap-1">

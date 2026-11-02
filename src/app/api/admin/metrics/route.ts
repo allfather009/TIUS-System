@@ -16,37 +16,29 @@ export async function GET() {
   try {
     const supabaseAdmin = createAdminClient();
 
-    // 1. Fetch all timesheets (bypassing RLS with service role client)
-    const { data: timesheets, error: tsError } = await supabaseAdmin
-      .from('timesheets')
-      .select('*');
+    // 1. Fetch timesheets, users, rates, and settings concurrently in a single Promise.all
+    const [
+      { data: timesheets, error: tsError },
+      { data: users, error: usersError },
+      { data: rates, error: ratesError },
+      { data: settings, error: settingsError },
+    ] = await Promise.all([
+      supabaseAdmin.from('timesheets').select('id, teacher_id, hours, status'),
+      supabaseAdmin.from('users').select('id, academic_title'),
+      supabaseAdmin.from('academic_rates').select('*'),
+      supabaseAdmin.from('system_settings').select('*'),
+    ]);
 
-    if (tsError) {
-      console.error('[API /api/admin/metrics] Error fetching timesheets:', tsError);
-    }
+    if (tsError) console.error('[API /api/admin/metrics] Error fetching timesheets:', tsError);
+    if (usersError) console.error('[API /api/admin/metrics] Error fetching users:', usersError);
+    if (ratesError) console.error('[API /api/admin/metrics] Error fetching rates:', ratesError);
+    if (settingsError) console.error('[API /api/admin/metrics] Error fetching settings:', settingsError);
 
     // 2. Filter in TypeScript to avoid SQL enum/casing mismatch:
     const approvedTimesheets = (timesheets || []).filter((t) => {
       const s = String(t.status || '').toUpperCase();
       return s === 'APPROVED' || s === 'PAID' || s.includes('APPROVED');
     });
-
-    // 3. Decoupled Rate Resolution (No fragile SQL joins):
-    const { data: users, error: usersError } = await supabaseAdmin
-      .from('users')
-      .select('id, academic_title');
-
-    const { data: rates, error: ratesError } = await supabaseAdmin
-      .from('academic_rates')
-      .select('*');
-
-    const { data: settings, error: settingsError } = await supabaseAdmin
-      .from('system_settings')
-      .select('*');
-
-    if (usersError) console.error('[API /api/admin/metrics] Error fetching users:', usersError);
-    if (ratesError) console.error('[API /api/admin/metrics] Error fetching rates:', ratesError);
-    if (settingsError) console.error('[API /api/admin/metrics] Error fetching settings:', settingsError);
 
     // 4. Map teacher rates in memory using teacher_id -> users.academic_title -> academic_rates.hourly_rate_usd:
     const userTitleMap = new Map<string, string>();

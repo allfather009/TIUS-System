@@ -4,56 +4,97 @@ import React, { useState, useRef } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import { useSession } from '@/lib/context/SessionContext';
-import { BulkImportRow, bulkImportUsers } from '@/lib/services/userService';
-import { UploadCloud, FileSpreadsheet, Download, AlertCircle, CheckCircle2, FileText, Lock, ShieldAlert } from 'lucide-react';
+import {
+  UploadCloud,
+  FileSpreadsheet,
+  Download,
+  AlertCircle,
+  CheckCircle2,
+  FileText,
+  ShieldAlert,
+  Users,
+  GraduationCap,
+  AlertTriangle,
+  RotateCcw,
+} from 'lucide-react';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
-import Link from 'next/link';
+
+export type ImportType = 'faculty' | 'courses';
+
+export interface DryRunRow {
+  id: string;
+  rowIndex: number;
+  status: 'VALID' | 'WARNING' | 'ERROR';
+  message: string;
+  data: Record<string, any>;
+}
 
 export default function BatchImportPage() {
   const { user, role, isSuperAdmin, hasPermission } = useSession();
   const activeRole = role || 'TEACHER';
 
+  // Import Mode: Faculty vs Courses
+  const [importType, setImportType] = useState<ImportType>('faculty');
+
+  // File & Upload State
   const [dragActive, setDragActive] = useState(false);
   const [file, setFile] = useState<File | null>(null);
-  const [parsedRows, setParsedRows] = useState<BulkImportRow[]>([]);
-  const [validationErrors, setValidationErrors] = useState<string[]>([]);
+  const [dryRunRows, setDryRunRows] = useState<DryRunRow[]>([]);
   const [importing, setImporting] = useState(false);
   const [successCount, setSuccessCount] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [toastMessage, setToastMessage] = useState<{ title: string; desc: string } | null>(null);
+  // Toast notification
+  const [toastMessage, setToastMessage] = useState<{ title: string; desc: string; type?: 'success' | 'error' } | null>(null);
 
-  const showToast = (title: string, desc: string) => {
-    setToastMessage({ title, desc });
+  const showToast = (title: string, desc: string, type: 'success' | 'error' = 'success') => {
+    setToastMessage({ title, desc, type });
     setTimeout(() => {
       setToastMessage(null);
     }, 4500);
   };
 
-  const handleDownloadTemplate = () => {
-    const csvContent =
-      'name,email,department_name,employment_type,academic_title,staff_id,role\n' +
-      'Dr. Aram Mohammed,aram.mohammed@tiu.edu.iq,Computer Engineering & IT,FULL_TIME,Assistant Professor,TIU-4501,TEACHER\n' +
-      'Dr. Rozhgar Qadir,rozhgar.qadir@tiu.edu.iq,Faculty of Dentistry,PART_TIME,Senior Clinical Lecturer,TIU-3320,TEACHER\n' +
-      'Dr. Bnar Rostam,bnar.rostam@tiu.edu.iq,Civil Engineering,FULL_TIME,Associate Professor,TIU-1205,HOD\n' +
-      'Sazan Anwar,sazan.anwar@tiu.edu.iq,University Finance & Treasury,FULL_TIME,Senior Accountant,TIU-0955,ACCOUNTANT';
+  // Download Sample CSV Template
+  const handleDownloadTemplate = (type: ImportType) => {
+    let csvContent = '';
+    let filename = '';
+
+    if (type === 'faculty') {
+      csvContent =
+        'name,email,role,department,academic_title,max_weekly_hours,employment_type,staff_id\n' +
+        'Dr. Aram Mohammed,aram.mohammed@tiu.edu.iq,TEACHER,Computer Engineering & IT,Assistant Professor,8.0,FULL_TIME,TIU-4501\n' +
+        'Dr. Rozhgar Qadir,rozhgar.qadir@tiu.edu.iq,TEACHER,Faculty of Dentistry,Senior Clinical Lecturer,6.0,PART_TIME,TIU-3320\n' +
+        'Dr. Bnar Rostam,bnar.rostam@tiu.edu.iq,HOD,Civil Engineering,Associate Professor,10.0,FULL_TIME,TIU-1205\n' +
+        'Sazan Anwar,sazan.anwar@tiu.edu.iq,ACCOUNTANT,University Finance & Treasury,Senior Accountant,8.0,FULL_TIME,TIU-0955\n' +
+        'Dr. Rebar Farhad,rebar.farhad@tiu.edu.iq,TEACHER,Pharmacy,Lecturer,8.0,FULL_TIME,TIU-5521';
+      filename = 'tius_faculty_roster_template.csv';
+    } else {
+      csvContent =
+        'course_code,course_name,department,stage,credits\n' +
+        'CS301,Algorithms & Data Structures,Computer Engineering & IT,Stage 3,4.0\n' +
+        'DENT206,Dental Anatomy & Morphology,Faculty of Dentistry,Stage 2,3.0\n' +
+        'CIV402,Structural Reinforced Concrete Design,Civil Engineering,Stage 4,4.0\n' +
+        'PHAR102,General Human Physiology,Pharmacy,Stage 1,3.0\n' +
+        'MATH101,Calculus & Linear Algebra,Computer Engineering & IT,Stage 1,3.0';
+      filename = 'tius_academic_courses_template.csv';
+    }
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', 'tius_faculty_import_template.csv');
+    link.setAttribute('download', filename);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
+  // Process File Upload
   const processFile = (uploadedFile: File) => {
     setFile(uploadedFile);
-    setValidationErrors([]);
     setSuccessCount(null);
-    setParsedRows([]);
+    setDryRunRows([]);
 
     const fileName = uploadedFile.name.toLowerCase();
 
@@ -62,10 +103,10 @@ export default function BatchImportPage() {
         header: true,
         skipEmptyLines: true,
         complete: (results) => {
-          handleParsedData(results.data as Record<string, unknown>[]);
+          runDryRunValidation(results.data as Record<string, unknown>[], importType);
         },
         error: (error) => {
-          setValidationErrors([`CSV Parsing Error: ${error.message}`]);
+          showToast('CSV Parsing Error', error.message, 'error');
         },
       });
     } else if (fileName.endsWith('.xlsx') || fileName.endsWith('.xls')) {
@@ -78,10 +119,9 @@ export default function BatchImportPage() {
           const worksheet = workbook.Sheets[firstSheetName];
           const json = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
           if (json.length < 2) {
-            setValidationErrors(['Excel sheet is empty or has no data rows.']);
+            showToast('File Error', 'Excel sheet is empty or has no data rows.', 'error');
             return;
           }
-          // Convert array of arrays to array of objects
           const headers = (json[0] as unknown[]).map((h) => String(h || '').trim());
           const rows = (json.slice(1) as unknown[][]).map((row) => {
             const obj: Record<string, string> = {};
@@ -90,90 +130,147 @@ export default function BatchImportPage() {
             });
             return obj;
           });
-          handleParsedData(rows);
+          runDryRunValidation(rows, importType);
         } catch (err: unknown) {
-          setValidationErrors([`Excel Parsing Error: ${err instanceof Error ? err.message : String(err)}`]);
+          showToast('Excel Parsing Error', err instanceof Error ? err.message : String(err), 'error');
         }
       };
       reader.readAsArrayBuffer(uploadedFile);
     } else {
-      setValidationErrors(['Unsupported file format. Please upload a .csv or .xlsx file.']);
+      showToast('Unsupported Format', 'Please upload a .csv or .xlsx spreadsheet file.', 'error');
     }
   };
 
-  const handleParsedData = (data: Record<string, unknown>[]) => {
-    const standardized: BulkImportRow[] = data
-      .map((row) => {
-        // Robust value extractor with case-insensitive and whitespace-tolerant key matching
-        const getVal = (aliases: string[]): string => {
-          for (const alias of aliases) {
-            if (row[alias] !== undefined && row[alias] !== null) {
-              const str = String(row[alias]).trim();
-              if (str) return str;
-            }
-          }
-          const keys = Object.keys(row);
-          for (const alias of aliases) {
-            const matchedKey = keys.find((k) => k.trim().toLowerCase() === alias.toLowerCase());
-            if (matchedKey && row[matchedKey] !== undefined && row[matchedKey] !== null) {
-              const str = String(row[matchedKey]).trim();
-              if (str) return str;
-            }
-          }
-          return '';
-        };
-
-        const name = getVal(['Display name', 'Display Name', 'name', 'Full Name', 'Name', 'Full_Name']);
-        const email = getVal(['User principal name', 'User Principal Name', 'user principal name', 'email', 'Email', 'Institutional Email']);
-        const department_name = getVal(['Department', 'department_name', 'department', 'Department Name']);
-        const faculty_name = getVal(['Company name', 'Company Name', 'company_name', 'faculty', 'Faculty']);
-        const employment_type = getVal(['Employee Type', 'Employee type', 'employment_type', 'Employment Type']) || 'PART_TIME';
-        const academic_title = getVal(['Job title', 'Job Title', 'academic_title', 'Academic Title', 'Title', 'title']) || 'Lecturer';
-        const staff_id = getVal(['Employee ID', 'Employee id', 'Employee Id', 'staff_id', 'Staff ID', 'StaffID']);
-        const role = getVal(['role', 'Role']) || 'TEACHER';
-        const statusRaw = getVal(['Status', 'status']) || 'Active';
-        const is_active = statusRaw.toLowerCase() !== 'not active' && statusRaw.toLowerCase() !== 'inactive';
-
-        return {
-          name,
-          email,
-          department_name,
-          faculty_name,
-          employment_type,
-          academic_title,
-          staff_id,
-          role,
-          is_active,
-        };
-      })
-      .filter((r) => r.name || r.email); // Silently skip completely blank separator rows
-
-    // Validate remaining non-empty rows
-    const errors: string[] = [];
-    const validRows = standardized.filter((r, idx) => {
-      if (!r.name) {
-        errors.push(`Row ${idx + 1}: Name is required`);
-        return false;
+  // Helper value extractor with aliases
+  const getRowVal = (row: Record<string, unknown>, aliases: string[]): string => {
+    for (const alias of aliases) {
+      if (row[alias] !== undefined && row[alias] !== null) {
+        const str = String(row[alias]).trim();
+        if (str) return str;
       }
-      if (!r.email || !r.email.includes('@')) {
-        errors.push(`Row ${idx + 1} (${r.name}): Valid institutional email is required`);
-        return false;
+    }
+    const keys = Object.keys(row);
+    for (const alias of aliases) {
+      const matchedKey = keys.find((k) => k.trim().toLowerCase() === alias.toLowerCase());
+      if (matchedKey && row[matchedKey] !== undefined && row[matchedKey] !== null) {
+        const str = String(row[matchedKey]).trim();
+        if (str) return str;
       }
-      return true;
-    });
-
-    setParsedRows(validRows);
-    setValidationErrors(errors);
+    }
+    return '';
   };
 
+  // Client-Side Dry-Run Validation Engine
+  const runDryRunValidation = (data: Record<string, unknown>[], type: ImportType) => {
+    const validated: DryRunRow[] = [];
+
+    data.forEach((row, idx) => {
+      const rowIndex = idx + 1;
+
+      if (type === 'faculty') {
+        const name = getRowVal(row, ['name', 'Display name', 'Display Name', 'Full Name', 'Name']);
+        const email = getRowVal(row, ['email', 'User principal name', 'User Principal Name', 'Email', 'Institutional Email']);
+        const department = getRowVal(row, ['department', 'department_name', 'Department', 'Department Name']);
+        const academicTitle = getRowVal(row, ['academic_title', 'Job title', 'Job Title', 'Academic Title', 'Title']) || 'Lecturer';
+        const role = getRowVal(row, ['role', 'Role']) || 'TEACHER';
+        const maxWeeklyHoursRaw = getRowVal(row, ['max_weekly_hours', 'Max Weekly Hours', 'Cap', 'weekly_cap']);
+        const employmentType = getRowVal(row, ['employment_type', 'Employee Type', 'Employment Type']) || 'FULL_TIME';
+        const staffId = getRowVal(row, ['staff_id', 'Employee ID', 'StaffID', 'Staff ID']);
+
+        // Check if row is completely blank
+        if (!name && !email && !department) return;
+
+        let status: 'VALID' | 'WARNING' | 'ERROR' = 'VALID';
+        let message = 'Valid row ready for database sync';
+
+        if (!name) {
+          status = 'ERROR';
+          message = 'Missing faculty name';
+        } else if (!email || !email.includes('@')) {
+          status = 'ERROR';
+          message = 'Missing or invalid institutional email';
+        } else if (!department) {
+          status = 'WARNING';
+          message = 'Missing department affiliation (will default to General Academic)';
+        } else if (maxWeeklyHoursRaw && isNaN(parseFloat(maxWeeklyHoursRaw))) {
+          status = 'WARNING';
+          message = 'Invalid weekly hours cap (will default to 8.0 hrs)';
+        }
+
+        const maxWeeklyHours = parseFloat(maxWeeklyHoursRaw) || 8.0;
+
+        validated.push({
+          id: `row-faculty-${rowIndex}`,
+          rowIndex,
+          status,
+          message,
+          data: {
+            name,
+            email,
+            department,
+            academic_title: academicTitle,
+            role: role.toUpperCase(),
+            max_weekly_hours: maxWeeklyHours,
+            employment_type: employmentType.toUpperCase().includes('PART') ? 'PART_TIME' : 'FULL_TIME',
+            staff_id: staffId,
+          },
+        });
+      } else {
+        // Academic Courses Validation
+        const courseCode = getRowVal(row, ['course_code', 'code', 'Course Code', 'Code']);
+        const courseName = getRowVal(row, ['course_name', 'name', 'Course Name', 'Name', 'Title']);
+        const department = getRowVal(row, ['department', 'Department', 'department_name', 'Dept']);
+        const stage = getRowVal(row, ['stage', 'Stage', 'Year', 'level']) || 'Stage 1';
+        const creditsRaw = getRowVal(row, ['credits', 'Credits', 'Credit Hours']);
+
+        if (!courseCode && !courseName && !department) return;
+
+        let status: 'VALID' | 'WARNING' | 'ERROR' = 'VALID';
+        let message = 'Valid course ready for catalog registration';
+
+        if (!courseCode) {
+          status = 'ERROR';
+          message = 'Missing course code (e.g., CS301)';
+        } else if (!courseName) {
+          status = 'ERROR';
+          message = 'Missing course title';
+        } else if (!department) {
+          status = 'WARNING';
+          message = 'Missing department (will assign to General Academic)';
+        } else if (!stage.toLowerCase().includes('stage') && isNaN(parseInt(stage, 10))) {
+          status = 'WARNING';
+          message = 'Unrecognized stage level (will default to Stage 1)';
+        }
+
+        const credits = parseFloat(creditsRaw) || 3.0;
+
+        validated.push({
+          id: `row-course-${rowIndex}`,
+          rowIndex,
+          status,
+          message,
+          data: {
+            course_code: courseCode.toUpperCase(),
+            code: courseCode.toUpperCase(),
+            course_name: courseName,
+            name: courseName,
+            department,
+            stage,
+            credits,
+          },
+        });
+      }
+    });
+
+    setDryRunRows(validated);
+  };
+
+  // Drag and Drop handlers
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.type === 'dragenter' || e.type === 'dragover') {
-      setDragActive(true);
-    } else if (e.type === 'dragleave') {
-      setDragActive(false);
-    }
+    if (e.type === 'dragenter' || e.type === 'dragover') setDragActive(true);
+    else if (e.type === 'dragleave') setDragActive(false);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -185,23 +282,43 @@ export default function BatchImportPage() {
     }
   };
 
-  const handleExecuteImport = async () => {
-    if (parsedRows.length === 0) return;
+  // Commit Valid Rows to Database
+  const validRows = dryRunRows.filter((r) => r.status === 'VALID' || r.status === 'WARNING');
+  const errorRows = dryRunRows.filter((r) => r.status === 'ERROR');
+
+  const handleCommitImport = async () => {
+    if (validRows.length === 0) {
+      showToast('No Valid Rows', 'There are no valid rows to commit to the database.', 'error');
+      return;
+    }
+
     setImporting(true);
     try {
-      const result = await bulkImportUsers(parsedRows);
-      if (result.success) {
-        setSuccessCount(result.importedCount);
-        showToast(
-          'Batch Import Complete',
-          `Successfully registered ${result.importedCount} faculty members into the database.`
-        );
-        // Clear file to start fresh or let user see success state
-      } else {
-        setValidationErrors(result.errors || ['Could not complete bulk import.']);
+      const res = await fetch('/api/admin/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: importType,
+          rows: validRows.map((r) => r.data),
+        }),
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to commit batch import.');
       }
+
+      setSuccessCount(json.importedCount || validRows.length);
+      showToast(
+        'Batch Import Executed',
+        `Successfully committed ${json.importedCount || validRows.length} ${
+          importType === 'courses' ? 'academic courses' : 'faculty members'
+        } to the institutional database.`
+      );
     } catch (err: unknown) {
-      setValidationErrors([err instanceof Error ? err.message : 'Import failed']);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[Batch Import] Commit error:', msg);
+      showToast('Import Failed', msg, 'error');
     } finally {
       setImporting(false);
     }
@@ -209,8 +326,7 @@ export default function BatchImportPage() {
 
   const handleReset = () => {
     setFile(null);
-    setParsedRows([]);
-    setValidationErrors([]);
+    setDryRunRows([]);
     setSuccessCount(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -234,15 +350,14 @@ export default function BatchImportPage() {
           />
           <main className="flex-1 flex items-center justify-center p-8 pt-24">
             <div className="max-w-2xl w-full bg-white rounded-3xl shadow-xl border border-red-200 p-8 sm:p-10 text-center relative overflow-hidden">
-              <div className="absolute -top-12 -right-12 w-48 h-48 bg-red-100/60 rounded-full blur-2xl pointer-events-none" />
               <div className="w-16 h-16 rounded-2xl bg-red-50 text-[#ba1a1a] flex items-center justify-center mx-auto mb-5 border border-red-200 shadow-sm">
                 <ShieldAlert className="w-8 h-8" />
               </div>
               <h1 className="font-headline text-2xl sm:text-3xl font-extrabold text-[#0b1c30] tracking-tight mb-3">
                 Access Denied
               </h1>
-              <p className="text-sm text-slate-600 leading-relaxed mb-6 max-w-lg mx-auto">
-                You do not have permission to perform bulk imports.
+              <p className="text-sm text-slate-600 leading-relaxed max-w-lg mx-auto">
+                You do not have administrative authorization to execute batch database imports.
               </p>
             </div>
           </main>
@@ -258,257 +373,379 @@ export default function BatchImportPage() {
       <div className="pl-72">
         <Header
           breadcrumbCategory="TIU Central Administration"
-          breadcrumbPage="Batch Import"
+          breadcrumbPage="Smart Batch Import"
           activeViewLabel="Super Admin"
         />
 
         <main className="w-full pt-20 pb-16 px-8">
-          <div className="max-w-4xl mx-auto space-y-8">
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="max-w-5xl mx-auto space-y-6">
+            {/* Title Header */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div className="space-y-1">
                 <h1 className="font-headline text-2xl sm:text-3xl font-bold text-[#0b1c30] tracking-tight">
-                  Batch Import Faculty &amp; Staff
+                  Smart Batch Database Import
                 </h1>
-                <p className="text-xs sm:text-sm text-slate-500 max-w-3xl">
-                  Upload an Excel or CSV file to register users in bulk and map their roles automatically.
+                <p className="text-xs sm:text-sm text-slate-500">
+                  Bulk import faculty records and academic courses with client-side dry-run validation and audit logging.
                 </p>
+              </div>
+
+              {/* Mode Selector Tabs */}
+              <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-200/80 border border-slate-300/60 shadow-2xs self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportType('faculty');
+                    handleReset();
+                  }}
+                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    importType === 'faculty'
+                      ? 'bg-white text-[#540225] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Faculty Roster</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportType('courses');
+                    handleReset();
+                  }}
+                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    importType === 'courses'
+                      ? 'bg-white text-[#540225] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  <span>Academic Courses</span>
+                </button>
               </div>
             </div>
 
-            <div className="bg-white rounded-3xl shadow-xl border border-slate-200 overflow-hidden">
-              <div className="p-8 space-y-8">
-                {/* Template Banner */}
-                <div className="p-4 rounded-2xl bg-[#eff4ff] border border-blue-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
-                      <FileText className="w-5 h-5" />
-                    </div>
-                    <div className="flex flex-col text-xs">
-                      <span className="font-bold text-[#0b1c30]">
-                        Official batch import template prepared
-                      </span>
-                      <span className="text-slate-500 text-[11px]">
-                        Academic Year 2024–2025 • Standard TIU Staff Schema
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleDownloadTemplate}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-blue-200 text-blue-900 text-xs font-bold hover:bg-blue-50 transition-colors shadow-2xs shrink-0 cursor-pointer"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>Download Template (.csv)</span>
-                  </button>
+            {/* Template Download Card */}
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0 border border-blue-200">
+                  <FileText className="w-5 h-5" />
                 </div>
+                <div>
+                  <h4 className="font-bold text-slate-800 text-xs sm:text-sm">
+                    {importType === 'faculty' ? 'Faculty Roster CSV Template' : 'Academic Courses CSV Template'}
+                  </h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {importType === 'faculty'
+                      ? 'Includes columns for Name, Email, Department, Academic Title, Cap, Role, Employment Type'
+                      : 'Includes columns for Course Code, Course Name, Department, Stage, Credits'}
+                  </p>
+                </div>
+              </div>
 
-                {/* Upload Section */}
-                <div
-                  onDragEnter={handleDrag}
-                  onDragLeave={handleDrag}
-                  onDragOver={handleDrag}
-                  onDrop={handleDrop}
-                  onClick={() => !file && fileInputRef.current?.click()}
-                  className={`
-                    border-2 border-dashed rounded-3xl p-10 text-center transition-all relative overflow-hidden
-                    ${
-                      dragActive
-                        ? 'border-indigo-400 bg-indigo-50/50 scale-[0.99]'
-                        : file
-                        ? 'border-emerald-200 bg-emerald-50/30'
-                        : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50 cursor-pointer'
-                    }
-                  `}
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadTemplate('faculty')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition-all shadow-2xs cursor-pointer"
                 >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-excel"
-                    className="hidden"
-                    onChange={(e) => {
-                      if (e.target.files && e.target.files[0]) {
-                        processFile(e.target.files[0]);
-                      }
-                    }}
-                  />
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Faculty Template</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadTemplate('courses')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition-all shadow-2xs cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Courses Template</span>
+                </button>
+              </div>
+            </div>
 
-                  {successCount !== null ? (
-                    <div className="flex flex-col items-center justify-center animate-in zoom-in duration-300">
-                      <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mb-4">
-                        <CheckCircle2 className="w-8 h-8" />
-                      </div>
-                      <h3 className="text-xl font-bold text-slate-800 mb-2">Import Successful</h3>
-                      <p className="text-sm text-slate-500 max-w-md mx-auto mb-6">
-                        Successfully imported {successCount} users into the system.
-                      </p>
+            {/* Upload & Dropzone Area */}
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden p-6 space-y-6">
+              <div
+                onDragEnter={handleDrag}
+                onDragLeave={handleDrag}
+                onDragOver={handleDrag}
+                onDrop={handleDrop}
+                onClick={() => !file && fileInputRef.current?.click()}
+                className={`
+                  border-2 border-dashed rounded-3xl p-8 text-center transition-all relative overflow-hidden
+                  ${
+                    dragActive
+                      ? 'border-[#540225] bg-pink-50/40 scale-[0.99]'
+                      : file
+                      ? 'border-emerald-300 bg-emerald-50/20'
+                      : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50/60 cursor-pointer'
+                  }
+                `}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-excel"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files[0]) {
+                      processFile(e.target.files[0]);
+                    }
+                  }}
+                />
+
+                {successCount !== null ? (
+                  <div className="flex flex-col items-center justify-center py-4 animate-in zoom-in duration-200">
+                    <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mb-3 shadow-inner">
+                      <CheckCircle2 className="w-8 h-8" />
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-800">Batch Import Successfully Executed</h3>
+                    <p className="text-xs text-slate-500 mt-1 mb-5">
+                      Successfully inserted/updated {successCount} {importType === 'courses' ? 'courses' : 'faculty members'} in the database.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleReset();
+                      }}
+                      className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm cursor-pointer"
+                    >
+                      Upload Another File
+                    </button>
+                  </div>
+                ) : file ? (
+                  <div className="flex flex-col items-center justify-center py-2">
+                    <div className="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center mb-3 shadow-2xs border border-indigo-100">
+                      <FileSpreadsheet className="w-7 h-7" />
+                    </div>
+                    <h3 className="text-base font-bold text-slate-800 mb-1">{file.name}</h3>
+                    <p className="text-xs text-slate-500 font-mono mb-5">
+                      {(file.size / 1024).toFixed(1)} KB • {dryRunRows.length} total rows parsed
+                    </p>
+
+                    <div className="flex items-center gap-3">
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleReset();
                         }}
-                        className="px-6 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold transition-colors"
+                        disabled={importing}
+                        className="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                       >
-                        Upload Another File
+                        Cancel / Reset
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCommitImport();
+                        }}
+                        disabled={importing || validRows.length === 0}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-md active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {importing ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                            <span>Committing to Database...</span>
+                          </>
+                        ) : (
+                          <>
+                            <UploadCloud className="w-4 h-4" />
+                            <span>Commit {validRows.length} Valid Rows to Database</span>
+                          </>
+                        )}
                       </button>
                     </div>
-                  ) : file ? (
-                    <div className="flex flex-col items-center justify-center">
-                      <div className="w-16 h-16 rounded-2xl bg-indigo-100 text-indigo-600 flex items-center justify-center mb-4 shadow-sm border border-indigo-200">
-                        <FileSpreadsheet className="w-8 h-8" />
-                      </div>
-                      <h3 className="text-lg font-bold text-slate-800 mb-1">{file.name}</h3>
-                      <p className="text-xs text-slate-500 mb-6 font-mono">
-                        {(file.size / 1024).toFixed(1)} KB • {parsedRows.length} valid rows extracted
-                      </p>
-                      
-                      <div className="flex items-center gap-3">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleReset();
-                          }}
-                          disabled={importing}
-                          className="px-5 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 text-sm font-bold transition-colors disabled:opacity-50"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleExecuteImport();
-                          }}
-                          disabled={importing || parsedRows.length === 0}
-                          className="inline-flex items-center gap-2 px-6 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-sm font-bold transition-all shadow-md disabled:opacity-50"
-                        >
-                          {importing ? (
-                            <>
-                              <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                              <span>Importing...</span>
-                            </>
-                          ) : (
-                            <>
-                              <UploadCloud className="w-4 h-4" />
-                              <span>Execute Import</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col items-center justify-center py-6">
-                      <div className="w-16 h-16 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mb-4 transition-transform group-hover:scale-110">
-                        <UploadCloud className="w-8 h-8" />
-                      </div>
-                      <h3 className="text-lg font-bold text-slate-700 mb-2">Drag &amp; drop your file here</h3>
-                      <p className="text-sm text-slate-500 max-w-sm mx-auto">
-                        or click to browse from your computer. Supports .csv and .xlsx files.
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                {/* Validation Errors */}
-                {validationErrors.length > 0 && successCount === null && (
-                  <div className="p-5 rounded-2xl bg-red-50 border border-red-100">
-                    <div className="flex items-center gap-2 text-red-800 font-bold text-sm mb-3">
-                      <AlertCircle className="w-5 h-5 text-red-600" />
-                      Validation Errors Found
-                    </div>
-                    <ul className="list-disc list-inside text-xs text-red-700 space-y-1.5 font-mono bg-white/50 p-4 rounded-xl border border-red-100/50">
-                      {validationErrors.map((err, i) => (
-                        <li key={i}>{err}</li>
-                      ))}
-                    </ul>
                   </div>
-                )}
-                
-                {/* Preview Table */}
-                {parsedRows.length > 0 && successCount === null && (
-                  <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-                    <div className="p-4 border-b border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <h4 className="font-bold text-slate-800 text-sm">Data Preview</h4>
-                        <span className="text-xs text-slate-500 font-medium">({parsedRows.length} total rows)</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] font-bold">
-                        <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                          {parsedRows.filter((r) => r.is_active !== false).length} Active
-                        </span>
-                        {parsedRows.filter((r) => r.is_active === false).length > 0 && (
-                          <span className="bg-slate-100 text-slate-600 border border-slate-200 px-2.5 py-0.5 rounded-full">
-                            {parsedRows.filter((r) => r.is_active === false).length} Inactive
-                          </span>
-                        )}
-                      </div>
+                ) : (
+                  <div className="flex flex-col items-center justify-center py-6">
+                    <div className="w-14 h-14 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mb-3 transition-transform group-hover:scale-105">
+                      <UploadCloud className="w-7 h-7" />
                     </div>
-                    <div className="overflow-x-auto max-h-[420px]">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-white sticky top-0 border-b border-slate-200 z-10 shadow-[0_2px_4px_rgba(0,0,0,0.02)]">
-                          <tr>
-                            <th className="px-4 py-3 font-semibold text-slate-600">Name</th>
-                            <th className="px-4 py-3 font-semibold text-slate-600">Email</th>
-                            <th className="px-4 py-3 font-semibold text-slate-600">Department</th>
-                            <th className="px-4 py-3 font-semibold text-slate-600">Academic Title</th>
-                            <th className="px-4 py-3 font-semibold text-slate-600">Staff ID</th>
-                            <th className="px-4 py-3 font-semibold text-slate-600">Type</th>
-                            <th className="px-4 py-3 font-semibold text-slate-600">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {parsedRows.slice(0, 100).map((row, i) => (
-                            <tr key={i} className={`hover:bg-slate-50 transition-colors ${row.is_active === false ? 'opacity-60 bg-slate-50/50' : ''}`}>
-                              <td className="px-4 py-2.5 font-semibold text-slate-800 whitespace-nowrap">{row.name}</td>
-                              <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap font-mono text-[11px]">{row.email}</td>
-                              <td className="px-4 py-2.5 text-slate-700">{row.department_name || 'General / Central'}</td>
-                              <td className="px-4 py-2.5 text-slate-600 font-medium">{row.academic_title}</td>
-                              <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500">{row.staff_id || 'Auto-generated'}</td>
-                              <td className="px-4 py-2.5 whitespace-nowrap">
-                                <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold ${
-                                  (row.employment_type || '').toUpperCase().includes('PART')
-                                    ? 'bg-amber-50 text-amber-700 border border-amber-200/60'
-                                    : 'bg-blue-50 text-blue-700 border border-blue-200/60'
-                                }`}>
-                                  {(row.employment_type || '').toUpperCase().includes('PART') ? 'Part-Time' : 'Full-Time'}
-                                </span>
-                              </td>
-                              <td className="px-4 py-2.5 whitespace-nowrap">
-                                {row.is_active === false ? (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
-                                    Not Active
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    Active
-                                  </span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    {parsedRows.length > 100 && (
-                      <div className="p-3 bg-slate-50 border-t border-slate-100 text-center text-xs text-slate-500 font-medium">
-                        Showing first 100 rows preview (all {parsedRows.length} will be imported on execute).
-                      </div>
-                    )}
+                    <h3 className="text-base font-bold text-slate-700 mb-1">
+                      Drag &amp; drop {importType === 'faculty' ? 'Faculty Roster' : 'Academic Courses'} CSV/Excel
+                    </h3>
+                    <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                      or click to browse from your device. The system will perform an instant client-side dry-run validation.
+                    </p>
                   </div>
                 )}
               </div>
+
+              {/* Dry-Run Validation Summary & Table */}
+              {dryRunRows.length > 0 && successCount === null && (
+                <div className="space-y-4">
+                  {/* Summary Bar */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-800 text-xs sm:text-sm">Dry-Run Validation Results</span>
+                      <span className="text-xs text-slate-500 font-mono">({dryRunRows.length} total rows)</span>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs border border-emerald-200">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                        {dryRunRows.filter((r) => r.status === 'VALID').length} Valid
+                      </span>
+
+                      {dryRunRows.filter((r) => r.status === 'WARNING').length > 0 && (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-800 font-bold text-xs border border-amber-200">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                          {dryRunRows.filter((r) => r.status === 'WARNING').length} Warnings
+                        </span>
+                      )}
+
+                      {errorRows.length > 0 && (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-100 text-rose-800 font-bold text-xs border border-rose-200">
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                          {errorRows.length} Invalid / Errors
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Dry Run Preview Table */}
+                  <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+                    <div className="overflow-x-auto max-h-[480px]">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="bg-[#eff4ff]/60 border-b border-slate-200 sticky top-0 z-10 text-[11px] uppercase tracking-wider text-slate-500 font-bold">
+                          <tr>
+                            <th className="py-3 px-4 w-12 text-center">Row</th>
+                            <th className="py-3 px-4">Validation Status</th>
+                            {importType === 'faculty' ? (
+                              <>
+                                <th className="py-3 px-4">Faculty Name</th>
+                                <th className="py-3 px-4">Email</th>
+                                <th className="py-3 px-4">Department</th>
+                                <th className="py-3 px-4">Academic Title</th>
+                                <th className="py-3 px-4">Weekly Cap</th>
+                                <th className="py-3 px-4">Role</th>
+                              </>
+                            ) : (
+                              <>
+                                <th className="py-3 px-4">Course Code</th>
+                                <th className="py-3 px-4">Course Name</th>
+                                <th className="py-3 px-4">Department</th>
+                                <th className="py-3 px-4">Stage</th>
+                                <th className="py-3 px-4">Credits</th>
+                              </>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-medium">
+                          {dryRunRows.map((row) => {
+                            const isValid = row.status === 'VALID';
+                            const isWarning = row.status === 'WARNING';
+                            const isError = row.status === 'ERROR';
+
+                            return (
+                              <tr
+                                key={row.id}
+                                className={`transition-colors ${
+                                  isValid
+                                    ? 'bg-emerald-50/20 hover:bg-emerald-50/40 text-slate-800'
+                                    : isWarning
+                                    ? 'bg-amber-50/30 hover:bg-amber-50/50 text-slate-900'
+                                    : 'bg-rose-50/30 hover:bg-rose-50/50 text-rose-950'
+                                }`}
+                              >
+                                <td className="py-3 px-4 text-center font-mono text-[11px] text-slate-400">
+                                  #{row.rowIndex}
+                                </td>
+                                <td className="py-3 px-4 whitespace-nowrap">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      isValid
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : isWarning
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-rose-50 text-rose-800 border-rose-200'
+                                    }`}
+                                  >
+                                    {isValid ? (
+                                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                    ) : isWarning ? (
+                                      <AlertTriangle className="w-3 h-3 text-amber-600" />
+                                    ) : (
+                                      <AlertCircle className="w-3 h-3 text-rose-600" />
+                                    )}
+                                    <span>{row.message}</span>
+                                  </span>
+                                </td>
+
+                                {importType === 'faculty' ? (
+                                  <>
+                                    <td className="py-3 px-4 font-bold text-[#0b1c30]">
+                                      {row.data.name || <span className="text-rose-500 italic">Missing</span>}
+                                    </td>
+                                    <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
+                                      {row.data.email || <span className="text-rose-500 italic">Missing</span>}
+                                    </td>
+                                    <td className="py-3 px-4 text-slate-700">
+                                      {row.data.department || <span className="text-amber-600 italic">General Academic</span>}
+                                    </td>
+                                    <td className="py-3 px-4 text-slate-600">
+                                      {row.data.academic_title}
+                                    </td>
+                                    <td className="py-3 px-4 font-mono text-slate-600">
+                                      {row.data.max_weekly_hours} hrs
+                                    </td>
+                                    <td className="py-3 px-4">
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                        {row.data.role}
+                                      </span>
+                                    </td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td className="py-3 px-4 font-mono font-bold text-blue-700">
+                                      {row.data.course_code || <span className="text-rose-500 italic">Missing</span>}
+                                    </td>
+                                    <td className="py-3 px-4 font-bold text-[#0b1c30]">
+                                      {row.data.course_name || <span className="text-rose-500 italic">Missing</span>}
+                                    </td>
+                                    <td className="py-3 px-4 text-slate-700">
+                                      {row.data.department || <span className="text-amber-600 italic">General Academic</span>}
+                                    </td>
+                                    <td className="py-3 px-4 text-slate-600">
+                                      {row.data.stage}
+                                    </td>
+                                    <td className="py-3 px-4 font-mono text-slate-600">
+                                      {row.data.credits} cr
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </main>
       </div>
 
-      {/* Floating Toast Notification */}
+      {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 max-w-md bg-slate-900 text-white p-4 rounded-2xl shadow-2xl flex items-start gap-3 border border-slate-800 animate-in slide-in-from-bottom-5 duration-300">
-          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+        <div className="fixed bottom-6 right-6 z-50 max-w-md bg-[#0b1c30] text-white p-4 rounded-2xl shadow-2xl flex items-start gap-3 border border-slate-700 animate-in slide-in-from-bottom duration-200">
+          {toastMessage.type === 'error' ? (
+            <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          ) : (
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+          )}
           <div className="flex-1 text-xs">
             <h5 className="font-bold text-white">{toastMessage.title}</h5>
             <p className="text-slate-300 mt-0.5 leading-relaxed">{toastMessage.desc}</p>
           </div>
           <button
+            type="button"
             onClick={() => setToastMessage(null)}
             className="text-slate-400 hover:text-white cursor-pointer"
           >

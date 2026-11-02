@@ -3,6 +3,7 @@ import { Department, UniversityUser, UserRole, EmploymentType, DashboardMetrics,
 import { getPayrollSettings } from './payrollSettingsService';
 import { getSystemSettings } from './systemSettingsService';
 import { getAcademicRates, getRateForTitle } from './rateService';
+import { recordAuditLog, resolveClientActor } from './auditService';
 
 const STORAGE_USERS_KEY = 'tius_local_users_v2';
 
@@ -66,7 +67,8 @@ export async function updateUserRole(
   departmentIds?: string[] | null,
   departmentNames?: string[] | null,
   managedDepartmentIds?: string[] | null,
-  maxWeeklyHours?: number | null
+  maxWeeklyHours?: number | null,
+  actor?: { id?: string | null; name?: string; role?: string; email?: string | null }
 ): Promise<{ success: boolean; error?: string; user?: UniversityUser }> {
   try {
     const supabase = createClient();
@@ -97,6 +99,13 @@ export async function updateUserRole(
     } else {
       resolvedManagedIds = [];
     }
+
+    // 1. Fetch current row (old_values) before updating
+    const { data: oldUser } = await supabase
+      .from('users')
+      .select('*, department:departments(*)')
+      .eq('id', userId)
+      .maybeSingle();
 
     const updatePayload: Record<string, unknown> = {
       role,
@@ -135,6 +144,80 @@ export async function updateUserRole(
     if (!error && data) {
       // update local mirror
       updateLocalUser(data as UniversityUser);
+
+      // Compute exact diff summary
+      const diffParts: string[] = [];
+      if (oldUser && oldUser.role !== role) {
+        diffParts.push(`Role: ${oldUser.role} → ${role}`);
+      }
+      if (
+        maxWeeklyHours !== undefined &&
+        oldUser &&
+        Number(oldUser.max_weekly_hours ?? 8) !== Number(maxWeeklyHours)
+      ) {
+        diffParts.push(`Cap: ${oldUser.max_weekly_hours ?? 8}h → ${maxWeeklyHours}h/wk`);
+      }
+      if (
+        academicTitle !== undefined &&
+        oldUser &&
+        (oldUser.academic_title || 'None') !== (academicTitle || 'None')
+      ) {
+        diffParts.push(`Title: ${oldUser.academic_title || 'None'} → ${academicTitle || 'None'}`);
+      }
+      if (
+        hourlyRate !== undefined &&
+        hourlyRate !== null &&
+        oldUser &&
+        Number(oldUser.hourly_rate ?? 0) !== Number(hourlyRate)
+      ) {
+        diffParts.push(`Rate: $${oldUser.hourly_rate ?? 0} → $${hourlyRate}/hr`);
+      }
+      if (departmentId !== undefined && oldUser && oldUser.department_id !== resolvedDeptId) {
+        diffParts.push(
+          `Dept: ${oldUser.department?.name || oldUser.department_id || 'None'} → ${resolvedDeptId || 'None'}`
+        );
+      }
+
+      const diffSummary =
+        diffParts.length > 0
+          ? diffParts.join(' | ')
+          : `Role: ${role} | Cap: ${maxWeeklyHours ?? data.max_weekly_hours ?? 8}h/wk`;
+
+      // Record governance update to audit trail with real logged-in actor
+      const resolvedActor = resolveClientActor(actor);
+      recordAuditLog({
+        action_type: 'USER_GOVERNANCE_UPDATED',
+        action: 'USER_GOVERNANCE_UPDATED',
+        category: 'GOVERNANCE',
+        entity_type: 'user',
+        entity_id: userId,
+        actor_id: resolvedActor.id,
+        actor_name: resolvedActor.name,
+        actor_email: resolvedActor.email,
+        actor_role: resolvedActor.role,
+        target_label: data.name,
+        summary: diffSummary,
+        old_values: {
+          role: oldUser?.role,
+          max_weekly_hours: oldUser?.max_weekly_hours,
+          academic_title: oldUser?.academic_title,
+          department_id: oldUser?.department_id,
+          hourly_rate: oldUser?.hourly_rate,
+        },
+        new_values: {
+          role: data.role,
+          max_weekly_hours: data.max_weekly_hours,
+          academic_title: data.academic_title,
+          department_id: data.department_id,
+          hourly_rate: data.hourly_rate,
+        },
+        details: {
+          target_name: data.name,
+          target_email: data.email,
+          change_summary: diffSummary,
+        },
+      });
+
       return { success: true, user: data as UniversityUser };
     }
   } catch (err) {
@@ -233,12 +316,28 @@ export async function updateUserPermissions(
       return { success: false, error: error.message || 'Supabase update failed.' };
     }
     
-    if (!data || data.length === 0) {
-      return { success: false, error: 'Update failed: Row Level Security blocked the update or user ID not found.' };
+    const targetUser = (data && data.length > 0 ? data[0] : null) as UniversityUser | null;
+    if (targetUser) {
+      updateLocalUser(targetUser);
+      const resolvedActor = resolveClientActor();
+      recordAuditLog({
+        action_type: 'PERMISSIONS_UPDATED',
+        action: 'PERMISSIONS_UPDATED',
+        category: 'GOVERNANCE',
+        entity_type: 'user',
+        entity_id: userId,
+        actor_id: resolvedActor.id,
+        actor_name: resolvedActor.name,
+        actor_email: resolvedActor.email,
+        actor_role: resolvedActor.role,
+        target_label: targetUser.name,
+        summary: `Updated custom permissions for ${targetUser.name}`,
+        old_values: {},
+        new_values: { custom_permissions: customPermissions },
+      });
+      return { success: true, user: targetUser };
     }
-
-    updateLocalUser(data[0] as UniversityUser);
-    return { success: true, user: data[0] as UniversityUser };
+    return { success: false, error: 'Update failed: Row Level Security blocked the update or user ID not found.' };
   } catch (err: any) {
     console.error('Supabase permissions update exception:', err);
     return { success: false, error: err?.message || 'An unexpected error occurred.' };
@@ -270,6 +369,28 @@ export async function createSingleUser(
 
     if (!error && data) {
       updateLocalUser(data as UniversityUser);
+      const resolvedActor = resolveClientActor();
+      recordAuditLog({
+        action_type: 'USER_CREATED',
+        action: 'USER_CREATED',
+        category: 'GOVERNANCE',
+        entity_type: 'user',
+        entity_id: data.id,
+        actor_id: resolvedActor.id,
+        actor_name: resolvedActor.name,
+        actor_email: resolvedActor.email,
+        actor_role: resolvedActor.role,
+        target_label: data.name,
+        summary: `Created staff user account for ${data.name} (${data.role})`,
+        old_values: {},
+        new_values: {
+          role: data.role,
+          name: data.name,
+          email: data.email,
+          academic_title: data.academic_title,
+          hourly_rate: data.hourly_rate,
+        },
+      });
       return { success: true, user: data as UniversityUser };
     }
   } catch (err) {
@@ -292,6 +413,12 @@ export async function createSingleUser(
 export async function deleteUser(userId: string): Promise<{ success: boolean; error?: string }> {
   try {
     const supabase = createClient();
+    const { data: targetUser } = await supabase
+      .from('users')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
+
     const { error } = await supabase.from('users').delete().eq('id', userId);
     
     if (!error) {
@@ -299,6 +426,22 @@ export async function deleteUser(userId: string): Promise<{ success: boolean; er
          const current = await getUsers();
          localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(current.filter((u) => u.id !== userId)));
       }
+      const resolvedActor = resolveClientActor();
+      recordAuditLog({
+        action_type: 'USER_DELETED',
+        action: 'USER_DELETED',
+        category: 'GOVERNANCE',
+        entity_type: 'user',
+        entity_id: userId,
+        actor_id: resolvedActor.id,
+        actor_name: resolvedActor.name,
+        actor_email: resolvedActor.email,
+        actor_role: resolvedActor.role,
+        target_label: targetUser?.name || 'Staff User',
+        summary: `Deleted user account for ${targetUser?.name || 'user'} (${targetUser?.role || 'User'})`,
+        old_values: targetUser || {},
+        new_values: {},
+      });
       return { success: true };
     }
   } catch (err) {
@@ -583,10 +726,12 @@ export async function getUniversityKpiMetrics(
   try {
     const supabase = createClient();
     const [timesheetsRes, rates, systemSettings, usersRes] = await Promise.all([
-      supabase.from('timesheets').select('*'),
+      supabase.from('timesheets').select('id, teacher_id, hours, status'),
       getAcademicRates(),
       getSystemSettings(),
-      usersList && usersList.length > 0 ? Promise.resolve(usersList) : getUsers(),
+      usersList && usersList.length > 0
+        ? Promise.resolve(usersList)
+        : supabase.from('users').select('id, academic_title, role, hourly_rate').then((r) => (r.data as any[]) || []),
     ]);
 
     if (timesheetsRes.error) {
@@ -599,8 +744,8 @@ export async function getUniversityKpiMetrics(
       return s === 'APPROVED' || s === 'PAID' || s.includes('APPROVED');
     });
 
-    const userMap = new Map<string, UniversityUser>();
-    (usersRes || []).forEach((u) => userMap.set(u.id, u));
+    const userMap = new Map<string, any>();
+    (usersRes || []).forEach((u: any) => userMap.set(u.id, u));
 
     const rawExchangeRate = Number(systemSettings?.exchange_rate);
     const exchangeRatePerUSD =

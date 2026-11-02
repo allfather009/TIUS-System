@@ -4,3 +4,327 @@ import { twMerge } from "tailwind-merge"
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
+
+/**
+ * Institutional Academic Calendar Helpers (Iraq / Kurdistan Regional Government)
+ * 
+ * - Academic Week: Starts on Sunday (00:00:00.000) and ends on Saturday (23:59:59.999).
+ * - Official Working Days: Sunday, Monday, Tuesday, Wednesday, Thursday.
+ * - Official Weekend: Friday (5) and Saturday (6).
+ */
+
+export interface UniversityWeekBounds {
+  startDate: string;      // YYYY-MM-DD (Sunday)
+  endDate: string;        // YYYY-MM-DD (Saturday)
+  workingEndDate: string; // YYYY-MM-DD (Thursday)
+  weekStart: Date;        // Sunday 00:00:00.000
+  weekEnd: Date;          // Saturday 23:59:59.999
+  workingWeekEnd: Date;   // Thursday 23:59:59.999
+  label: string;          // e.g. "Week of Nov 1 – Nov 7"
+  dateRangeLabel: string; // e.g. "Nov 1 – Nov 7" or "Oct 25 – Oct 31"
+}
+
+export function parseAcademicDateInput(dateInput: Date | string | null | undefined): Date {
+  if (!dateInput) return new Date();
+  if (typeof dateInput === 'string') {
+    const trimmed = dateInput.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      const [y, m, d] = trimmed.split('T')[0].split('-').map(Number);
+      return new Date(y, m - 1, d, 12, 0, 0);
+    }
+    const parsed = new Date(trimmed);
+    return isNaN(parsed.getTime()) ? new Date() : parsed;
+  }
+  if (dateInput instanceof Date && !isNaN(dateInput.getTime())) {
+    return new Date(dateInput.getTime());
+  }
+  return new Date();
+}
+
+/**
+ * Returns true if the date falls on Friday (5) or Saturday (6) - Official University Weekend.
+ */
+export function isUniversityWeekend(dateInput: Date | string | null | undefined): boolean {
+  const d = parseAcademicDateInput(dateInput);
+  const day = d.getDay();
+  return day === 5 || day === 6;
+}
+
+/**
+ * Calculates academic week boundaries for Iraq/KRG universities:
+ * Starts Sunday 00:00:00.000 and ends Saturday 23:59:59.999.
+ */
+export function getUniversityWeekBounds(dateInput: Date | string | null | undefined): UniversityWeekBounds {
+  const d = parseAcademicDateInput(dateInput);
+  const day = d.getDay(); // 0 = Sunday, 1 = Monday, ..., 5 = Friday, 6 = Saturday
+
+  // Sunday = subtract day
+  const weekStart = new Date(d.getFullYear(), d.getMonth(), d.getDate() - day, 0, 0, 0, 0);
+  // Saturday = add 6 - day
+  const weekEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate() + (6 - day), 23, 59, 59, 999);
+  // Thursday = add 4 - day (working week end)
+  const workingWeekEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate() + (4 - day), 23, 59, 59, 999);
+
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const toIso = (dt: Date) => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+
+  const startDate = toIso(weekStart);
+  const endDate = toIso(weekEnd);
+  const workingEndDate = toIso(workingWeekEnd);
+
+  const sunMonth = weekStart.toLocaleDateString('en-US', { month: 'short' });
+  const satMonth = weekEnd.toLocaleDateString('en-US', { month: 'short' });
+
+  const label = `Week of ${sunMonth} ${weekStart.getDate()} – ${satMonth} ${weekEnd.getDate()}`;
+  const dateRangeLabel = `${sunMonth} ${weekStart.getDate()} – ${satMonth} ${weekEnd.getDate()}`;
+
+  return {
+    startDate,
+    endDate,
+    workingEndDate,
+    weekStart,
+    weekEnd,
+    workingWeekEnd,
+    label,
+    dateRangeLabel,
+  };
+}
+
+/**
+ * Returns the default working date: today if Sunday–Thursday, or the most recent Thursday if opened on Friday or Saturday.
+ */
+export function getDefaultWorkingDate(fromDateInput?: Date | string | null): string {
+  const d = parseAcademicDateInput(fromDateInput || new Date());
+  const day = d.getDay();
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const toIso = (dt: Date) => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+
+  if (day === 5) {
+    // Friday -> previous Thursday (1 day ago)
+    const prevThu = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, 12, 0, 0);
+    return toIso(prevThu);
+  }
+  if (day === 6) {
+    // Saturday -> previous Thursday (2 days ago)
+    const prevThu = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 2, 12, 0, 0);
+    return toIso(prevThu);
+  }
+  return toIso(d);
+}
+
+/**
+ * Tishk International University (TIU) Official Payroll Cycle Definitions:
+ * - Working Days: Sunday through Thursday (Friday and Saturday are weekend days).
+ * - Cycle End Date: The LAST THURSDAY of the payroll month.
+ * - Cycle Start Date: The FIRST SUNDAY after the previous month's last Thursday (Previous Month's Last Thursday + 3 days).
+ */
+
+export interface TIUWeekBucket {
+  weekIndex: number;
+  weekNumber: string;
+  startDate: string;      // Sunday (YYYY-MM-DD)
+  endDate: string;        // Saturday (YYYY-MM-DD) or cycle end date
+  workingEndDate: string; // Thursday (YYYY-MM-DD)
+  dateRangeLabel: string; // e.g. "Nov 1 – 7"
+}
+
+export interface TIUPayrollCycle {
+  year: number;
+  monthIndex: number;
+  startDate: string;      // Sunday (YYYY-MM-DD)
+  endDate: string;        // Last Thursday (YYYY-MM-DD)
+  label: string;          // e.g. "Active Cycle: Nov 1 - Nov 26"
+  previousCycleLabel: string; // e.g. "Previous Cycle: Sep 27 - Oct 29"
+  weeksCount: number;
+  weeks: TIUWeekBucket[];
+}
+
+export interface TIUPayrollPresetBox {
+  id: string;
+  name: string;        // e.g. "Nov 2026"
+  badge: 'Previous' | 'Current' | 'Next';
+  dateRange: string;   // e.g. "Nov 1 – Nov 26"
+  startDate: string;   // "2026-11-01"
+  endDate: string;     // "2026-11-26"
+  weeksCount: number;  // 4
+  isCurrent: boolean;  // true for Current
+  cycleName: string;   // "Active Cycle: Nov 1 - Nov 26"
+  year: number;
+  monthIndex: number;
+}
+
+/**
+ * Finds the last Thursday of the given month (0-indexed month).
+ */
+export function getLastThursdayOfMonth(year: number, monthIndex: number): Date {
+  // Day 0 of next month is the last calendar day of monthIndex
+  const d = new Date(year, monthIndex + 1, 0, 12, 0, 0);
+  while (d.getDay() !== 4) {
+    d.setDate(d.getDate() - 1);
+  }
+  return d;
+}
+
+/**
+ * Computes the official TIU payroll cycle for a given calendar month:
+ * Starts Sunday after previous month's last Thursday, ends on current month's last Thursday.
+ */
+export function getTIUPayrollCycleForMonth(year: number, monthIndex: number): TIUPayrollCycle {
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const toIso = (dt: Date) => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+
+  // Previous month's last Thursday
+  const prevLastThu = getLastThursdayOfMonth(year, monthIndex - 1);
+  // Start date: Sunday after previous month's last Thursday (+3 days: Fri, Sat weekend skipped)
+  const startDt = new Date(prevLastThu.getFullYear(), prevLastThu.getMonth(), prevLastThu.getDate() + 3, 0, 0, 0, 0);
+  // End date: Last Thursday of current month
+  const endDt = getLastThursdayOfMonth(year, monthIndex);
+
+  const startDate = toIso(startDt);
+  const endDate = toIso(endDt);
+
+  const sMonth = startDt.toLocaleDateString('en-US', { month: 'short' });
+  const eMonth = endDt.toLocaleDateString('en-US', { month: 'short' });
+  const label = `Active Cycle: ${sMonth} ${startDt.getDate()} - ${eMonth} ${endDt.getDate()}`;
+  const previousCycleLabel = `Previous Cycle: ${sMonth} ${startDt.getDate()} - ${eMonth} ${endDt.getDate()}`;
+
+  // Generate full Sunday–Saturday (Sunday–Thursday working) weekly buckets
+  const weeks: TIUWeekBucket[] = [];
+  let curSunday = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate(), 12, 0, 0);
+  const lastSunday = new Date(endDt.getFullYear(), endDt.getMonth(), endDt.getDate() - endDt.getDay(), 12, 0, 0);
+
+  let idx = 1;
+  while (curSunday <= lastSunday) {
+    const curSaturday = new Date(curSunday.getTime() + 6 * 86400000);
+    const curThu = new Date(curSunday.getTime() + 4 * 86400000);
+
+    const wStart = toIso(curSunday);
+    const wSat = toIso(curSaturday);
+    const wThu = toIso(curThu);
+
+    const startM = curSunday.toLocaleDateString('en-US', { month: 'short' });
+    const endM = curSaturday.toLocaleDateString('en-US', { month: 'short' });
+    const dateRangeLabel = startM === endM
+      ? `${startM} ${curSunday.getDate()} – ${curSaturday.getDate()}`
+      : `${startM} ${curSunday.getDate()} – ${endM} ${curSaturday.getDate()}`;
+
+    weeks.push({
+      weekIndex: idx,
+      weekNumber: `W${idx}`,
+      startDate: wStart,
+      endDate: wSat,
+      workingEndDate: wThu,
+      dateRangeLabel,
+    });
+    idx++;
+    curSunday = new Date(curSunday.getTime() + 7 * 86400000);
+  }
+
+  return {
+    year,
+    monthIndex,
+    startDate,
+    endDate,
+    label,
+    previousCycleLabel,
+    weeksCount: weeks.length,
+    weeks,
+  };
+}
+
+/**
+ * Calculates the exact prior TIU payroll cycle given an active cycle's start date.
+ */
+export function getPreviousTIUPayrollCycle(currentCycleStart: string): TIUPayrollCycle {
+  const parsed = parseAcademicDateInput(currentCycleStart);
+  // Previous cycle ends 3 days before current cycle starts (Thursday)
+  const prevEnd = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate() - 3, 12, 0, 0);
+  const cycle = getTIUPayrollCycleForMonth(prevEnd.getFullYear(), prevEnd.getMonth());
+  return {
+    ...cycle,
+    label: `Previous Cycle: ${cycle.startDate} - ${cycle.endDate}`,
+  };
+}
+
+/**
+ * Determines the active TIU payroll month for any given reference date.
+ * If reference date is after the last Thursday of the calendar month,
+ * the active cycle rolls forward to the following month.
+ */
+export function getActiveTIUYearMonth(referenceDate?: Date | string | null): { year: number; monthIndex: number } {
+  const d = parseAcademicDateInput(referenceDate || new Date());
+  const year = d.getFullYear();
+  const monthIndex = d.getMonth();
+
+  const lastThu = getLastThursdayOfMonth(year, monthIndex);
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const dStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const lastThuStr = `${lastThu.getFullYear()}-${pad(lastThu.getMonth() + 1)}-${pad(lastThu.getDate())}`;
+
+  if (dStr > lastThuStr) {
+    const nextMonth = new Date(year, monthIndex + 1, 1, 12, 0, 0);
+    return {
+      year: nextMonth.getFullYear(),
+      monthIndex: nextMonth.getMonth(),
+    };
+  }
+
+  return { year, monthIndex };
+}
+
+/**
+ * Calculates the active TIU payroll cycle based on today's date (or reference date).
+ */
+export function getActiveTIUPayrollCycle(referenceDate?: Date | string | null): TIUPayrollCycle {
+  const { year, monthIndex } = getActiveTIUYearMonth(referenceDate);
+  return getTIUPayrollCycleForMonth(year, monthIndex);
+}
+
+/**
+ * Dynamically computes the 3 TIU cycle preset boxes [Previous, Current, Next]
+ * centered around the active payroll cycle month for the given reference date.
+ */
+export function getTIUPayrollCyclePresets(referenceDate?: Date | string | null): TIUPayrollPresetBox[] {
+  const { year, monthIndex } = getActiveTIUYearMonth(referenceDate);
+
+  const offsets: Array<{ offset: number; badge: 'Previous' | 'Current' | 'Next'; isCurrent: boolean }> = [
+    { offset: -1, badge: 'Previous', isCurrent: false },
+    { offset: 0, badge: 'Current', isCurrent: true },
+    { offset: 1, badge: 'Next', isCurrent: false },
+  ];
+
+  const monthNames = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  return offsets.map(({ offset, badge, isCurrent }) => {
+    const targetDt = new Date(year, monthIndex + offset, 1, 12, 0, 0);
+    const targetY = targetDt.getFullYear();
+    const targetM = targetDt.getMonth();
+
+    const cycle = getTIUPayrollCycleForMonth(targetY, targetM);
+    const name = `${monthNames[targetM]} ${targetY}`;
+
+    // Compute friendly dateRange e.g. "Nov 1 – Nov 26" or "Nov 29 – Dec 31"
+    const [sy, sm, sd] = cycle.startDate.split('-').map(Number);
+    const [ey, em, ed] = cycle.endDate.split('-').map(Number);
+    const sName = monthNames[sm - 1];
+    const eName = monthNames[em - 1];
+    const dateRange = `${sName} ${sd} – ${eName} ${ed}`;
+
+    return {
+      id: `cycle-${targetY}-${targetM}`,
+      name,
+      badge,
+      dateRange,
+      startDate: cycle.startDate,
+      endDate: cycle.endDate,
+      weeksCount: cycle.weeksCount,
+      isCurrent,
+      cycleName: cycle.label,
+      year: targetY,
+      monthIndex: targetM,
+    };
+  });
+}

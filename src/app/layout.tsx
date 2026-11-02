@@ -24,8 +24,8 @@ export const metadata: Metadata = {
 };
 
 import { cookies } from 'next/headers';
-import { SessionProvider, DEFAULT_USERS } from '@/lib/context/SessionContext';
-import { UserRole } from '@/types/database';
+import { SessionProvider } from '@/lib/context/SessionContext';
+import { UserRole, VALID_ROLES } from '@/types/database';
 import { createClient } from '@/lib/supabase/server';
 
 export default async function RootLayout({
@@ -50,7 +50,7 @@ export default async function RootLayout({
       const parsed = JSON.parse(decoded);
       if (parsed && typeof parsed === 'object' && parsed.id && parsed.role) {
         initialRealUser = parsed;
-        if (parsed?.role && parsed.role in DEFAULT_USERS) {
+        if (parsed?.role && VALID_ROLES.has(parsed.role)) {
           initialRole = parsed.role as UserRole;
         }
       }
@@ -106,14 +106,14 @@ export default async function RootLayout({
         if (parsed && typeof parsed === 'object') {
           initialSimulatedUser = parsed;
           initialIsSimulating = true;
-          if (parsed.role && parsed.role in DEFAULT_USERS) {
+          if (parsed.role && VALID_ROLES.has(parsed.role)) {
             initialRole = parsed.role as UserRole;
           }
         }
       } catch {
         // ignore parse error
       }
-    } else if (simRoleCookie in DEFAULT_USERS) {
+    } else if (VALID_ROLES.has(simRoleCookie)) {
       initialRole = simRoleCookie as UserRole;
       initialIsSimulating = true;
     }

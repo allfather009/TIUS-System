@@ -105,6 +105,14 @@ export function EditRoleModal({
     setPrevUserId(user.id);
     setSelectedRole(user.role);
     setDeptLimitWarning(null);
+    const matchingDeptByName =
+      (user.department?.name && departments.find((d) => d.name === user.department?.name)?.id) ||
+      (typeof (user as any).department === 'string' &&
+        departments.find((d) => d.name === (user as any).department)?.id) ||
+      (user.departments?.[0] && departments.find((d) => d.name === user.departments?.[0])?.id);
+
+    const isAcademic = ['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(user.role);
+
     const initialDeptIds =
       user.role === 'HOD' && user.managed_department_ids && user.managed_department_ids.length > 0
         ? user.managed_department_ids.slice(0, 2)
@@ -112,7 +120,9 @@ export function EditRoleModal({
         ? user.department_ids.slice(0, user.role === 'HOD' ? 2 : 1)
         : user.department_id
         ? [user.department_id]
-        : departments[0]?.id
+        : matchingDeptByName
+        ? [matchingDeptByName]
+        : isAcademic && departments[0]?.id
         ? [departments[0].id]
         : [];
     setSelectedDeptIds(initialDeptIds);
@@ -128,15 +138,19 @@ export function EditRoleModal({
   const handleRoleChange = (newRole: UserRole) => {
     setSelectedRole(newRole);
     setDeptLimitWarning(null);
-    if (['TEACHER', 'DEAN', 'VICE_DEAN'].includes(newRole)) {
-      // Enforce strictly 1 department for faculty roles
+    if (['TEACHER', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(newRole)) {
+      // Enforce strictly 1 department for single-department roles
       if (selectedDeptIds.length > 1) {
         setSelectedDeptIds(selectedDeptIds.slice(0, 1));
+      } else if (selectedDeptIds.length === 0 && departments[0]?.id) {
+        setSelectedDeptIds([departments[0].id]);
       }
     } else if (newRole === 'HOD') {
       // Enforce max 2 departments for HoD
       if (selectedDeptIds.length > 2) {
         setSelectedDeptIds(selectedDeptIds.slice(0, 2));
+      } else if (selectedDeptIds.length === 0 && departments[0]?.id) {
+        setSelectedDeptIds([departments[0].id]);
       }
     }
   };
@@ -222,6 +236,29 @@ export function EditRoleModal({
     return list;
   }, [rates, academicTitle, sysSettings]);
 
+  const currentDepartmentName = useMemo(() => {
+    if (!user) return 'Central Administration';
+    if (user.departments && user.departments.length > 1) {
+      return user.departments.join(', ');
+    }
+    if (user.departments && user.departments.length === 1 && user.departments[0]) {
+      return user.departments[0];
+    }
+    if (user.department?.name) {
+      return user.department.name;
+    }
+    if (typeof (user as any).department === 'string' && (user as any).department.trim()) {
+      return (user as any).department.trim();
+    }
+    if (user.department_id) {
+      const d = departments.find((dept) => dept.id === user.department_id);
+      if (d) return d.name;
+    }
+    if (user.role === 'IT_ADMIN') return 'Information Technology Services';
+    if (user.role === 'ACCOUNTANT') return 'University Finance & Treasury';
+    return 'Central Administration';
+  }, [user, departments]);
+
   if (!isOpen || !user) return null;
 
   // Find existing HoDs in any of the selected departments
@@ -239,13 +276,16 @@ export function EditRoleModal({
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedRole === 'HOD' && selectedDeptIds.length === 0) {
+    if (
+      ['HOD', 'TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(selectedRole) &&
+      selectedDeptIds.length === 0
+    ) {
       return;
     }
     setSaving(true);
     try {
       const isHodRole = selectedRole === 'HOD';
-      const isTeacherOrHodFlow = ['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN'].includes(selectedRole);
+      const isAcademicRole = ['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(selectedRole);
 
       const finalAcademicTitle =
         academicTitle && academicTitle.toLowerCase().trim() !== 'head of department'
@@ -266,11 +306,11 @@ export function EditRoleModal({
       await onSave(
         user.id,
         selectedRole,
-        isTeacherOrHodFlow ? primaryDeptId : null,
+        isAcademicRole ? primaryDeptId : null,
         finalAcademicTitle,
         calculatedRate,
-        isTeacherOrHodFlow ? finalDeptIds : null,
-        isTeacherOrHodFlow ? deptNames : null,
+        isAcademicRole ? finalDeptIds : null,
+        isAcademicRole ? deptNames : null,
         finalManagedIds,
         maxWeeklyHours
       );
@@ -327,10 +367,7 @@ export function EditRoleModal({
               <div className="flex flex-col">
                 <span className="text-xs font-bold text-[#0b1c30]">{user.name}</span>
                 <span className="text-[11px] text-slate-600">
-                  Current: {user.role} •{' '}
-                  {user.departments && user.departments.length > 1
-                    ? user.departments.join(', ')
-                    : user.department?.name || (user.departments && user.departments[0]) || 'Central Administration'}
+                  Current: {user.role} • {currentDepartmentName}
                 </span>
               </div>
             </div>
@@ -378,7 +415,7 @@ export function EditRoleModal({
               {selectedRole === 'HOD'
                 ? 'Head of Department: Primary submitter of extra hours for faculty in their managed department(s) (1 or 2 departments).'
                 : selectedRole === 'COORDINATOR'
-                ? 'Academic Coordinator: Central university approval authority to accept or reject extra hours requests.'
+                ? 'Academic Coordinator: Central university approval authority to accept or reject extra hours requests with an assigned academic home department.'
                 : selectedRole === 'ACCOUNTANT'
                 ? 'Payroll & Finance Officer: Views coordinator-approved requests, generates cash slips, and settles payments.'
                 : selectedRole === 'IT_ADMIN'
@@ -390,6 +427,131 @@ export function EditRoleModal({
                 : 'Teacher: Lecturer / lab faculty affiliated with a single department (Read-only personal dashboard).'}
             </p>
           </div>
+
+          {/* Department Selection directly after Select New System Role */}
+          {/* HOD: Multi-Department Selector (Max 2 departments) */}
+          {selectedRole === 'HOD' && (
+            <div className="p-4 rounded-2xl border border-amber-300 bg-amber-50/80 space-y-3 transition-all">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-[#7c5800]" />
+                    <label className="text-xs font-bold text-[#271900]">
+                      Managed Academic Departments (Max 2) <span className="text-red-500">*</span>
+                    </label>
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                      selectedDeptIds.length === 2
+                        ? 'bg-amber-300 text-amber-950 border-amber-400'
+                        : 'bg-amber-200/80 text-amber-900 border-amber-300'
+                    }`}
+                  >
+                    {selectedDeptIds.length}/2 Departments Selected
+                  </span>
+                </div>
+                <p className="text-[11px] leading-snug text-amber-900 font-medium">
+                  Under university policy, an HoD can manage 1 or 2 departments. The primary department is set to the first selection for backward compatibility.
+                </p>
+              </div>
+
+              {/* Multi-Select Component enforcing max 2 */}
+              <CustomMultiSelect
+                values={selectedDeptIds}
+                onChange={handleHodDeptsChange}
+                options={departmentGroups}
+                variant="amber"
+                placeholder="Select 1 or 2 departments..."
+                searchPlaceholder="Filter departments..."
+              />
+
+              {deptLimitWarning && (
+                <div className="flex items-center gap-2 text-[11px] text-amber-900 bg-amber-100/90 px-3 py-1.5 rounded-xl border border-amber-300 font-semibold animate-in fade-in">
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span>{deptLimitWarning}</span>
+                </div>
+              )}
+
+              {selectedDeptIds.length === 0 && (
+                <p className="text-[11px] text-red-600 font-semibold">
+                  * At least one department must be assigned to an HoD.
+                </p>
+              )}
+
+              {existingHodsInSelectedDepts.length > 0 && (
+                <div className="flex items-start gap-2 text-[11px] text-amber-900 bg-white/90 p-2.5 rounded-xl border border-amber-200">
+                  <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    Active HoD in selected jurisdiction:{' '}
+                    <strong className="font-semibold text-slate-900">
+                      {existingHodsInSelectedDepts.map((u) => u.name).join(', ')}
+                    </strong>.
+                    Assigning <strong className="font-semibold text-slate-900">{user.name}</strong> will configure shared or acting HoD sign-off capability for these units.
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TEACHER, COORDINATOR, DEAN, VICE_DEAN: Single Department Dropdown */}
+          {['TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(selectedRole) && (
+            <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-3 transition-all">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-slate-600" />
+                    <label className="text-xs font-bold text-slate-800">
+                      Assigned Academic Department <span className="text-red-500">*</span>
+                    </label>
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                    {selectedRole === 'COORDINATOR' ? 'Home Department' : 'Single Department'}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-snug text-slate-500">
+                  {selectedRole === 'COORDINATOR'
+                    ? 'The primary academic home department for this coordinator (e.g., for teaching affiliations and directory records).'
+                    : 'The primary academic home department for this faculty member (affiliated with strictly one department).'}
+                </p>
+              </div>
+
+              {/* Single Department Dropdown */}
+              <CustomSelect
+                value={selectedDeptIds[0] || ''}
+                onChange={handleSingleDeptChange}
+                options={departmentGroups}
+                placeholder="Select assigned academic department..."
+                searchPlaceholder="Filter departments..."
+                placement="bottom"
+              />
+
+              {selectedDeptIds.length === 0 && (
+                <p className="text-[11px] text-red-600 font-semibold">
+                  * Please assign an academic department for this user.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Purely administrative system roles */}
+          {['SUPER_ADMIN', 'IT_ADMIN', 'ACCOUNTANT'].includes(selectedRole) && (
+            <div className="p-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/60 flex items-center justify-between text-xs text-slate-600">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-slate-400" />
+                <span className="font-semibold text-slate-700">Default Assigned Department:</span>
+                <span className="font-medium text-slate-600">
+                  {selectedRole === 'IT_ADMIN'
+                    ? 'Information Technology Services'
+                    : selectedRole === 'ACCOUNTANT'
+                    ? 'University Finance & Treasury'
+                    : 'Central Administration'}
+                </span>
+              </div>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200/70 text-slate-600">
+                Institutional Unit
+              </span>
+            </div>
+          )}
 
           {/* Independent Academic Title Dropdown of University Academic Ranks */}
           <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200 space-y-2.5">
@@ -449,107 +611,6 @@ export function EditRoleModal({
             </div>
           </div>
 
-          {/* Dynamic Department Assignment */}
-          {/* HOD: Multi-Department Selector (Max 2 departments) */}
-          {selectedRole === 'HOD' && (
-            <div className="p-4 rounded-2xl border border-amber-300 bg-amber-50/80 space-y-3 transition-all">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-[#7c5800]" />
-                    <label className="text-xs font-bold text-[#271900]">
-                      Managed Departments (Max 2) <span className="text-red-500">*</span>
-                    </label>
-                  </div>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                    selectedDeptIds.length === 2
-                      ? 'bg-amber-300 text-amber-950 border-amber-400'
-                      : 'bg-amber-200/80 text-amber-900 border-amber-300'
-                  }`}>
-                    {selectedDeptIds.length}/2 Departments Selected
-                  </span>
-                </div>
-                <p className="text-[11px] leading-snug text-amber-900 font-medium">
-                  Under university policy, an HoD can manage 1 or 2 departments. The primary department is set to the first selection for backward compatibility.
-                </p>
-              </div>
-
-              {/* Multi-Select Component enforcing max 2 */}
-              <CustomMultiSelect
-                values={selectedDeptIds}
-                onChange={handleHodDeptsChange}
-                options={departmentGroups}
-                variant="amber"
-                placeholder="Select 1 or 2 departments..."
-                searchPlaceholder="Filter departments..."
-              />
-
-              {deptLimitWarning && (
-                <div className="flex items-center gap-2 text-[11px] text-amber-900 bg-amber-100/90 px-3 py-1.5 rounded-xl border border-amber-300 font-semibold animate-in fade-in">
-                  <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                  <span>{deptLimitWarning}</span>
-                </div>
-              )}
-
-              {selectedDeptIds.length === 0 && (
-                <p className="text-[11px] text-red-600 font-semibold">
-                  * At least one department must be assigned to an HoD.
-                </p>
-              )}
-
-              {existingHodsInSelectedDepts.length > 0 && (
-                <div className="flex items-start gap-2 text-[11px] text-amber-900 bg-white/90 p-2.5 rounded-xl border border-amber-200">
-                  <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div>
-                    Active HoD in selected jurisdiction:{' '}
-                    <strong className="font-semibold text-slate-900">
-                      {existingHodsInSelectedDepts.map((u) => u.name).join(', ')}
-                    </strong>.
-                    Assigning <strong className="font-semibold text-slate-900">{user.name}</strong> will configure shared or acting HoD sign-off capability for these units.
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* TEACHER, DEAN, VICE_DEAN: Single Department Dropdown */}
-          {['TEACHER', 'DEAN', 'VICE_DEAN'].includes(selectedRole) && (
-            <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-3 transition-all">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-slate-600" />
-                    <label className="text-xs font-bold text-slate-800">
-                      Affiliated Department <span className="text-red-500">*</span>
-                    </label>
-                  </div>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
-                    Single Department
-                  </span>
-                </div>
-                <p className="text-[11px] leading-snug text-slate-500">
-                  Faculty members (Teachers, Deans, and Vice Deans) are affiliated with strictly one primary department.
-                </p>
-              </div>
-
-              {/* Single Department Dropdown */}
-              <CustomSelect
-                value={selectedDeptIds[0] || ''}
-                onChange={handleSingleDeptChange}
-                options={departmentGroups}
-                placeholder="Select affiliated department..."
-                searchPlaceholder="Filter departments..."
-                placement="bottom"
-              />
-
-              {selectedDeptIds.length === 0 && (
-                <p className="text-[11px] text-red-600 font-semibold">
-                  * Please assign an affiliated department for this faculty member.
-                </p>
-              )}
-            </div>
-          )}
-
           {/* Actions */}
           <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
             <button
@@ -561,7 +622,11 @@ export function EditRoleModal({
             </button>
             <button
               type="submit"
-              disabled={saving || (selectedRole === 'HOD' && selectedDeptIds.length === 0)}
+              disabled={
+                saving ||
+                (['HOD', 'TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(selectedRole) &&
+                  selectedDeptIds.length === 0)
+              }
               className="px-6 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-semibold shadow-md transition-all cursor-pointer disabled:opacity-70 flex items-center gap-2"
             >
               {saving ? (

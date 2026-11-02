@@ -39,6 +39,19 @@ export function DepartmentAccordions({
     return initial;
   });
 
+  // Keep expanded state synchronized when departments load asynchronously
+  React.useEffect(() => {
+    setExpandedDepts((prev) => {
+      const next = { ...prev };
+      departments.forEach((d) => {
+        if (next[d.id] === undefined) {
+          next[d.id] = d.isInitiallyExpanded ?? true;
+        }
+      });
+      return next;
+    });
+  }, [departments]);
+
   // Modal state for viewing itemized logs
   const [activeFacultyForLogs, setActiveFacultyForLogs] = useState<PayrollFacultyRow | null>(null);
 
@@ -100,7 +113,7 @@ export function DepartmentAccordions({
       return row.status === 'Finalized' || row.status === 'Paid' || row.status === 'Approved';
     }
     if (statusFilter === 'pending') {
-      return row.status === 'Pending Disbursal';
+      return row.status === 'Pending Disbursal' || row.status === 'Approved';
     }
 
     return true;
@@ -336,7 +349,7 @@ export function DepartmentAccordions({
     <>
       <div className="space-y-4">
         {departments.map((dept) => {
-          const isExpanded = !!expandedDepts[dept.id];
+          const isExpanded = expandedDepts[dept.id] !== undefined ? expandedDepts[dept.id] : (dept.isInitiallyExpanded ?? true);
           const visibleRows = dept.rows.filter(filterRow);
           const isDeptAllSelected =
             visibleRows.length > 0 && visibleRows.every((r) => selectedRowIds.has(r.id));

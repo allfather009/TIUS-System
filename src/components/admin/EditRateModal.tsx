@@ -8,7 +8,7 @@ interface EditRateModalProps {
   rate: AcademicRate | null;
   isOpen: boolean;
   onClose: () => void;
-  onSave: (id: string, newRate: number, isActive?: boolean) => Promise<void>;
+  onSave: (id: string, newRate: number, isActive?: boolean, hourlyRateIqd?: number) => Promise<void>;
   baseCurrency?: 'USD' | 'IQD';
   exchangeRate?: number;
 }
@@ -33,7 +33,9 @@ export function EditRateModal({
     if (rate) {
       setIsActive(rate.is_active !== false);
       if (isIQD) {
-        const iqdVal = Math.round(rate.hourly_rate * multiplier);
+        const iqdVal = rate.hourly_rate_iqd !== undefined && rate.hourly_rate_iqd !== null
+          ? Math.round(Number(rate.hourly_rate_iqd))
+          : Math.round(rate.hourly_rate * multiplier);
         setHourlyRate(String(iqdVal));
       } else {
         setHourlyRate(rate.hourly_rate.toFixed(2));
@@ -44,8 +46,12 @@ export function EditRateModal({
 
   if (!isOpen || !rate) return null;
 
+  const currentIqd = rate.hourly_rate_iqd !== undefined && rate.hourly_rate_iqd !== null
+    ? Math.round(Number(rate.hourly_rate_iqd))
+    : Math.round(rate.hourly_rate * multiplier);
+
   const currentDisplay = isIQD
-    ? `${Math.round(rate.hourly_rate * multiplier).toLocaleString()} IQD`
+    ? `${currentIqd.toLocaleString('en-US')} IQD`
     : `$${rate.hourly_rate.toFixed(2)}`;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -57,15 +63,16 @@ export function EditRateModal({
     }
     const maxVal = isIQD ? 500 * multiplier : 500;
     if (num > maxVal) {
-      setError(`Hourly rate cannot exceed ${isIQD ? `${maxVal.toLocaleString()} IQD/hr` : '$500.00/hr'}.`);
+      setError(`Hourly rate cannot exceed ${isIQD ? `${maxVal.toLocaleString('en-US')} IQD/hr` : '$500.00/hr'}.`);
       return;
     }
 
     setSaving(true);
     setError(null);
     try {
-      const rateInUSD = isIQD ? num / multiplier : num;
-      await onSave(rate.id, rateInUSD, isActive);
+      const iqdRate = isIQD ? Math.round(num) : Math.round(num * multiplier);
+      const usdRate = isIQD ? num / multiplier : num;
+      await onSave(rate.id, usdRate, isActive, iqdRate);
       onClose();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to update academic rate';

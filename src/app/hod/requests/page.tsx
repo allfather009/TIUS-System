@@ -9,6 +9,7 @@ import {
   createTimesheet,
   updateTimesheet,
   deleteTimesheet,
+  resubmitTimesheet,
 } from '@/lib/services/hodService';
 import { UniversityUser, Department, Timesheet, SystemSettings } from '@/types/database';
 import {
@@ -69,6 +70,7 @@ export default function HodSubmissionsLogPage() {
 
   // Modals state
   const [isLogModalOpen, setIsLogModalOpen] = useState(false);
+  const [resubmittingTimesheet, setResubmittingTimesheet] = useState<Timesheet | null>(null);
   const [editingTimesheet, setEditingTimesheet] = useState<Timesheet | null>(null);
   const [isCurrencyModalOpen, setIsCurrencyModalOpen] = useState(false);
   const [isCycleModalOpen, setIsCycleModalOpen] = useState(false);
@@ -198,6 +200,7 @@ export default function HodSubmissionsLogPage() {
 
     initialFetch();
 
+    let debounceTimer: NodeJS.Timeout | null = null;
     const channel = supabase
       .channel('realtime-hod-requests')
       .on(
@@ -211,13 +214,17 @@ export default function HodSubmissionsLogPage() {
               return [newTs, ...prev];
             });
           }
-          initialFetch();
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            initialFetch();
+          }, 300);
         }
       )
       .subscribe();
 
     return () => {
       ignore = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
   }, []);
@@ -273,7 +280,7 @@ export default function HodSubmissionsLogPage() {
     };
   }, [scopedTimesheets]);
 
-  // Create Request handler
+  // Create or Resubmit Request handler
   const handleLogExtraHours = async (data: {
     teacher_id: string;
     submitted_by_id?: string;
@@ -287,7 +294,30 @@ export default function HodSubmissionsLogPage() {
     department_id?: string;
     is_special_condition?: boolean;
     special_condition_reason?: string;
+    resubmitTimesheetId?: string;
   }) => {
+    if (data.resubmitTimesheetId) {
+      const res = await resubmitTimesheet(
+        data.resubmitTimesheetId,
+        data,
+        { id: hodUser.id, name: hodUser.name, email: hodUser.email, role: 'HOD' }
+      );
+
+      if (res.success && res.timesheet) {
+        setTimesheets((prev) =>
+          prev.map((item) => (item.id === data.resubmitTimesheetId ? { ...item, ...res.timesheet, status: 'PENDING', rejection_reason: null } : item))
+        );
+        showToast(
+          'Claim Resubmitted to Coordinator',
+          'The revised claim has been returned to the Academic Coordinator for review.'
+        );
+        setResubmittingTimesheet(null);
+      } else {
+        showToast('Resubmission Failed', res.error || 'Failed to resubmit revised claim.');
+      }
+      return;
+    }
+
     const res = await createTimesheet({
       ...data,
       submitted_by_id: data.submitted_by_id || hodUser.id,
@@ -452,15 +482,23 @@ export default function HodSubmissionsLogPage() {
               timesheets={scopedTimesheets}
               onEdit={(ts) => setEditingTimesheet(ts)}
               onDelete={handleDeleteTimesheet}
+              onResubmit={(ts) => {
+                setResubmittingTimesheet(ts);
+                setIsLogModalOpen(true);
+              }}
             />
           </div>
         </main>
       </div>
 
-      {/* Submit Extra Hours Request Modal */}
+      {/* Submit / Revise Extra Hours Request Modal */}
       <LogExtraHoursModal
         isOpen={isLogModalOpen}
-        onClose={() => setIsLogModalOpen(false)}
+        onClose={() => {
+          setIsLogModalOpen(false);
+          setResubmittingTimesheet(null);
+        }}
+        initialData={resubmittingTimesheet}
         teachers={scopedTeachers}
         hodUser={hodUser}
         hodId={hodUser.id}

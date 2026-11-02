@@ -1,4 +1,17 @@
 export type UserRole = 'SUPER_ADMIN' | 'IT_ADMIN' | 'COORDINATOR' | 'HOD' | 'DEAN' | 'VICE_DEAN' | 'TEACHER' | 'ACCOUNTANT';
+
+export const ALL_ROLES: readonly UserRole[] = [
+  'SUPER_ADMIN',
+  'IT_ADMIN',
+  'COORDINATOR',
+  'HOD',
+  'DEAN',
+  'VICE_DEAN',
+  'TEACHER',
+  'ACCOUNTANT',
+] as const;
+
+export const VALID_ROLES = new Set<string>(ALL_ROLES);
 export type EmploymentType = 'FULL_TIME' | 'PART_TIME';
 export type TimesheetStatus = 'PENDING' | 'PENDING_HOD_APPROVAL' | 'APPROVED' | 'REJECTED' | 'PAID';
 
@@ -8,6 +21,7 @@ export interface AcademicRate {
   id: string;
   title: string;
   hourly_rate: number;
+  hourly_rate_iqd?: number | null;
   is_active?: boolean;
   created_at?: string;
   updated_at?: string;
@@ -18,6 +32,7 @@ export interface Faculty {
   name: string;
   code?: string;
   created_at?: string;
+  departments?: Department[];
 }
 
 export interface Department {
@@ -27,6 +42,7 @@ export interface Department {
   faculty_id?: string;
   faculty?: string; // Keep for backward compatibility
   created_at?: string;
+  hod_id?: string | null;
 }
 
 export interface Stage {
@@ -93,6 +109,9 @@ export interface Request {
   teacher?: UniversityUser | null;
   is_special_condition?: boolean | null;
   special_condition_reason?: string | null;
+  rejection_reason?: string | null;
+  locked_rate_iqd?: number | null;
+  locked_exchange_rate?: number | null;
   created_at?: string;
   approved_at?: string | null;
   updated_at?: string;
@@ -122,6 +141,9 @@ export interface Timesheet {
   hod?: UniversityUser | null;
   is_special_condition?: boolean | null;
   special_condition_reason?: string | null;
+  rejection_reason?: string | null;
+  locked_rate_iqd?: number | null;
+  locked_exchange_rate?: number | null;
   created_at?: string;
   approved_at?: string | null;
   updated_at?: string;
@@ -261,4 +283,71 @@ export interface SystemSettings {
   finance_can_edit_exchange?: boolean;
   coordinator_can_view_currency?: boolean;
   role_permissions?: Record<string, Record<string, boolean>>;
+}
+
+export type AuditCategory = 'ALL' | 'WORKFLOW' | 'GOVERNANCE' | 'FINANCE' | 'STRUCTURE';
+
+export type AuditEventType =
+  | 'REQUEST_SUBMITTED'
+  | 'STATUS_APPROVED'
+  | 'STATUS_REJECTED'
+  | 'APPROVE_REQUEST'
+  | 'BATCH_APPROVE_REQUEST'
+  | 'REJECT_REQUEST'
+  | 'MARK_PAID_DISBURSAL'
+  | 'USER_GOVERNANCE_UPDATED'
+  | 'ROLE_UPDATED'
+  | 'RATE_UPDATED'
+  | 'EXCHANGE_RATE_UPDATED'
+  | 'STRUCTURE_UPDATED'
+  | 'SETTINGS_UPDATED';
+
+export interface AuditLogDetails {
+  previous_status?: string | null;
+  new_status?: string | null;
+  target_name?: string | null;
+  target_email?: string | null;
+  target_id?: string | null;
+  course_code?: string | null;
+  course_name?: string | null;
+  hours?: number | null;
+  rejection_reason?: string | null;
+  batch_count?: number;
+  processed_at?: string;
+  change_summary?: string;
+  old_values?: Record<string, any> | null;
+  new_values?: Record<string, any> | null;
+  [key: string]: any;
+}
+
+export interface AuditLog {
+  id: string;
+  created_at: string;
+  actor_id?: string | null;
+  actor_name: string;
+  actor_email?: string | null;
+  actor_role: UserRole | string;
+  action_type?: string;
+  action: string;
+  category: AuditCategory;
+  entity_type: string;
+  entity_id: string;
+  target_label?: string | null;
+  summary?: string;
+  old_values?: Record<string, any> | null;
+  new_values?: Record<string, any> | null;
+  details?: AuditLogDetails | Record<string, any>;
+}
+
+export interface AuditKpiMetrics {
+  totalEvents: number;
+  workflowDecisions: number;
+  roleModifications: number;
+  financialChanges: number;
+}
+
+export interface AuditFilterParams {
+  category?: AuditCategory;
+  search?: string;
+  dateRange?: 'all' | 'today' | '7d' | '30d';
 }

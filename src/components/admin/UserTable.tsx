@@ -502,7 +502,13 @@ export function UserTable({
                       ? user.departments
                       : user.department?.name
                       ? [user.department.name]
-                      : ['General Academic Department'];
+                      : typeof (user as any).department === 'string' && (user as any).department.trim()
+                      ? [(user as any).department.trim()]
+                      : user.role === 'IT_ADMIN'
+                      ? ['Information Technology Services']
+                      : user.role === 'ACCOUNTANT'
+                      ? ['University Finance & Treasury']
+                      : ['Central Administration'];
 
                   return (
                     <tr
@@ -541,7 +547,7 @@ export function UserTable({
                       {/* Department */}
                       <td className="py-3.5 px-4 align-middle">
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-sm font-medium text-slate-800">
+                          <span className="text-slate-700 text-sm font-medium">
                             {displayNames[0] || 'Central Administration'}
                           </span>
                           {displayNames.length > 1 && (
@@ -571,7 +577,7 @@ export function UserTable({
 
                       {/* Weekly Extra Hours Cap */}
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        {['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN'].includes(user.role) ? (
+                        {['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(user.role) ? (
                           <span className="font-mono text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200/80 px-2 py-0.5 rounded inline-block">
                             {user.max_weekly_hours != null
                               ? Number(user.max_weekly_hours).toFixed(1)

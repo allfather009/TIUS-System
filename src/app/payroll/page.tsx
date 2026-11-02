@@ -45,7 +45,7 @@ export default function PayrollPage() {
   const [summary, setSummary] = useState<PayrollDisbursalSummary>(EMPTY_PAYROLL_DATA);
   const [settings, setSettings] = useState<PayrollSettings>(getDefaultPayrollSettings());
   const [availableCycles, setAvailableCycles] = useState<HistoricalCycleOption[]>([]);
-  const [selectedMonth, setSelectedMonth] = useState('all');
+  const [selectedMonth, setSelectedMonth] = useState('active');
   const [viewMode, setViewMode] = useState<'by-department' | 'flat-list'>('by-department');
   const [statusFilter, setStatusFilter] = useState<'all' | 'finalized' | 'pending'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -209,25 +209,46 @@ export default function PayrollPage() {
     }
   }, [canManageCycles, canViewCurrency, canGenerateReport, canExportCSV]);
 
-  // Filter departments based on canViewAllDepartments permission
+  // Filter departments based on canViewAllDepartments permission or Central Finance roles
   const effectiveDepartments = useMemo(() => {
-    if (canViewAllDepartments || session.isSuperAdmin) {
+    if (
+      canViewAllDepartments ||
+      session.isSuperAdmin ||
+      currentRole === 'ACCOUNTANT' ||
+      canViewFinance
+    ) {
       return summary.departments;
     }
     const allowedDeptIds = new Set<string>();
     if (Array.isArray(session.user?.department_ids)) {
       session.user.department_ids.forEach((id) => allowedDeptIds.add(id));
     }
-    if (allowedDeptIds.size === 0) return [];
+    if (allowedDeptIds.size === 0) return summary.departments;
     return summary.departments.filter((d) => allowedDeptIds.has(d.id));
-  }, [summary.departments, canViewAllDepartments, session.isSuperAdmin, session.user]);
+  }, [summary.departments, canViewAllDepartments, session.isSuperAdmin, session.user, currentRole, canViewFinance]);
+
+  // Single Source of Truth: synchronize KPI cards with the exact department dataset
+  const effectiveSummary = useMemo(() => {
+    if (effectiveDepartments === summary.departments) {
+      return summary;
+    }
+    const totalHours = effectiveDepartments.reduce((acc, d) => acc + d.totalDeptHours, 0);
+    const totalGross = effectiveDepartments.reduce((acc, d) => acc + d.subtotalGross, 0);
+    const facultyCount = effectiveDepartments.reduce((acc, d) => acc + d.facultyCount, 0);
+    return {
+      ...summary,
+      totalExtraHoursBilled: totalHours,
+      totalPayrollUSD: totalGross,
+      eligibleTeachersCount: facultyCount,
+      finalizedCount: facultyCount,
+      departments: effectiveDepartments,
+    };
+  }, [summary, effectiveDepartments]);
 
   // Collect all faculty rows across permitted departments
   const allRows = useMemo(() => {
     return effectiveDepartments.flatMap((d) => d.rows);
   }, [effectiveDepartments]);
-
-  // Removed auto-select all rows on load so checkboxes default to unchecked
 
   // Selected faculty rows
   const selectedRows = useMemo(() => {
@@ -249,14 +270,14 @@ export default function PayrollPage() {
     setSelectedRowIds(new Set(newIds));
   };
 
-  // Filter counts
+  // Filter counts strictly driven by effectiveSummary
   const counts = useMemo(() => {
     return {
-      all: summary.eligibleTeachersCount,
-      finalized: summary.finalizedCount,
-      pending: summary.pendingDisbursalCount,
+      all: effectiveSummary.eligibleTeachersCount,
+      finalized: effectiveSummary.finalizedCount,
+      pending: effectiveSummary.pendingDisbursalCount,
     };
-  }, [summary]);
+  }, [effectiveSummary]);
 
   // Handle Export CSV
   const handleExportCSV = () => {
@@ -414,7 +435,7 @@ export default function PayrollPage() {
             />
 
             {/* Summary Metric Cards (4 Columns) */}
-            <PayrollMetricCards summary={summary} currency={currency} exchangeRate={exchangeRate} />
+            <PayrollMetricCards summary={effectiveSummary} currency={currency} exchangeRate={exchangeRate} />
 
             {/* View Controls & Filter Bar with historical cycle support */}
             <PayrollViewControls

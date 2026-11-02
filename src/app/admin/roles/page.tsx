@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
@@ -31,7 +31,6 @@ import {
   ShieldAlert,
   Lock,
   ArrowLeft,
-  KeyRound,
 } from 'lucide-react';
 
 import { useSession } from '@/lib/context/SessionContext';
@@ -92,20 +91,46 @@ export default function SuperAdminRolesPage() {
     }, 4500);
   };
 
-  const loadData = useCallback(async () => {
+  const usersRef = useRef<UniversityUser[]>([]);
+  usersRef.current = users;
+
+  // 1. loadDirectoryUsers: Fetches faculty roster (201 members) and departments once on mount or when directory changes
+  const loadDirectoryUsers = useCallback(async () => {
     try {
-      const [fetchedUsers, fetchedDepts, fetchedSystem, kpis] = await Promise.all([
+      setLoading(true);
+      const [fetchedUsers, fetchedDepts] = await Promise.all([
         getUsers(),
         getDepartments(),
-        getSystemSettings(),
-        getUniversityKpiMetrics(),
       ]);
-      console.log('[Admin Roles] Loaded KPI data successfully:', kpis);
       setUsers(fetchedUsers);
+      usersRef.current = fetchedUsers;
       setDepartments(fetchedDepts);
-      setMetrics(
+      setMetrics((prev) =>
         getMetrics(
           fetchedUsers,
+          { exchangeRate: prev.exchangeRate, baseCurrency: prev.baseCurrency },
+          {
+            totalHours: prev.totalHours,
+            estimatedCostUSD: prev.estimatedCostUSD,
+            estimatedCostIQD: prev.estimatedCostIQD,
+          }
+        )
+      );
+    } catch (err) {
+      console.error('[Admin Roles] loadDirectoryUsers Error:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // 2. loadKpiMetrics: Lightweight call to /api/admin/metrics (runs on Realtime updates without refetching all users)
+  const loadKpiMetrics = useCallback(async () => {
+    try {
+      setMetricsLoading(true);
+      const kpis = await getUniversityKpiMetrics();
+      setMetrics(
+        getMetrics(
+          usersRef.current,
           { exchangeRate: kpis.exchangeRate, baseCurrency: kpis.baseCurrency },
           {
             totalHours: kpis.totalHours,
@@ -115,30 +140,48 @@ export default function SuperAdminRolesPage() {
         )
       );
     } catch (err) {
-      console.error('[Admin Roles] API / loadData Error:', err);
+      console.error('[Admin Roles] loadKpiMetrics Error:', err);
     } finally {
-      setLoading(false);
       setMetricsLoading(false);
     }
   }, []);
 
+  // Initial mount: load directory users and initial KPI metrics in parallel
   useEffect(() => {
-    loadData();
+    loadDirectoryUsers();
+    loadKpiMetrics();
+  }, [loadDirectoryUsers, loadKpiMetrics]);
 
+  // 300ms Debounce ref for Realtime updates
+  const realtimeTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const debouncedKpiMetrics = useCallback(() => {
+    if (realtimeTimerRef.current) {
+      clearTimeout(realtimeTimerRef.current);
+    }
+    realtimeTimerRef.current = setTimeout(() => {
+      loadKpiMetrics();
+    }, 300);
+  }, [loadKpiMetrics]);
+
+  useEffect(() => {
     // Supabase Realtime channel subscription:
-    // Only listen to physical tables — do NOT listen to requests (which is a PostgreSQL view)
+    // Only listen to physical tables — lightweight metric refresh with 300ms debounce
     const supabase = createClient();
     const channel = supabase
       .channel('realtime-admin-roles-kpis')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'timesheets' }, () => loadData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'academic_rates' }, () => loadData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'system_settings' }, () => loadData())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'timesheets' }, () => debouncedKpiMetrics())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'academic_rates' }, () => debouncedKpiMetrics())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'system_settings' }, () => debouncedKpiMetrics())
       .subscribe();
 
     return () => {
+      if (realtimeTimerRef.current) {
+        clearTimeout(realtimeTimerRef.current);
+      }
       supabase.removeChannel(channel);
     };
-  }, [loadData]);
+  }, [debouncedKpiMetrics]);
 
   // Handle Edit Role
   const handleOpenEditUser = (user: UniversityUser) => {
@@ -166,24 +209,19 @@ export default function SuperAdminRolesPage() {
       departmentIds,
       departmentNames,
       managedDepartmentIds,
-      maxWeeklyHours
+      maxWeeklyHours,
+      {
+        id: session.user?.id || null,
+        name: session.user?.name || 'Administrator',
+        role: session.role || session.user?.role || 'SUPER_ADMIN',
+        email: session.user?.email || null,
+      }
     );
     if (res.success && res.user) {
       setUsers((prev) =>
         prev.map((u) => (u.id === userId ? { ...u, ...res.user } : u))
       );
-      setMetrics((prev) =>
-        getMetrics(
-          users.map((u) => (u.id === userId ? { ...u, ...res.user } : u)),
-          { exchangeRate: prev.exchangeRate, baseCurrency: prev.baseCurrency },
-          {
-            totalHours: prev.totalHours,
-            estimatedCostUSD: prev.estimatedCostUSD,
-            estimatedCostIQD: prev.estimatedCostIQD,
-          }
-        )
-      );
-      loadData();
+      loadDirectoryUsers();
       showToast(
         'Staff Role Updated',
         `${res.user.name} is now assigned as ${newRole}${
@@ -204,18 +242,7 @@ export default function SuperAdminRolesPage() {
     const res = await createSingleUser(data);
     if (res.success && res.user) {
       setUsers((prev) => [res.user!, ...prev]);
-      setMetrics((prev) =>
-        getMetrics(
-          [res.user!, ...users],
-          { exchangeRate: prev.exchangeRate, baseCurrency: prev.baseCurrency },
-          {
-            totalHours: prev.totalHours,
-            estimatedCostUSD: prev.estimatedCostUSD,
-            estimatedCostIQD: prev.estimatedCostIQD,
-          }
-        )
-      );
-      loadData();
+      loadDirectoryUsers();
       showToast(
         'Faculty Member Added',
         `${res.user.name} has been provisioned and added to the directory.`
@@ -227,18 +254,7 @@ export default function SuperAdminRolesPage() {
     const res = await deleteUser(user.id);
     if (res.success) {
       setUsers((prev) => prev.filter((u) => u.id !== user.id));
-      setMetrics((prev) =>
-        getMetrics(
-          users.filter((u) => u.id !== user.id),
-          { exchangeRate: prev.exchangeRate, baseCurrency: prev.baseCurrency },
-          {
-            totalHours: prev.totalHours,
-            estimatedCostUSD: prev.estimatedCostUSD,
-            estimatedCostIQD: prev.estimatedCostIQD,
-          }
-        )
-      );
-      loadData();
+      loadDirectoryUsers();
       showToast(
         'User Deleted',
         `${user.name} has been permanently removed from the directory.`
@@ -246,12 +262,6 @@ export default function SuperAdminRolesPage() {
     } else {
       showToast('Error', 'Failed to delete user.');
     }
-  };
-
-  // Role switching simulation for testing access barrier
-  const handleSwitchSession = (role: UserRole) => {
-    setActiveRole(role);
-    session.setRole(role);
   };
 
   // --------------------------------------------------------------------------
@@ -313,15 +323,6 @@ export default function SuperAdminRolesPage() {
                   <ArrowLeft className="w-4 h-4 text-slate-400" />
                   <span>Return to Academic Coordinator</span>
                 </Link>
-
-                <button
-                  type="button"
-                  onClick={() => handleSwitchSession('SUPER_ADMIN')}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white font-bold text-xs shadow-md hover:shadow-lg transition-all cursor-pointer"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  <span>Switch Session to Super Admin</span>
-                </button>
               </div>
             </div>
           </main>
@@ -390,7 +391,7 @@ export default function SuperAdminRolesPage() {
               departments={departments}
               onEditUser={handleOpenEditUser}
               onDeleteUser={handleDeleteUser}
-              onRefresh={loadData}
+              onRefresh={loadDirectoryUsers}
             />
           </div>
         </main>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import {
@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Coins,
   Info,
+  Lock,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useSession } from '@/lib/context/SessionContext';
@@ -55,6 +56,7 @@ interface CoordinatorRequest {
   department_id?: string | null;
   is_special_condition?: boolean | null;
   special_condition_reason?: string | null;
+  rejection_reason?: string | null;
   created_at?: string;
   approved_at?: string | null;
   teacher?: {
@@ -163,7 +165,9 @@ export default function CoordinatorPortalPage() {
     }
   }, []);
 
-  // Silent Background Real-Time Subscription (Headless sync)
+  const realtimeDebounceRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Silent Background Real-Time Subscription (Headless sync with 300ms debounce)
   useEffect(() => {
     loadData();
 
@@ -174,13 +178,16 @@ export default function CoordinatorPortalPage() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'timesheets' },
         () => {
-          // Silently refetch queue & KPI numbers whenever data changes
-          loadData(true);
+          if (realtimeDebounceRef.current) clearTimeout(realtimeDebounceRef.current);
+          realtimeDebounceRef.current = setTimeout(() => {
+            loadData(true);
+          }, 300);
         }
       )
       .subscribe();
 
     return () => {
+      if (realtimeDebounceRef.current) clearTimeout(realtimeDebounceRef.current);
       supabase.removeChannel(channel);
     };
   }, [loadData]);
@@ -256,6 +263,30 @@ export default function CoordinatorPortalPage() {
   // Handle Approve (Single or Batch)
   const handleApprove = async (ids: string[]) => {
     if (ids.length === 0) return;
+
+    // Enforce Cycle Lockout (Skip only if SUPER_ADMIN)
+    if (
+      session.role !== 'SUPER_ADMIN' &&
+      payrollSettings?.is_locked &&
+      payrollSettings.start_date &&
+      payrollSettings.end_date
+    ) {
+      const lockedItem = requests.find(
+        (r) =>
+          ids.includes(r.id) &&
+          r.date >= payrollSettings.start_date &&
+          r.date <= payrollSettings.end_date
+      );
+      if (lockedItem) {
+        showToast(
+          'Action Blocked',
+          `The payroll cycle (${payrollSettings.cycle_name || 'Active Cycle'}) is currently locked by Finance. Approvals are frozen.`,
+          'error'
+        );
+        return;
+      }
+    }
+
     const isBatch = ids.length > 1;
 
     if (isBatch) setBatchLoading(true);
@@ -309,6 +340,22 @@ export default function CoordinatorPortalPage() {
 
   // Open Rejection Modal
   const openRejectionModal = (req: CoordinatorRequest) => {
+    if (
+      session.role !== 'SUPER_ADMIN' &&
+      payrollSettings?.is_locked &&
+      payrollSettings.start_date &&
+      payrollSettings.end_date
+    ) {
+      if (req.date >= payrollSettings.start_date && req.date <= payrollSettings.end_date) {
+        showToast(
+          'Action Blocked',
+          `The payroll cycle (${payrollSettings.cycle_name || 'Active Cycle'}) is currently locked by Finance. Actions are frozen.`,
+          'error'
+        );
+        return;
+      }
+    }
+
     setRejectionModal({
       isOpen: true,
       request: req,
@@ -342,13 +389,17 @@ export default function CoordinatorPortalPage() {
       }
 
       // Optimistic update
-      const formattedNote = rejectionModal.reason.trim()
-        ? `[Rejected by Coordinator: ${rejectionModal.reason.trim()}] ${req.notes || ''}`
-        : req.notes;
+      const reasonTrimmed = rejectionModal.reason.trim();
 
       setRequests((prev) =>
         prev.map((r) =>
-          r.id === req.id ? { ...r, status: 'REJECTED', notes: formattedNote } : r
+          r.id === req.id
+            ? {
+                ...r,
+                status: 'REJECTED',
+                rejection_reason: reasonTrimmed || null,
+              }
+            : r
         )
       );
 
@@ -411,10 +462,11 @@ export default function CoordinatorPortalPage() {
   };
 
   // Helper: Extract Clean Rejection Note
-  const extractRejectionNote = (notes?: string | null) => {
+  const extractRejectionNote = (notes?: string | null, rejectionReason?: string | null) => {
+    if (rejectionReason && rejectionReason.trim().length > 0) return rejectionReason.trim();
     if (!notes) return null;
     const match = notes.match(/\[Rejected by Coordinator:\s*([^\]]+)\]/i);
-    return match ? match[1].trim() : notes;
+    return match ? match[1].trim() : null;
   };
 
   const userPerms = (session.user?.custom_permissions || {}) as Record<string, boolean>;
@@ -733,6 +785,17 @@ export default function CoordinatorPortalPage() {
             )}
 
             {/* Main Review Table */}
+            {/* Cycle Lockout Notice */}
+            {payrollSettings?.is_locked && (
+              <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex items-center gap-3 text-rose-800 text-xs">
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+                <div>
+                  <span className="font-bold text-rose-950">Payroll Cycle Locked ({payrollSettings.cycle_name || 'Active Cycle'}): </span>
+                  <span className="text-rose-700">Finance has frozen submissions and approvals for this billing window while disbursals are finalized.</span>
+                </div>
+              </div>
+            )}
+
             <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -790,6 +853,12 @@ export default function CoordinatorPortalPage() {
                         const isSelected = selectedRequestIds.has(req.id);
                         const isPending = req.status === 'PENDING';
                         const isActing = actionLoadingId === req.id;
+                        const isReqLocked =
+                          Boolean(payrollSettings?.is_locked) &&
+                          Boolean(payrollSettings?.start_date && payrollSettings?.end_date) &&
+                          req.date >= (payrollSettings?.start_date || '') &&
+                          req.date <= (payrollSettings?.end_date || '') &&
+                          session.role !== 'SUPER_ADMIN';
 
                         return (
                           <tr
@@ -809,8 +878,10 @@ export default function CoordinatorPortalPage() {
                                   type="checkbox"
                                   checked={isSelected}
                                   onChange={() => toggleSelectRow(req.id)}
+                                  disabled={isReqLocked}
+                                  title={isReqLocked ? 'Payroll cycle is locked by Finance' : undefined}
                                   aria-label={`Select request for ${req.teacher?.name || 'Faculty Member'}`}
-                                  className="w-4 h-4 rounded border-slate-300 text-[#540225] focus:ring-[#721c3b]/30 cursor-pointer"
+                                  className="w-4 h-4 rounded border-slate-300 text-[#540225] focus:ring-[#721c3b]/30 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                                 />
                               ) : (
                                 <span className="w-1.5 h-1.5 rounded-full bg-slate-300 inline-block" />
@@ -938,31 +1009,41 @@ export default function CoordinatorPortalPage() {
                             {/* Actions / Status */}
                             <td className="py-3.5 px-5 text-right whitespace-nowrap align-middle">
                               {isPending ? (
-                                <div className="flex items-center justify-end gap-2">
-                                  {/* Accept Button */}
-                                  <button
-                                    type="button"
-                                    onClick={() => handleApprove([req.id])}
-                                    disabled={isActing}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs hover:shadow active:scale-95 cursor-pointer disabled:opacity-50"
-                                    title="Accept and approve extra hours claim"
+                                isReqLocked ? (
+                                  <span
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-500 text-xs font-bold border border-slate-200 cursor-not-allowed"
+                                    title="Payroll cycle locked by Finance. Approvals frozen."
                                   >
-                                    <CheckCircle2 className={`w-3.5 h-3.5 ${isActing ? 'animate-spin' : ''}`} />
-                                    <span>Accept</span>
-                                  </button>
+                                    <Lock className="w-3.5 h-3.5 text-rose-500" />
+                                    <span>Cycle Locked</span>
+                                  </span>
+                                ) : (
+                                  <div className="flex items-center justify-end gap-2">
+                                    {/* Accept Button */}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApprove([req.id])}
+                                      disabled={isActing}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs hover:shadow active:scale-95 cursor-pointer disabled:opacity-50"
+                                      title="Accept and approve extra hours claim"
+                                    >
+                                      <CheckCircle2 className={`w-3.5 h-3.5 ${isActing ? 'animate-spin' : ''}`} />
+                                      <span>Accept</span>
+                                    </button>
 
-                                  {/* Reject Button */}
-                                  <button
-                                    type="button"
-                                    onClick={() => openRejectionModal(req)}
-                                    disabled={isActing}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold border border-rose-200 transition-all shadow-2xs hover:border-rose-300 active:scale-95 cursor-pointer disabled:opacity-50"
-                                    title="Reject request with optional reason"
-                                  >
-                                    <XCircle className="w-3.5 h-3.5 text-rose-600" />
-                                    <span>Reject</span>
-                                  </button>
-                                </div>
+                                    {/* Reject Button */}
+                                    <button
+                                      type="button"
+                                      onClick={() => openRejectionModal(req)}
+                                      disabled={isActing}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold border border-rose-200 transition-all shadow-2xs hover:border-rose-300 active:scale-95 cursor-pointer disabled:opacity-50"
+                                      title="Reject request with optional reason"
+                                    >
+                                      <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                                      <span>Reject</span>
+                                    </button>
+                                  </div>
+                                )
                               ) : req.status === 'APPROVED' ? (
                                 <div className="flex flex-col items-end gap-0.5">
                                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
@@ -1325,7 +1406,7 @@ export default function CoordinatorPortalPage() {
                   Coordinator Reason &amp; Comments
                 </span>
                 <div className="p-3.5 rounded-xl bg-rose-50/60 border border-rose-200 text-slate-800 text-xs leading-relaxed whitespace-pre-wrap">
-                  {extractRejectionNote(viewRejectionReasonRequest.notes) ||
+                  {extractRejectionNote(viewRejectionReasonRequest.notes, viewRejectionReasonRequest.rejection_reason) ||
                     'No formal rejection feedback provided.'}
                 </div>
               </div>

@@ -231,7 +231,7 @@ export default function AdminSettingsPage() {
       const res = await fetch('/api/system-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role_permissions: updatedRolePermissions }),
+        body: JSON.stringify({ role: selectedRole, role_permissions: updatedRolePermissions }),
       });
       const json = await res.json();
       if (res.ok && json.success) {
@@ -263,7 +263,7 @@ export default function AdminSettingsPage() {
       const res = await fetch('/api/system-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role_permissions: rolePermissions }),
+        body: JSON.stringify({ role: selectedRole, role_permissions: rolePermissions }),
       });
       const json = await res.json();
 
@@ -299,7 +299,7 @@ export default function AdminSettingsPage() {
       const res = await fetch('/api/system-settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role_permissions: updatedRolePermissions }),
+        body: JSON.stringify({ role: selectedRole, role_permissions: updatedRolePermissions }),
       });
       const json = await res.json();
       if (res.ok && json.success) {

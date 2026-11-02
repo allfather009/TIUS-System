@@ -1,15 +1,58 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { DEFAULT_ROLE_PERMISSIONS } from '@/lib/services/systemSettingsService';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  ROLE_TITLES,
+  getPermissionModuleTitle,
+  SYSTEM_PERMISSIONS,
+} from '@/lib/services/systemSettingsService';
+import { logAuditEvent } from '@/lib/services/serverAuditService';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 const NO_CACHE_HEADERS = {
   'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  'Pragma': 'no-cache',
-  'Expires': '0',
+  Pragma: 'no-cache',
+  Expires: '0',
 };
+
+function resolveCaller(req: Request) {
+  const cookieHeader = req.headers.get('cookie') || '';
+  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
+  if (simMatch) {
+    try {
+      const decoded = simMatch[1].includes('%') ? decodeURIComponent(simMatch[1]) : simMatch[1];
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          id: parsed.id || null,
+          role: parsed.role || 'SUPER_ADMIN',
+          name: parsed.name || 'System Admin',
+          email: parsed.email || null,
+        };
+      }
+    } catch {}
+  }
+
+  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
+  if (realMatch) {
+    try {
+      const decoded = realMatch[1].includes('%') ? decodeURIComponent(realMatch[1]) : realMatch[1];
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          id: parsed.id || null,
+          role: parsed.role || 'SUPER_ADMIN',
+          name: parsed.name || 'System Admin',
+          email: parsed.email || null,
+        };
+      }
+    } catch {}
+  }
+
+  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
+}
 
 export async function GET(req: Request) {
   try {
@@ -94,6 +137,7 @@ export async function POST(req: Request) {
   try {
     const body = await req.json();
     const admin = createAdminClient();
+    const caller = resolveCaller(req);
 
     // Case 1: Update Role Permissions (Entire Role)
     if (body.role && body.role_permissions) {
@@ -114,11 +158,14 @@ export async function POST(req: Request) {
 
       const existingRolePerms = (currentSettings?.role_permissions || DEFAULT_ROLE_PERMISSIONS) as Record<string, Record<string, boolean>>;
       const roleKey = String(role);
+      const oldRoleMap = (existingRolePerms[roleKey] || (DEFAULT_ROLE_PERMISSIONS as Record<string, Record<string, boolean>>)[roleKey] || {}) as Record<string, boolean>;
+      const newRoleMap = (role_permissions || {}) as Record<string, boolean>;
+
       const updatedRolePerms: Record<string, Record<string, boolean>> = {
         ...existingRolePerms,
         [roleKey]: {
-          ...(existingRolePerms[roleKey] || (DEFAULT_ROLE_PERMISSIONS as Record<string, Record<string, boolean>>)[roleKey] || {}),
-          ...role_permissions,
+          ...oldRoleMap,
+          ...newRoleMap,
         },
       };
 
@@ -140,6 +187,53 @@ export async function POST(req: Request) {
         );
       }
 
+      // Record Audit Event for role permissions change
+      try {
+        const roleTitle = ROLE_TITLES[roleKey] || roleKey;
+        const oldValues: Record<string, boolean> = {};
+        const newValues: Record<string, boolean> = {};
+        const changePhrases: string[] = [];
+
+        const allPermKeys = Array.from(
+          new Set([
+            ...SYSTEM_PERMISSIONS.map((p) => p.key),
+            ...Object.keys(oldRoleMap),
+            ...Object.keys(newRoleMap),
+          ])
+        );
+
+        for (const pKey of allPermKeys) {
+          const oldVal = !!oldRoleMap[pKey];
+          const newVal = !!newRoleMap[pKey];
+          if (oldVal !== newVal) {
+            const moduleTitle = getPermissionModuleTitle(pKey);
+            oldValues[moduleTitle] = oldVal;
+            newValues[moduleTitle] = newVal;
+            changePhrases.push(`${newVal ? 'Enabled' : 'Disabled'} ${moduleTitle}`);
+          }
+        }
+
+        if (changePhrases.length > 0) {
+          const summary = `${roleTitle}: ${changePhrases.join('; ')}`;
+          await logAuditEvent({
+            action_type: 'PERMISSIONS_UPDATED',
+            category: 'GOVERNANCE',
+            entity_type: 'role_permissions',
+            entity_id: roleKey,
+            actor_id: caller.id,
+            actor_name: caller.name,
+            actor_email: caller.email,
+            actor_role: caller.role,
+            target_label: `Role Permissions: ${roleTitle}`,
+            summary,
+            old_values: oldValues,
+            new_values: newValues,
+          });
+        }
+      } catch (auditErr) {
+        console.warn('[API /api/user-permissions] Role permissions audit notice:', auditErr);
+      }
+
       return NextResponse.json(
         { success: true, role_permissions: data?.role_permissions || updatedRolePerms },
         { headers: NO_CACHE_HEADERS }
@@ -156,6 +250,13 @@ export async function POST(req: Request) {
       );
     }
 
+    // Fetch previous user permissions for audit diff
+    const { data: oldUser } = await admin
+      .from('users')
+      .select('id, name, email, role, custom_permissions')
+      .eq('id', userId)
+      .maybeSingle();
+
     const { data, error } = await admin
       .from('users')
       .update({ custom_permissions })
@@ -169,6 +270,53 @@ export async function POST(req: Request) {
         { success: false, error: `Failed to update user permissions in database: ${error.message}` },
         { status: 500, headers: NO_CACHE_HEADERS }
       );
+    }
+
+    // Record Audit Event for user-level override
+    try {
+      const oldCustom = (oldUser?.custom_permissions || {}) as Record<string, boolean>;
+      const newCustom = (custom_permissions || {}) as Record<string, boolean>;
+      const allKeys = Array.from(new Set([...Object.keys(oldCustom), ...Object.keys(newCustom)]));
+
+      const oldValues: Record<string, boolean> = {};
+      const newValues: Record<string, boolean> = {};
+      const changePhrases: string[] = [];
+
+      for (const k of allKeys) {
+        const oldVal = oldCustom[k];
+        const newVal = newCustom[k];
+        if (oldVal !== newVal) {
+          const moduleTitle = getPermissionModuleTitle(k);
+          if (oldVal !== undefined) oldValues[moduleTitle] = oldVal;
+          if (newVal !== undefined) newValues[moduleTitle] = newVal;
+          changePhrases.push(
+            newVal === undefined
+              ? `Inherited ${moduleTitle}`
+              : `${newVal ? 'Enabled' : 'Disabled'} ${moduleTitle}`
+          );
+        }
+      }
+
+      if (changePhrases.length > 0) {
+        const userName = data?.name || oldUser?.name || 'User';
+        const summary = `Permission Override: ${userName} — ${changePhrases.join('; ')}`;
+        await logAuditEvent({
+          action_type: 'USER_OVERRIDE_UPDATED',
+          category: 'GOVERNANCE',
+          entity_type: 'user',
+          entity_id: userId,
+          actor_id: caller.id,
+          actor_name: caller.name,
+          actor_email: caller.email,
+          actor_role: caller.role,
+          target_label: `Permission Override: ${userName}`,
+          summary,
+          old_values: oldValues,
+          new_values: newValues,
+        });
+      }
+    } catch (auditErr) {
+      console.warn('[API /api/user-permissions] User override audit notice:', auditErr);
     }
 
     return NextResponse.json(
