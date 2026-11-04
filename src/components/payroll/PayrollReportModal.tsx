@@ -97,9 +97,9 @@ export function PayrollReportModal({
         }
       `}</style>
 
-      <div className="bg-white rounded-3xl shadow-2xl max-w-4xl w-full border border-slate-200 overflow-hidden text-left flex flex-col max-h-[92vh] print:max-w-none print:w-full print:max-h-none print:shadow-none print:border-none print:rounded-none print:overflow-visible print:bg-transparent print:m-0 print:p-0">
+      <div className="w-full max-w-4xl max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto text-left print:max-w-none print:w-full print:max-h-none print:shadow-none print:border-none print:rounded-none print:overflow-visible print:bg-transparent print:m-0 print:p-0">
         {/* Modal Toolbar (hidden when printing) */}
-        <div className="p-4 px-6 border-b border-slate-100 flex items-center justify-between bg-slate-50 print:hidden print-hidden">
+        <div className="shrink-0 p-3.5 px-5 border-b border-slate-100 flex items-center justify-between bg-slate-50 print:hidden print-hidden">
           <div className="flex items-center gap-2">
             <span className="font-headline font-bold text-sm text-[#0b1c30]">
               Payroll Report Preview — {summary.cycleName}
@@ -240,18 +240,18 @@ export function PayrollReportModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="p-4 px-6 border-t border-slate-100 flex items-center justify-end gap-3 bg-slate-50 print:hidden print-hidden">
+        <div className="shrink-0 p-3 px-5 border-t border-slate-100 flex items-center justify-end gap-2.5 bg-slate-50 print:hidden print-hidden">
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
+            className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
           >
             Close Preview
           </button>
           <button
             type="button"
             onClick={handlePrint}
-            className="px-6 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-md cursor-pointer flex items-center gap-2"
+            className="px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-sm hover:shadow cursor-pointer flex items-center gap-2"
           >
             <Printer className="w-4 h-4" />
             <span>Print Report (PDF)</span>

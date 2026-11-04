@@ -182,21 +182,21 @@ export function AuditInspectModal({ log, isOpen, onClose }: AuditInspectModalPro
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs"
     >
       <div
-        className="relative w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-150"
+        className="relative w-full max-w-3xl max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4.5 bg-gradient-to-r from-slate-900 to-[#1e293b] text-white">
+        {/* 1. Pinned Top Header */}
+        <div className="shrink-0 flex items-center justify-between px-6 py-3.5 bg-gradient-to-r from-slate-900 to-[#1e293b] text-white">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center text-amber-300 border border-white/10 shadow-inner">
+            <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center text-amber-300 border border-white/10 shadow-inner shrink-0">
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="font-headline font-bold text-base sm:text-lg text-white">
+                <h3 className="font-headline font-bold text-base sm:text-lg text-white leading-tight">
                   Audit Event Details
                 </h3>
                 <span
@@ -222,8 +222,8 @@ export function AuditInspectModal({ log, isOpen, onClose }: AuditInspectModalPro
           </button>
         </div>
 
-        {/* Modal Body */}
-        <div className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+        {/* 2. Scrollable Body */}
+        <div className="flex-1 p-6 space-y-6 overflow-y-auto">
           {/* Metadata Card */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 border border-slate-200/80 rounded-xl p-4 text-xs">
             {/* Actor */}
@@ -443,8 +443,8 @@ export function AuditInspectModal({ log, isOpen, onClose }: AuditInspectModalPro
           </div>
         </div>
 
-        {/* Modal Footer */}
-        <div className="flex items-center justify-between px-6 py-4 bg-slate-50 border-t border-slate-200">
+        {/* 3. Pinned Bottom Footer */}
+        <div className="shrink-0 flex items-center justify-between px-6 py-3.5 bg-slate-50 border-t border-slate-200">
           <p className="text-xs text-slate-400 font-mono">
             Log Record ID: {log.id}
           </p>

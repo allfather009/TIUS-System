@@ -146,7 +146,7 @@ export default function TeacherPortalPage() {
       />
 
       {/* Main Container Offset by Sidebar */}
-      <div className="pl-72">
+      <div className="portal-content-offset">
         {/* Top Header */}
         <Header
           breadcrumbCategory="TIU Academic Portal"
@@ -156,7 +156,7 @@ export default function TeacherPortalPage() {
         />
 
         {/* Page Content */}
-        <main className="w-full pt-20 pb-16 px-8">
+        <main className="w-full pt-20 pb-16 px-3 sm:px-6 lg:px-8">
           <div className="max-w-7xl mx-auto space-y-6">
             {/* Informational Policy Banner */}
             <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-indigo-50/80 border border-indigo-100/90 text-xs text-indigo-950 shadow-2xs">

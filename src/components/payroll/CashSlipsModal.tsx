@@ -37,7 +37,7 @@ export function CashSlipsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200 print:static print:inset-auto print:p-0 print:m-0 print:bg-transparent print:backdrop-blur-none print:transform-none print:filter-none">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200 print:static print:inset-auto print:p-0 print:m-0 print:bg-transparent print:backdrop-blur-none print:transform-none print:filter-none">
       {/* Absolute Print Isolation (The Nuclear Option) */}
       <style>{`
         @media print {
@@ -67,9 +67,9 @@ export function CashSlipsModal({
           }
         }
       `}</style>
-      <div className="bg-white rounded-3xl shadow-2xl max-w-[25cm] w-full max-h-[90vh] flex flex-col border border-slate-200 overflow-hidden text-left print:static print:max-w-none print:max-h-none print:border-none print:shadow-none print:overflow-visible print:bg-transparent print:transform-none">
+      <div className="bg-white rounded-3xl shadow-2xl max-w-[25cm] w-full max-h-[88vh] flex flex-col my-auto border border-slate-200 overflow-hidden text-left print:static print:max-w-none print:max-h-none print:border-none print:shadow-none print:overflow-visible print:bg-transparent print:transform-none">
         {/* Modal Header */}
-        <div className="p-6 px-8 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+        <div className="shrink-0 p-4 px-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           <div className="flex items-center gap-3.5">
             <div className="w-11 h-11 rounded-2xl bg-[#540225] text-white flex items-center justify-center shadow-md">
               <Banknote className="w-6 h-6 text-white" />
@@ -250,7 +250,7 @@ export function CashSlipsModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="p-4 px-8 border-t border-slate-100 flex items-center justify-between bg-white text-xs text-slate-500">
+        <div className="shrink-0 p-3 px-6 border-t border-slate-100 flex items-center justify-between bg-white text-xs text-slate-500">
           <div className="flex items-center gap-1.5 text-emerald-700 font-semibold">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
             <span>Exact DL envelope dimensions: 11cm × 22cm • Native printer support</span>

@@ -498,7 +498,7 @@ export default function AdminSettingsPage() {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole || undefined} />
-        <div className="pl-72 flex-1 flex flex-col">
+        <div className="portal-content-offset flex-1 flex flex-col">
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
@@ -536,14 +536,14 @@ export default function AdminSettingsPage() {
     <div className="min-h-screen bg-[#f8f9ff]">
       <Sidebar activeItem="settings" activeRole="SUPER_ADMIN" />
 
-      <div className="pl-72 flex flex-col min-h-screen">
+      <div className="portal-content-offset flex flex-col min-h-screen">
         <Header
           breadcrumbCategory="TIU Central Administration"
           breadcrumbPage="System Settings"
           activeViewLabel={session.activeViewLabel}
         />
 
-        <main className="w-full flex-1 pt-20 pb-16 px-8">
+        <main className="w-full flex-1 pt-20 pb-16 px-3 sm:px-6 lg:px-8">
           <div className="max-w-7xl mx-auto space-y-8">
             {/* Page Header */}
             <div>

@@ -25,6 +25,7 @@ export const metadata: Metadata = {
 
 import { cookies } from 'next/headers';
 import { SessionProvider } from '@/lib/context/SessionContext';
+import { SidebarProvider } from '@/lib/context/SidebarContext';
 import { UserRole, VALID_ROLES } from '@/types/database';
 import { createClient } from '@/lib/supabase/server';
 
@@ -136,7 +137,9 @@ export default async function RootLayout({
           initialSimulatedUser={initialSimulatedUser}
           initialIsSimulating={initialIsSimulating}
         >
-          {children}
+          <SidebarProvider>
+            {children}
+          </SidebarProvider>
         </SessionProvider>
       </body>
     </html>

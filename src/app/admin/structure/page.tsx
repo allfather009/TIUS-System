@@ -569,7 +569,7 @@ export default function AcademicStructurePage() {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
-        <div className="pl-72 flex-1 flex flex-col">
+        <div className="portal-content-offset flex-1 flex flex-col">
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
@@ -598,14 +598,14 @@ export default function AcademicStructurePage() {
     <div className="min-h-screen bg-[#f8f9ff]">
       <Sidebar activeItem="structure" activeRole={activeRole} />
 
-      <div className="pl-72">
+      <div className="portal-content-offset">
         <Header
           breadcrumbCategory={isHod ? 'Department Administration' : isCoordinator ? 'Academic Coordination' : 'TIU Central Administration'}
           breadcrumbPage="Academic Structure"
           activeViewLabel={isHod ? 'Head of Department' : isSuper ? 'Super Admin' : isItAdmin ? 'IT Support Admin' : isCoordinator ? 'Academic Coordinator' : (user?.name || activeRole)}
         />
 
-        <main className="w-full pt-20 pb-16 px-8">
+        <main className="w-full pt-20 pb-16 px-3 sm:px-6 lg:px-8">
           <div className="max-w-5xl mx-auto space-y-8">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
               <div className="space-y-1">
@@ -922,9 +922,9 @@ export default function AcademicStructurePage() {
 
       {/* Add Modal */}
       {addingTo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden text-left">
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[88vh] flex flex-col border border-slate-200 overflow-hidden text-left my-auto">
+            <div className="shrink-0 p-5 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="font-headline font-bold text-lg text-slate-900 capitalize">
                   Add {addingTo.type}
@@ -937,80 +937,82 @@ export default function AcademicStructurePage() {
                 ✕
               </button>
             </div>
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={formData.name}
-                  onChange={(e) => setFormData({...formData, name: e.target.value})}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
-                  placeholder={`E.g. ${addingTo.type === 'stage' ? 'Year 1' : 'Computer Engineering'}`}
-                />
-              </div>
-
-              {addingTo.type !== 'stage' && (
+            <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Code (Optional)
+                    Name
                   </label>
                   <input
                     type="text"
-                    value={formData.code}
-                    onChange={(e) => setFormData({...formData, code: e.target.value})}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none font-mono"
-                    placeholder="E.g. CE-101"
-                    required={addingTo.type === 'course'}
-                  />
-                </div>
-              )}
-
-              {addingTo.type === 'stage' && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Level
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
                     required
-                    value={formData.level}
-                    onChange={(e) => setFormData({...formData, level: parseInt(e.target.value)})}
+                    value={formData.name}
+                    onChange={(e) => setFormData({...formData, name: e.target.value})}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
+                    placeholder={`E.g. ${addingTo.type === 'stage' ? 'Year 1' : 'Computer Engineering'}`}
                   />
                 </div>
-              )}
 
-              {addingTo.type === 'course' && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Credits
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    required
-                    value={formData.credits}
-                    onChange={(e) => setFormData({...formData, credits: parseFloat(e.target.value)})}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
-                  />
-                </div>
-              )}
+                {addingTo.type !== 'stage' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Code (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.code}
+                      onChange={(e) => setFormData({...formData, code: e.target.value})}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none font-mono"
+                      placeholder="E.g. CE-101"
+                      required={addingTo.type === 'course'}
+                    />
+                  </div>
+                )}
 
-              <div className="pt-2 flex justify-end gap-3">
+                {addingTo.type === 'stage' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Level
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={formData.level}
+                      onChange={(e) => setFormData({...formData, level: parseInt(e.target.value)})}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
+                    />
+                  </div>
+                )}
+
+                {addingTo.type === 'course' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Credits
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      required
+                      value={formData.credits}
+                      onChange={(e) => setFormData({...formData, credits: parseFloat(e.target.value)})}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="shrink-0 p-4 border-t border-slate-100 bg-slate-50/80 flex justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setAddingTo(null)}
-                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-bold text-white bg-[#540225] hover:bg-[#721c3b] rounded-xl shadow-md transition-all"
+                  className="px-4 py-2 text-sm font-bold text-white bg-[#540225] hover:bg-[#721c3b] rounded-xl shadow-md transition-all cursor-pointer"
                 >
                   Create {addingTo.type}
                 </button>
@@ -1022,9 +1024,9 @@ export default function AcademicStructurePage() {
 
       {/* Edit Modal */}
       {editingItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden text-left">
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[88vh] flex flex-col border border-slate-200 overflow-hidden text-left my-auto">
+            <div className="shrink-0 p-5 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="font-headline font-bold text-lg text-slate-900 capitalize">
                   Edit {editingItem.type}
@@ -1037,78 +1039,80 @@ export default function AcademicStructurePage() {
                 ✕
               </button>
             </div>
-            <form onSubmit={handleEditSubmit} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={formData.name}
-                  onChange={(e) => setFormData({...formData, name: e.target.value})}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
-                />
-              </div>
-
-              {editingItem.type !== 'stage' && (
+            <form onSubmit={handleEditSubmit} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Code (Optional)
+                    Name
                   </label>
                   <input
                     type="text"
-                    value={formData.code}
-                    onChange={(e) => setFormData({...formData, code: e.target.value})}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none font-mono"
-                    required={editingItem.type === 'course'}
-                  />
-                </div>
-              )}
-
-              {editingItem.type === 'stage' && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Level
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
                     required
-                    value={formData.level}
-                    onChange={(e) => setFormData({...formData, level: parseInt(e.target.value)})}
+                    value={formData.name}
+                    onChange={(e) => setFormData({...formData, name: e.target.value})}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
                   />
                 </div>
-              )}
 
-              {editingItem.type === 'course' && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                    Credits
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    required
-                    value={formData.credits}
-                    onChange={(e) => setFormData({...formData, credits: parseFloat(e.target.value)})}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
-                  />
-                </div>
-              )}
+                {editingItem.type !== 'stage' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Code (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.code}
+                      onChange={(e) => setFormData({...formData, code: e.target.value})}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none font-mono"
+                      required={editingItem.type === 'course'}
+                    />
+                  </div>
+                )}
 
-              <div className="pt-2 flex justify-end gap-3">
+                {editingItem.type === 'stage' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Level
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={formData.level}
+                      onChange={(e) => setFormData({...formData, level: parseInt(e.target.value)})}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
+                    />
+                  </div>
+                )}
+
+                {editingItem.type === 'course' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Credits
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      required
+                      value={formData.credits}
+                      onChange={(e) => setFormData({...formData, credits: parseFloat(e.target.value)})}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="shrink-0 p-4 border-t border-slate-100 bg-slate-50/80 flex justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setEditingItem(null)}
-                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-bold text-white bg-[#540225] hover:bg-[#721c3b] rounded-xl shadow-md transition-all"
+                  className="px-4 py-2 text-sm font-bold text-white bg-[#540225] hover:bg-[#721c3b] rounded-xl shadow-md transition-all cursor-pointer"
                 >
                   Save Changes
                 </button>
@@ -1120,9 +1124,9 @@ export default function AcademicStructurePage() {
 
       {/* Assign Head of Department Modal */}
       {assigningHodDept && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full border border-slate-200 overflow-hidden text-left">
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[88vh] flex flex-col border border-slate-200 overflow-hidden text-left my-auto">
+            <div className="shrink-0 p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-700">
                   <UserCheck className="w-5 h-5" />
@@ -1145,7 +1149,8 @@ export default function AcademicStructurePage() {
               </button>
             </div>
 
-            <form onSubmit={handleSaveHodAssignment} className="p-6 space-y-5">
+            <form onSubmit={handleSaveHodAssignment} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex-1 overflow-y-auto p-5 space-y-5">
               {/* Current Assigned HoD Section */}
               {(() => {
                 const currentHods = getDepartmentHods(assigningHodDept.id);
@@ -1277,7 +1282,9 @@ export default function AcademicStructurePage() {
                 );
               })()}
 
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-3">
+              </div>
+
+              <div className="shrink-0 p-4 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setAssigningHodDept(null)}
@@ -1324,8 +1331,8 @@ export default function AcademicStructurePage() {
 
       {/* Delete Confirmation Modal */}
       {deleteConfirmation.isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full border border-slate-200 overflow-hidden text-center p-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full max-h-[88vh] overflow-y-auto my-auto border border-slate-200 text-center p-6">
             <div className="w-16 h-16 rounded-full bg-red-100 flex items-center justify-center mx-auto mb-4">
               <AlertCircle className="w-8 h-8 text-red-600" />
             </div>

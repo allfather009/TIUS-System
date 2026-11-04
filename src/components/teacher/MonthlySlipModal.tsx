@@ -28,26 +28,27 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full border border-slate-200 overflow-hidden text-left flex flex-col max-h-[92vh]">
-        {/* Modal Top Actions */}
-        <div className="p-4 px-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="w-full max-w-2xl max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto text-left animate-in zoom-in-95 duration-200">
+        {/* 1. Pinned Top Header */}
+        <div className="shrink-0 px-5 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-              Institutional Remuneration Slip • October 2024
+              Institutional Remuneration Slip
             </span>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            aria-label="Close modal"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Printable Payslip Body */}
-        <div className="p-8 space-y-6 overflow-y-auto flex-1 text-slate-800" id="monthly-slip-content">
+        {/* 2. Scrollable Body */}
+        <div className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1 text-slate-800" id="monthly-slip-content">
           {/* Header */}
           <div className="flex items-start justify-between border-b-2 border-[#540225] pb-5">
             <div className="flex items-center gap-3">
@@ -164,19 +165,19 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
           </div>
         </div>
 
-        {/* Modal Bottom Actions */}
-        <div className="p-4 px-6 border-t border-slate-100 flex items-center justify-end gap-3 bg-slate-50/50">
+        {/* 3. Pinned Bottom Footer Actions */}
+        <div className="shrink-0 px-5 py-3 border-t border-slate-100 flex items-center justify-end gap-2.5 bg-slate-50/50">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-white transition-colors cursor-pointer"
           >
             Close
           </button>
           <button
             type="button"
             onClick={handlePrint}
-            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-md cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-sm hover:shadow cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             <span>Print / Save PDF</span>

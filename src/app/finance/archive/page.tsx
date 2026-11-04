@@ -221,7 +221,7 @@ export default function PaymentArchivePage() {
       />
 
       {/* Main Content Container Offset by Sidebar */}
-      <div className="pl-72">
+      <div className="portal-content-offset">
         {/* Global Header */}
         <Header
           breadcrumbCategory="TIU Central Finance"
@@ -229,7 +229,7 @@ export default function PaymentArchivePage() {
         />
 
         {/* Page Content */}
-        <main className="w-full pt-20 pb-28 px-8">
+        <main className="w-full pt-20 pb-28 px-3 sm:px-6 lg:px-8">
           <div className="max-w-7xl mx-auto space-y-7">
             {/* Header: Title and Archive Cycle pill */}
             <PayrollHeader

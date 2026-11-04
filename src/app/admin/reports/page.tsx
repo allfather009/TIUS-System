@@ -954,7 +954,7 @@ export default function ReportsPage() {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
-        <div className="pl-72 flex-1 flex flex-col">
+        <div className="portal-content-offset flex-1 flex flex-col">
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
@@ -1040,7 +1040,7 @@ export default function ReportsPage() {
       </div>
 
       {/* Main Container */}
-      <div className="pl-72 print:pl-0">
+      <div className="portal-content-offset print:pl-0">
         {/* Global Header */}
         <div className="print:hidden">
           <Header
@@ -1051,7 +1051,7 @@ export default function ReportsPage() {
         </div>
 
         {/* SCREEN DASHBOARD (Hidden during print) */}
-        <main className="w-full pt-20 pb-20 px-8 print:hidden">
+        <main className="w-full pt-20 pb-20 px-3 sm:px-6 lg:px-8 print:hidden">
           <div className="max-w-7xl mx-auto space-y-7">
             {/* Top Title & Header Bar (No manual refresh button) */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">

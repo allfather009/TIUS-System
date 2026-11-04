@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useState } from 'react';
+import { Menu } from 'lucide-react';
 import { useSession } from '@/lib/context/SessionContext';
+import { useSidebar } from '@/lib/context/SidebarContext';
 
 interface HeaderProps {
   breadcrumbCategory?: string;
@@ -18,6 +20,7 @@ export function Header({
   breadcrumbPage = 'Extra Hours & Payroll',
 }: HeaderProps) {
   const session = useSession();
+  const { toggleMobileOpen } = useSidebar();
   const [imageError, setImageError] = useState(false);
 
   // Extract active user dynamically from session state (powers both Header and Sidebar)
@@ -59,27 +62,42 @@ export function Header({
   const isSimulating = session?.isSimulating || session?.user?.isSimulation;
 
   return (
-    <header className={`fixed ${isSimulating ? 'top-10' : 'top-0'} left-72 right-0 h-16 bg-white/95 backdrop-blur-xl border-b border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.03)] z-40 flex items-center justify-between px-8 transition-all`}>
-      {/* Left: Breadcrumbs */}
-      <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
-        <span className="hover:text-slate-800 cursor-pointer transition-colors">{breadcrumbCategory}</span>
-        <span className="text-slate-300">/</span>
-        <span className="font-semibold text-[#540225]">{breadcrumbPage}</span>
+    <header className={`fixed ${isSimulating ? 'top-10' : 'top-0'} portal-header-offset left-0 right-0 h-16 bg-white/95 backdrop-blur-xl border-b border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.03)] z-40 flex items-center justify-between px-3 sm:px-6 lg:px-8 transition-all`}>
+      {/* Left: Hamburger (mobile only) & Breadcrumbs */}
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={toggleMobileOpen}
+          className="sm:hidden p-2 -ml-1 rounded-xl text-slate-700 hover:text-[#540225] hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+          aria-label="Open navigation menu"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
+        <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-slate-500 font-medium min-w-0">
+          <span className="hover:text-slate-800 cursor-pointer transition-colors truncate max-w-[120px] sm:max-w-none">
+            {breadcrumbCategory}
+          </span>
+          <span className="text-slate-300 shrink-0">/</span>
+          <span className="font-semibold text-[#540225] truncate max-w-[160px] sm:max-w-none">
+            {breadcrumbPage}
+          </span>
+        </div>
       </div>
 
       {/* Right: Dynamic User Profile Badge */}
-      <div className="flex items-center gap-4">
-        <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-2.5 sm:gap-3">
           {avatarUrl && !imageError ? (
             <img
               alt={name}
-              className="w-9 h-9 rounded-full object-cover ring-2 ring-[#721c3b]/15 shadow-sm"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover ring-2 ring-[#721c3b]/15 shadow-sm shrink-0"
               src={avatarUrl}
               onError={() => setImageError(true)}
             />
           ) : (
             <div
-              className="w-9 h-9 rounded-full bg-[#eff4ff] text-[#0b1c30] border border-blue-100 flex items-center justify-center font-bold text-xs shadow-2xs tracking-tight shrink-0 select-none ring-2 ring-[#721c3b]/10"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#eff4ff] text-[#0b1c30] border border-blue-100 flex items-center justify-center font-bold text-xs shadow-2xs tracking-tight shrink-0 select-none ring-2 ring-[#721c3b]/10"
               title={name}
             >
               {initials}

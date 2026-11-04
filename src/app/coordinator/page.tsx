@@ -498,7 +498,7 @@ export default function CoordinatorPortalPage() {
       />
 
       {/* Main Container Offset by Sidebar */}
-      <div className="pl-72">
+      <div className="portal-content-offset">
         {/* Top Header */}
         <Header
           breadcrumbCategory="TIU Academic Affairs"
@@ -508,7 +508,7 @@ export default function CoordinatorPortalPage() {
         />
 
         {/* Page Content */}
-        <main className={`w-full ${session.isSimulating ? 'pt-28' : 'pt-20'} pb-16 px-8`}>
+        <main className={`w-full ${session.isSimulating ? 'pt-28' : 'pt-20'} pb-16 px-3 sm:px-6 lg:px-8`}>
           <div className="max-w-7xl mx-auto space-y-6">
             {/* Header Block & Primary Actions */}
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -797,7 +797,7 @@ export default function CoordinatorPortalPage() {
             )}
 
             <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
-              <div className="overflow-x-auto">
+              <div className="w-full overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 bg-[#eff4ff]/50 text-[11px] uppercase tracking-wider text-slate-500 font-bold">
@@ -1130,10 +1130,10 @@ export default function CoordinatorPortalPage() {
 
       {/* Rejection Confirmation Modal */}
       {rejectionModal.isOpen && rejectionModal.request && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-5 animate-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-950/50 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto animate-in zoom-in-95 duration-200">
             {/* Modal Header */}
-            <div className="flex items-start justify-between">
+            <div className="shrink-0 px-6 py-4 border-b border-slate-100 flex items-start justify-between">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-700 flex items-center justify-center border border-rose-100">
                   <AlertTriangle className="w-5 h-5 text-rose-600" />
@@ -1158,74 +1158,77 @@ export default function CoordinatorPortalPage() {
               </button>
             </div>
 
-            {/* Request Summary Card */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-medium">Faculty Beneficiary:</span>
-                <span className="font-bold text-[#0b1c30]">
-                  {rejectionModal.request.teacher?.name || 'Faculty Member'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-medium">Department:</span>
-                <span className="font-semibold text-slate-800">
-                  {rejectionModal.request.department || rejectionModal.request.teacher?.department?.name || 'Academic Division'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-medium">Submitted By (HoD):</span>
-                <span className="font-semibold text-slate-800">
-                  {rejectionModal.request.submitted_by?.name || 'Head of Department'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500 font-medium">Claim Details:</span>
-                <span className="font-mono font-bold text-[#721c3b]">
-                  {rejectionModal.request.hours} hrs • {rejectionModal.request.course_code || 'GEN'}
-                </span>
-              </div>
-
-              {/* Special Condition Over-Cap Warning & Justification in Rejection Modal */}
-              {rejectionModal.request.is_special_condition && (
-                <div className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5 text-xs">
-                  <div className="flex items-center gap-1.5 font-bold text-amber-950">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>⚠️ Over-Cap Special Request</span>
-                  </div>
-                  <div className="text-[11px] font-mono text-amber-900">
-                    Requested: {Number(rejectionModal.request.hours).toFixed(1)} hrs | Teacher Cap: {rejectionModal.request.teacher?.max_weekly_hours != null ? rejectionModal.request.teacher.max_weekly_hours : 8} hrs
-                  </div>
-                  {rejectionModal.request.special_condition_reason && (
-                    <div className="text-[11px] text-amber-950 bg-white/90 p-2 rounded-lg border border-amber-200">
-                      <strong className="text-amber-900">HoD Justification: </strong>
-                      <span className="italic">"{rejectionModal.request.special_condition_reason}"</span>
-                    </div>
-                  )}
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {/* Request Summary Card */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-medium">Faculty Beneficiary:</span>
+                  <span className="font-bold text-[#0b1c30]">
+                    {rejectionModal.request.teacher?.name || 'Faculty Member'}
+                  </span>
                 </div>
-              )}
-            </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-medium">Department:</span>
+                  <span className="font-semibold text-slate-800">
+                    {rejectionModal.request.department || rejectionModal.request.teacher?.department?.name || 'Academic Division'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-medium">Submitted By (HoD):</span>
+                  <span className="font-semibold text-slate-800">
+                    {rejectionModal.request.submitted_by?.name || 'Head of Department'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-medium">Claim Details:</span>
+                  <span className="font-mono font-bold text-[#721c3b]">
+                    {rejectionModal.request.hours} hrs • {rejectionModal.request.course_code || 'GEN'}
+                  </span>
+                </div>
 
-            {/* Rejection Reason Input */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 block">
-                Rejection Reason (Optional Note)
-              </label>
-              <textarea
-                value={rejectionModal.reason}
-                onChange={(e) =>
-                  setRejectionModal((prev) => ({ ...prev, reason: e.target.value }))
-                }
-                placeholder="Enter justification or feedback for the HoD and faculty member (e.g., Exceeds approved institutional hours quota)..."
-                rows={3}
-                className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/30 focus:bg-white transition-all resize-none"
-              />
-              <span className="text-[11px] text-slate-400 block">
-                This note will be visible to the teacher and their Head of Department.
-              </span>
+                {/* Special Condition Over-Cap Warning & Justification in Rejection Modal */}
+                {rejectionModal.request.is_special_condition && (
+                  <div className="mt-2 p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5 text-xs">
+                    <div className="flex items-center gap-1.5 font-bold text-amber-950">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>⚠️ Over-Cap Special Request</span>
+                    </div>
+                    <div className="text-[11px] font-mono text-amber-900">
+                      Requested: {Number(rejectionModal.request.hours).toFixed(1)} hrs | Teacher Cap: {rejectionModal.request.teacher?.max_weekly_hours != null ? rejectionModal.request.teacher.max_weekly_hours : 8} hrs
+                    </div>
+                    {rejectionModal.request.special_condition_reason && (
+                      <div className="text-[11px] text-amber-950 bg-white/90 p-2 rounded-lg border border-amber-200">
+                        <strong className="text-amber-900">HoD Justification: </strong>
+                        <span className="italic">"{rejectionModal.request.special_condition_reason}"</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Rejection Reason Input */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 block">
+                  Rejection Reason (Optional Note)
+                </label>
+                <textarea
+                  value={rejectionModal.reason}
+                  onChange={(e) =>
+                    setRejectionModal((prev) => ({ ...prev, reason: e.target.value }))
+                  }
+                  placeholder="Enter justification or feedback for the HoD and faculty member (e.g., Exceeds approved institutional hours quota)..."
+                  rows={3}
+                  className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/30 focus:bg-white transition-all resize-none"
+                />
+                <span className="text-[11px] text-slate-400 block">
+                  This note will be visible to the teacher and their Head of Department.
+                </span>
+              </div>
             </div>
 
             {/* Modal Actions */}
-            <div className="flex items-center justify-end gap-3 pt-2">
+            <div className="shrink-0 px-6 py-4 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() =>
@@ -1252,9 +1255,9 @@ export default function CoordinatorPortalPage() {
 
       {/* Over-Cap Authorization Request Modal */}
       {justificationModalRequest && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full overflow-hidden p-6 space-y-5 animate-in zoom-in-95 duration-200">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full max-h-[88vh] flex flex-col overflow-hidden my-auto animate-in zoom-in-95 duration-200">
+            <div className="shrink-0 px-6 py-4 flex items-start justify-between gap-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700 shrink-0">
                   <AlertTriangle className="w-5 h-5 text-amber-600" />
@@ -1275,7 +1278,7 @@ export default function CoordinatorPortalPage() {
               </button>
             </div>
 
-            <div className="space-y-4">
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
               {/* Faculty Beneficiary Details */}
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-xs">
                 <div>
@@ -1335,7 +1338,7 @@ export default function CoordinatorPortalPage() {
               </div>
             </div>
 
-            <div className="flex justify-end pt-2 border-t border-slate-100">
+            <div className="shrink-0 px-6 py-3.5 flex justify-end border-t border-slate-100 bg-slate-50/80">
               <button
                 type="button"
                 onClick={() => setJustificationModalRequest(null)}
@@ -1350,9 +1353,9 @@ export default function CoordinatorPortalPage() {
 
       {/* View Rejection Reason Modal */}
       {viewRejectionReasonRequest && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full overflow-hidden p-6 space-y-4 animate-in zoom-in-95 duration-200">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full max-h-[88vh] flex flex-col overflow-hidden my-auto animate-in zoom-in-95 duration-200">
+            <div className="shrink-0 px-6 py-4 flex items-start justify-between gap-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-700 shrink-0">
                   <XCircle className="w-5 h-5 text-rose-600" />
@@ -1373,7 +1376,7 @@ export default function CoordinatorPortalPage() {
               </button>
             </div>
 
-            <div className="space-y-3">
+            <div className="flex-1 overflow-y-auto p-6 space-y-3">
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 text-[10px] uppercase font-semibold">Faculty</span>
@@ -1412,7 +1415,7 @@ export default function CoordinatorPortalPage() {
               </div>
             </div>
 
-            <div className="flex justify-end pt-2 border-t border-slate-100">
+            <div className="shrink-0 px-6 py-3.5 flex justify-end border-t border-slate-100 bg-slate-50/80">
               <button
                 type="button"
                 onClick={() => setViewRejectionReasonRequest(null)}

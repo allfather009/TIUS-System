@@ -20,9 +20,13 @@ import {
   Coins,
   FileSpreadsheet,
   FileCheck2,
+  ChevronLeft,
+  ChevronRight,
+  X,
 } from 'lucide-react';
 
 import { useSession } from '@/lib/context/SessionContext';
+import { useSidebar } from '@/lib/context/SidebarContext';
 import { checkCanViewCurrency, checkCanManageCycles, getSystemSettings, updateSystemSettings } from '@/lib/services/systemSettingsService';
 import { getPayrollSettings, updatePayrollSettings } from '@/lib/services/payrollSettingsService';
 import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModal';
@@ -57,6 +61,12 @@ export function Sidebar({
   const pathname = usePathname();
   const router = useRouter();
   const session = useSession();
+  const { isCollapsed, toggleCollapsed, isMobileOpen, closeMobile } = useSidebar();
+
+  // Auto-close mobile drawer on route change
+  useEffect(() => {
+    closeMobile();
+  }, [pathname, closeMobile]);
 
   const currentRole =
     session.user?.role ||
@@ -149,6 +159,7 @@ export function Sidebar({
   }, []);
 
   const handleCurrencyClick = async () => {
+    closeMobile();
     if (onOpenCurrencySettings) {
       onOpenCurrencySettings();
       return;
@@ -161,6 +172,7 @@ export function Sidebar({
   };
 
   const handleCycleClick = async () => {
+    closeMobile();
     if (onOpenCycleSettings) {
       onOpenCycleSettings();
       return;
@@ -173,6 +185,7 @@ export function Sidebar({
   };
 
   const handleExportCSVClick = async () => {
+    closeMobile();
     if (onExportCSV) {
       onExportCSV();
       return;
@@ -186,6 +199,7 @@ export function Sidebar({
   };
 
   const handleReportClick = async () => {
+    closeMobile();
     if (onGenerateReport) {
       onGenerateReport();
       return;
@@ -482,150 +496,446 @@ export function Sidebar({
     (isSuperAdmin || canManageRoles || canManageRates || canExportPayroll || canAuditLogs || canManageStructure || canManageSettings || canBatchImport) &&
     managementSystem.length > 0;
 
+  const isSimulating = session.isSimulating || session.user?.isSimulation;
+
   return (
-    <aside className={`fixed left-0 ${(session.isSimulating || session.user?.isSimulation) ? 'top-10 h-[calc(100vh-40px)]' : 'top-0 h-screen'} w-72 bg-white z-50 flex flex-col justify-between shadow-[0_1px_8px_rgba(0,0,0,0.04)] border-r border-slate-100 transition-all`}>
-      <div className="flex flex-col h-full overflow-hidden">
-        {/* Institutional Brand Header */}
-        <div className="px-6 pt-6 pb-4 flex items-center gap-3 border-b border-slate-50">
-          <img
-            alt="TIU Logo"
-            className="h-9 w-auto object-contain rounded-lg"
-            src="https://lh3.googleusercontent.com/aida-public/AB6AXuDoDDRqJXEliwiAbQj3HE8fZbuJHyNLm4oXuQQ5QO7nQeR8qOdesMMJqIyGvqtkCY9Rjzbsq1raOKhc9i3B1hmX-CKY9ZP_pb0ev_safjontFAUkVZbtIPdFcN0LFfGLhBh695WC0f-958s-4dkfKqnb-dqpdihEqMy9cF7CHQFDpWItxiA4tI327j1Yut7rDKyJsZsz6UFPox71r5RXf4cWZ-uwLT2qmPnLstL1KjH8AKbnjNDjRdJpgmI0MtJb09N4w"
-          />
-          <div className="flex flex-col">
-            <span className="font-headline font-bold text-lg text-[#540225] tracking-tight leading-none">
-              TIU Portal
-            </span>
-            <span className="text-[11px] text-slate-500 font-medium mt-1">
-              Hours &amp; Payroll System
-            </span>
+    <>
+      {/* =========================================================================
+          TIER 1 & 2: PERMANENT DESKTOP / TABLET SIDEBAR (Hidden on mobile < 640px)
+          - Small / Medium screens (640px - 1023px): Icon-Only mini sidebar (w-[72px])
+          - Large screens (>= 1024px): Full expanded sidebar (w-64)
+          - Can be toggled manually anytime with the collapse button
+         ========================================================================= */}
+      <aside
+        className={`hidden sm:flex fixed left-0 ${
+          isSimulating ? 'top-10 h-[calc(100vh-40px)]' : 'top-0 h-screen'
+        } ${
+          isCollapsed ? 'w-[72px]' : 'w-64'
+        } bg-white z-50 flex-col justify-between shadow-[0_1px_8px_rgba(0,0,0,0.04)] border-r border-slate-100 transition-all duration-300 ease-in-out select-none`}
+      >
+        <div className="flex flex-col h-full overflow-hidden">
+          {/* Institutional Brand Header & Toggle */}
+          <div
+            className={`border-b border-slate-100 flex items-center transition-all ${
+              isCollapsed ? 'px-2 py-4 flex-col gap-2.5 justify-center' : 'px-4 py-4 justify-between'
+            }`}
+          >
+            <div className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-3 min-w-0'}`}>
+              <img
+                alt="TIU Logo"
+                className="h-9 w-9 object-contain rounded-lg shrink-0"
+                src="https://lh3.googleusercontent.com/aida-public/AB6AXuDoDDRqJXEliwiAbQj3HE8fZbuJHyNLm4oXuQQ5QO7nQeR8qOdesMMJqIyGvqtkCY9Rjzbsq1raOKhc9i3B1hmX-CKY9ZP_pb0ev_safjontFAUkVZbtIPdFcN0LFfGLhBh695WC0f-958s-4dkfKqnb-dqpdihEqMy9cF7CHQFDpWItxiA4tI327j1Yut7rDKyJsZsz6UFPox71r5RXf4cWZ-uwLT2qmPnLstL1KjH8AKbnjNDjRdJpgmI0MtJb09N4w"
+              />
+              {!isCollapsed && (
+                <div className="flex flex-col min-w-0">
+                  <span className="font-headline font-bold text-base text-[#540225] tracking-tight leading-none truncate">
+                    TIU Portal
+                  </span>
+                  <span className="text-[11px] text-slate-500 font-medium mt-1 truncate">
+                    Hours &amp; Payroll System
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Collapse/Expand Toggle Button */}
+            {!isCollapsed ? (
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                title="Collapse sidebar (Icon-only)"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-[#540225] hover:bg-slate-100 transition-colors cursor-pointer shrink-0 ml-1"
+                aria-label="Collapse sidebar"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={toggleCollapsed}
+                title="Expand sidebar"
+                className="p-1 rounded-md text-slate-400 hover:text-[#540225] hover:bg-slate-100 transition-colors cursor-pointer"
+                aria-label="Expand sidebar"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
           </div>
-        </div>
 
-        {/* Navigation Categories */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-6">
-          {/* Section 1: MAIN PORTALS */}
-          <div className="space-y-1">
-            <p className="px-3 py-1 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-              MAIN PORTALS
-            </p>
-            <nav className="space-y-1">
-              {mainPortals.map((item) => {
-                const Icon = item.icon;
-                const content = (
-                  <>
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        item.active ? 'text-white' : 'text-slate-400'
-                      }`}
-                    />
-                    <div className="flex items-center justify-between flex-1 min-w-0">
-                      <span className="truncate">{item.label}</span>
-                      {'badge' in item && item.badge && (
-                        <span
-                          className={`flex items-center justify-center font-bold tracking-tight shadow-2xs transition-all ${
-                            item.badge === 'ROOT'
-                              ? 'text-[9px] px-1.5 py-0.5 rounded uppercase ' +
-                                (item.active
-                                  ? 'bg-white/20 text-white'
-                                  : 'bg-red-50 text-[#ba1a1a] border border-red-200')
-                              : 'min-w-5 h-5 px-1.5 rounded-full text-[10px] ' +
-                                (item.active
-                                  ? 'bg-white text-[#540225]'
-                                  : 'bg-[#ba1a1a] text-white')
-                          }`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                    </div>
-                  </>
-                );
+          {/* Navigation Categories */}
+          <div className={`flex-1 overflow-y-auto ${isCollapsed ? 'px-2 py-3 space-y-4' : 'px-3 py-4 space-y-5'}`}>
+            {/* Section 1: MAIN PORTALS */}
+            <div className="space-y-1">
+              {!isCollapsed ? (
+                <p className="px-3 py-1 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+                  MAIN PORTALS
+                </p>
+              ) : (
+                <div className="h-px bg-slate-200 my-2 mx-1" />
+              )}
+              <nav className="space-y-1">
+                {mainPortals.map((item) => {
+                  const Icon = item.icon;
 
-                const itemClass = `w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all font-medium text-xs sm:text-sm text-left ${
-                  item.active
-                    ? 'bg-[#540225] text-white font-semibold shadow-sm'
-                    : 'text-slate-600 hover:bg-[#eff4ff] hover:text-[#0b1c30]'
-                }`;
+                  if (isCollapsed) {
+                    const collapsedClass = `w-full flex items-center justify-center p-3 rounded-xl transition-all ${
+                      item.active
+                        ? 'bg-[#540225] text-white shadow-sm'
+                        : 'text-slate-500 hover:bg-[#eff4ff] hover:text-[#540225]'
+                    }`;
 
-                return (
-                  <div key={item.key} className="space-y-1">
-                    {item.href ? (
-                      <Link href={item.href} className={itemClass}>
-                        {content}
-                      </Link>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={item.onClick}
-                        className={itemClass + ' cursor-pointer'}
-                      >
-                        {content}
-                      </button>
-                    )}
+                    return (
+                      <div key={item.key} className="space-y-1">
+                        {item.href ? (
+                          <Link href={item.href} className={collapsedClass} title={item.label}>
+                            <Icon className={`w-5 h-5 shrink-0 ${item.active ? 'text-white' : 'text-slate-500'}`} />
+                          </Link>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={item.onClick}
+                            className={`${collapsedClass} cursor-pointer`}
+                            title={item.label}
+                          >
+                            <Icon className={`w-5 h-5 shrink-0 ${item.active ? 'text-white' : 'text-slate-500'}`} />
+                          </button>
+                        )}
+                        {item.key === 'teacher' && item.active && onDownloadSlip && (
+                          <button
+                            type="button"
+                            onClick={onDownloadSlip}
+                            title="Download Monthly Slip"
+                            className="w-full flex items-center justify-center p-2 rounded-xl text-slate-500 hover:text-[#540225] hover:bg-[#eff4ff] transition-all cursor-pointer"
+                          >
+                            <Download className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
 
-                    {/* Sub-navigation items rendered under active Teacher link */}
-                    {item.key === 'teacher' && item.active && onDownloadSlip && (
-                      <div className="ml-3 pl-3 border-l-2 border-[#540225]/20 space-y-1 mt-1.5 mb-2">
+                  // Expanded view
+                  const expandedContent = (
+                    <>
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          item.active ? 'text-white' : 'text-slate-400'
+                        }`}
+                      />
+                      <div className="flex items-center justify-between flex-1 min-w-0">
+                        <span className="truncate">{item.label}</span>
+                        {'badge' in item && item.badge && (
+                          <span
+                            className={`flex items-center justify-center font-bold tracking-tight shadow-2xs transition-all ${
+                              item.badge === 'ROOT'
+                                ? 'text-[9px] px-1.5 py-0.5 rounded uppercase ' +
+                                  (item.active
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-red-50 text-[#ba1a1a] border border-red-200')
+                                : 'min-w-5 h-5 px-1.5 rounded-full text-[10px] ' +
+                                  (item.active
+                                    ? 'bg-white text-[#540225]'
+                                    : 'bg-[#ba1a1a] text-white')
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  );
+
+                  const expandedClass = `w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all font-medium text-xs sm:text-sm text-left ${
+                    item.active
+                      ? 'bg-[#540225] text-white font-semibold shadow-sm'
+                      : 'text-slate-600 hover:bg-[#eff4ff] hover:text-[#0b1c30]'
+                  }`;
+
+                  return (
+                    <div key={item.key} className="space-y-1">
+                      {item.href ? (
+                        <Link href={item.href} className={expandedClass} title={item.label}>
+                          {expandedContent}
+                        </Link>
+                      ) : (
                         <button
                           type="button"
-                          onClick={onDownloadSlip}
-                          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-[#540225] hover:bg-[#eff4ff] transition-all cursor-pointer text-left"
+                          onClick={item.onClick}
+                          className={expandedClass + ' cursor-pointer'}
+                          title={item.label}
                         >
-                          <Download className="w-3.5 h-3.5 shrink-0 text-slate-500" />
-                          <span className="truncate">Download Monthly Slip</span>
+                          {expandedContent}
                         </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </nav>
-          </div>
+                      )}
 
-          {/* Section 2: MANAGEMENT & SYSTEM (Super Admin & Permitted Staff) */}
-          {showManagementSection && (
-            <div className="space-y-1">
-              <p className="px-3 py-1 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-                MANAGEMENT &amp; SYSTEM
-              </p>
-              <nav className="space-y-1">
-                {managementSystem.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <Link
-                      key={item.key}
-                      href={item.href}
-                      className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all font-medium text-xs sm:text-sm ${
-                        item.active
-                          ? 'bg-[#540225] text-white font-semibold shadow-sm'
-                          : 'text-slate-600 hover:bg-[#eff4ff] hover:text-[#0b1c30]'
-                      }`}
-                    >
-                      <Icon className={`w-4 h-4 ${item.active ? 'text-white' : 'text-slate-400'}`} />
-                      <span>{item.label}</span>
-                    </Link>
+                      {item.key === 'teacher' && item.active && onDownloadSlip && (
+                        <div className="ml-3 pl-3 border-l-2 border-[#540225]/20 space-y-1 mt-1.5 mb-2">
+                          <button
+                            type="button"
+                            onClick={onDownloadSlip}
+                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-[#540225] hover:bg-[#eff4ff] transition-all cursor-pointer text-left"
+                          >
+                            <Download className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                            <span className="truncate">Download Monthly Slip</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </nav>
             </div>
-          )}
 
-        </div>
+            {/* Section 2: MANAGEMENT & SYSTEM */}
+            {showManagementSection && (
+              <div className="space-y-1">
+                {!isCollapsed ? (
+                  <p className="px-3 py-1 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+                    MANAGEMENT &amp; SYSTEM
+                  </p>
+                ) : (
+                  <div className="h-px bg-slate-200 my-2 mx-1" />
+                )}
+                <nav className="space-y-1">
+                  {managementSystem.map((item) => {
+                    const Icon = item.icon;
 
-        {/* Footer Navigation */}
-        <div className="p-4 bg-[#eff4ff]/60 border-t border-slate-100">
-          <div className="space-y-1.5">
+                    if (isCollapsed) {
+                      return (
+                        <Link
+                          key={item.key}
+                          href={item.href}
+                          title={item.label}
+                          className={`w-full flex items-center justify-center p-3 rounded-xl transition-all ${
+                            item.active
+                              ? 'bg-[#540225] text-white shadow-sm'
+                              : 'text-slate-500 hover:bg-[#eff4ff] hover:text-[#540225]'
+                          }`}
+                        >
+                          <Icon className={`w-5 h-5 shrink-0 ${item.active ? 'text-white' : 'text-slate-500'}`} />
+                        </Link>
+                      );
+                    }
+
+                    return (
+                      <Link
+                        key={item.key}
+                        href={item.href}
+                        title={item.label}
+                        className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all font-medium text-xs sm:text-sm ${
+                          item.active
+                            ? 'bg-[#540225] text-white font-semibold shadow-sm'
+                            : 'text-slate-600 hover:bg-[#eff4ff] hover:text-[#0b1c30]'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${item.active ? 'text-white' : 'text-slate-400'}`} />
+                        <span className="truncate">{item.label}</span>
+                      </Link>
+                    );
+                  })}
+                </nav>
+              </div>
+            )}
+          </div>
+
+          {/* Footer Navigation */}
+          <div className={`bg-[#eff4ff]/60 border-t border-slate-100 ${isCollapsed ? 'p-2' : 'p-3'}`}>
             <a
               href="/auth/signout"
+              title={isCollapsed ? "Sign Out" : undefined}
+              className={`flex items-center rounded-xl text-[#ba1a1a] hover:bg-red-50 hover:text-red-700 transition-all font-medium ${
+                isCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2 text-xs'
+              }`}
+            >
+              <LogOut className="w-4 h-4 text-[#ba1a1a] shrink-0" />
+              {!isCollapsed && <span>Sign Out</span>}
+            </a>
+          </div>
+        </div>
+      </aside>
+
+      {/* =========================================================================
+          TIER 3: MOBILE SLIDE-OVER DRAWER (< 640px)
+          - Off-canvas slide-over drawer triggered by header hamburger menu
+          - Dark blurred backdrop with auto-close on backdrop tap or item click
+         ========================================================================= */}
+      {/* Dark Blurred Backdrop */}
+      <div
+        className={`fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 sm:hidden transition-opacity duration-300 ${
+          isMobileOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+        onClick={closeMobile}
+        aria-hidden="true"
+      />
+
+      {/* Off-Canvas Drawer */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-55 w-72 bg-white shadow-2xl transition-transform duration-300 ease-in-out sm:hidden flex flex-col justify-between ${
+          isMobileOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+        aria-label="Mobile Navigation"
+      >
+        <div className="flex flex-col h-full overflow-hidden">
+          {/* Header with TIU Brand and Close Button */}
+          <div className="px-5 pt-5 pb-4 flex items-center justify-between border-b border-slate-100">
+            <div className="flex items-center gap-3">
+              <img
+                alt="TIU Logo"
+                className="h-9 w-9 object-contain rounded-lg shrink-0"
+                src="https://lh3.googleusercontent.com/aida-public/AB6AXuDoDDRqJXEliwiAbQj3HE8fZbuJHyNLm4oXuQQ5QO7nQeR8qOdesMMJqIyGvqtkCY9Rjzbsq1raOKhc9i3B1hmX-CKY9ZP_pb0ev_safjontFAUkVZbtIPdFcN0LFfGLhBh695WC0f-958s-4dkfKqnb-dqpdihEqMy9cF7CHQFDpWItxiA4tI327j1Yut7rDKyJsZsz6UFPox71r5RXf4cWZ-uwLT2qmPnLstL1KjH8AKbnjNDjRdJpgmI0MtJb09N4w"
+              />
+              <div className="flex flex-col">
+                <span className="font-headline font-bold text-base text-[#540225] tracking-tight leading-none">
+                  TIU Portal
+                </span>
+                <span className="text-[11px] text-slate-500 font-medium mt-1">
+                  Hours &amp; Payroll System
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={closeMobile}
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              aria-label="Close navigation menu"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Navigation Links in Mobile Drawer */}
+          <div className="flex-1 overflow-y-auto px-4 py-4 space-y-6">
+            {/* Section 1: MAIN PORTALS */}
+            <div className="space-y-1">
+              <p className="px-3 py-1 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+                MAIN PORTALS
+              </p>
+              <nav className="space-y-1">
+                {mainPortals.map((item) => {
+                  const Icon = item.icon;
+                  const itemContent = (
+                    <>
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          item.active ? 'text-white' : 'text-slate-400'
+                        }`}
+                      />
+                      <div className="flex items-center justify-between flex-1 min-w-0">
+                        <span className="truncate">{item.label}</span>
+                        {'badge' in item && item.badge && (
+                          <span
+                            className={`flex items-center justify-center font-bold tracking-tight shadow-2xs transition-all ${
+                              item.badge === 'ROOT'
+                                ? 'text-[9px] px-1.5 py-0.5 rounded uppercase ' +
+                                  (item.active
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-red-50 text-[#ba1a1a] border border-red-200')
+                                : 'min-w-5 h-5 px-1.5 rounded-full text-[10px] ' +
+                                  (item.active
+                                    ? 'bg-white text-[#540225]'
+                                    : 'bg-[#ba1a1a] text-white')
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  );
+
+                  const itemClass = `w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all font-medium text-xs sm:text-sm text-left ${
+                    item.active
+                      ? 'bg-[#540225] text-white font-semibold shadow-sm'
+                      : 'text-slate-600 hover:bg-[#eff4ff] hover:text-[#0b1c30]'
+                  }`;
+
+                  return (
+                    <div key={item.key} className="space-y-1">
+                      {item.href ? (
+                        <Link
+                          href={item.href}
+                          className={itemClass}
+                          onClick={closeMobile}
+                        >
+                          {itemContent}
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMobile();
+                            item.onClick?.();
+                          }}
+                          className={itemClass + ' cursor-pointer'}
+                        >
+                          {itemContent}
+                        </button>
+                      )}
+
+                      {item.key === 'teacher' && item.active && onDownloadSlip && (
+                        <div className="ml-3 pl-3 border-l-2 border-[#540225]/20 space-y-1 mt-1.5 mb-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              closeMobile();
+                              onDownloadSlip();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-[#540225] hover:bg-[#eff4ff] transition-all cursor-pointer text-left"
+                          >
+                            <Download className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                            <span className="truncate">Download Monthly Slip</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </nav>
+            </div>
+
+            {/* Section 2: MANAGEMENT & SYSTEM */}
+            {showManagementSection && (
+              <div className="space-y-1">
+                <p className="px-3 py-1 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+                  MANAGEMENT &amp; SYSTEM
+                </p>
+                <nav className="space-y-1">
+                  {managementSystem.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={item.key}
+                        href={item.href}
+                        onClick={closeMobile}
+                        className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all font-medium text-xs sm:text-sm ${
+                          item.active
+                            ? 'bg-[#540225] text-white font-semibold shadow-sm'
+                            : 'text-slate-600 hover:bg-[#eff4ff] hover:text-[#0b1c30]'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${item.active ? 'text-white' : 'text-slate-400'}`} />
+                        <span className="truncate">{item.label}</span>
+                      </Link>
+                    );
+                  })}
+                </nav>
+              </div>
+            )}
+          </div>
+
+          {/* Footer Navigation */}
+          <div className="p-4 bg-[#eff4ff]/60 border-t border-slate-100">
+            <a
+              href="/auth/signout"
+              onClick={closeMobile}
               className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-[#ba1a1a] hover:bg-red-50 hover:text-red-700 transition-all text-xs font-medium"
             >
-              <LogOut className="w-4 h-4 text-[#ba1a1a]" />
+              <LogOut className="w-4 h-4 text-[#ba1a1a] shrink-0" />
               <span>Sign Out</span>
             </a>
           </div>
         </div>
-      </div>
+      </aside>
 
       {/* Built-in native modals for global operational privileges so user never leaves current dashboard */}
       <CurrencySettingsModal
@@ -654,6 +964,6 @@ export function Sidebar({
           exchangeRate={exchangeRate}
         />
       )}
-    </aside>
+    </>
   );
 }

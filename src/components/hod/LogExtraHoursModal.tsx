@@ -503,22 +503,22 @@ export function LogExtraHoursModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-2xl shadow-xl max-w-xl w-full border border-slate-200 overflow-hidden text-left flex flex-col max-h-[90vh]">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="w-full max-w-xl max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto text-left animate-in zoom-in-95 duration-200">
+        {/* 1. Pinned Top Header */}
+        <div className="shrink-0 px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
           <div>
-            <h2 className="font-headline text-lg font-bold text-slate-900 flex items-center gap-2">
+            <h2 className="font-headline text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2 leading-tight">
               {initialData ? (
                 <>
-                  <RotateCcw className="w-5 h-5 text-amber-600" />
+                  <RotateCcw className="w-4 h-4 text-amber-600" />
                   <span>Revise &amp; Resubmit Extra Hours Request</span>
                 </>
               ) : (
                 <span>Submit Extra Hours Request</span>
               )}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-[11px] text-slate-500 mt-0.5 leading-tight">
               {initialData
                 ? 'Update rejected claim details and return to Academic Coordinator for review'
                 : 'Draft faculty teaching hours for Academic Coordinator approval'}
@@ -529,37 +529,39 @@ export function LogExtraHoursModal({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            aria-label="Close modal"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Previous Coordinator Rejection Feedback Banner */}
-        {initialData && rejectionFeedback && (
-          <div className="mx-6 mt-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-3 text-amber-900 text-xs">
-            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold text-amber-950">Coordinator Rejection Feedback:</p>
-              <p className="mt-0.5 text-amber-800 leading-relaxed font-medium">{rejectionFeedback}</p>
-            </div>
-          </div>
-        )}
+        {/* Form Container with Scrollable Body & Pinned Footer */}
+        <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {/* 2. Scrollable Body */}
+          <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3.5">
+            {/* Previous Coordinator Rejection Feedback Banner */}
+            {initialData && rejectionFeedback && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-amber-900 text-xs">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold text-amber-950">Coordinator Rejection Feedback:</p>
+                  <p className="mt-0.5 text-amber-800 leading-relaxed font-medium">{rejectionFeedback}</p>
+                </div>
+              </div>
+            )}
 
-        {/* Locked Cycle Alert Banner */}
-        {cycleLock.isLocked && (
-          <div className="mx-6 mt-4 p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 text-rose-800 text-xs">
-            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold text-rose-900">Payroll Cycle Locked</p>
-              <p className="mt-0.5 text-rose-700 leading-relaxed">
-                Payroll Cycle Locked: Finance has frozen submissions for this billing window while disbursals are finalized.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
+            {/* Locked Cycle Alert Banner */}
+            {cycleLock.isLocked && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-rose-800 text-xs">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold text-rose-900">Payroll Cycle Locked</p>
+                  <p className="mt-0.5 text-rose-700 leading-relaxed">
+                    Payroll Cycle Locked: Finance has frozen submissions for this billing window while disbursals are finalized.
+                  </p>
+                </div>
+              </div>
+            )}
           {/* Multi-Department Switcher if HoD oversees multiple departments */}
           {userDepartments.length > 1 && (
             <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 text-xs">
@@ -920,12 +922,14 @@ export function LogExtraHoursModal({
             </div>
           )}
 
-          {/* 5. Modal Footer Polish */}
-          <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-3">
+          </div>
+
+          {/* 3. Pinned Bottom Footer */}
+          <div className="shrink-0 px-5 py-3 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-white transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -939,7 +943,7 @@ export function LogExtraHoursModal({
                 !courseCode ||
                 (exceedsCap && (!requestSpecialException || specialConditionReason.trim().length === 0))
               }
-              className="bg-[#700c2f] hover:bg-[#580924] text-white font-medium px-5 py-2.5 rounded-lg shadow-sm text-xs transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="bg-[#700c2f] hover:bg-[#580924] text-white font-bold px-5 py-2 rounded-xl shadow-sm text-xs transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSubmitting ? (
                 <>

@@ -211,7 +211,7 @@ export default function AuditLogsPage() {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
-        <div className="pl-72 flex-1 flex flex-col">
+        <div className="portal-content-offset flex-1 flex flex-col">
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
@@ -248,14 +248,14 @@ export default function AuditLogsPage() {
   return (
     <div className="min-h-screen bg-[#f8f9ff]">
       <Sidebar activeRole={activeRole} activeItem="audit-logs" />
-      <div className="pl-72 flex flex-col min-h-screen">
+      <div className="portal-content-offset flex flex-col min-h-screen">
         <Header
           breadcrumbCategory="Institutional Governance"
           breadcrumbPage="Audit &amp; Compliance Logs"
           activeViewLabel={activeViewLabel}
         />
 
-        <main className="flex-1 w-full pt-20 pb-16 px-6 lg:px-8">
+        <main className="flex-1 w-full pt-20 pb-16 px-3 sm:px-6 lg:px-8">
           <div className="max-w-7xl mx-auto space-y-7">
             {/* Page Header */}
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

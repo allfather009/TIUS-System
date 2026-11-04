@@ -307,7 +307,7 @@ export default function AdminRatesPage() {
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
 
-        <div className="pl-72 flex-1 flex flex-col">
+        <div className="portal-content-offset flex-1 flex flex-col">
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
@@ -368,7 +368,7 @@ export default function AdminRatesPage() {
     <div className="min-h-screen bg-[#f8f9ff]">
       <Sidebar activeItem="rates" activeRole={activeRole} />
 
-      <div className="pl-72">
+      <div className="portal-content-offset">
         <Header
           breadcrumbCategory="TIU Central Administration"
           breadcrumbPage="Rates & Compensation"
@@ -378,7 +378,7 @@ export default function AdminRatesPage() {
           activeViewLabel={activeRole === 'SUPER_ADMIN' ? 'Super Admin' : (session.user?.name || activeRole)}
         />
 
-        <main className="w-full pt-20 pb-16 px-8">
+        <main className="w-full pt-20 pb-16 px-3 sm:px-6 lg:px-8">
           <div className="max-w-7xl mx-auto space-y-8">
             {/* Header Block with Actions */}
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -729,76 +729,79 @@ export default function AdminRatesPage() {
 
       {/* Add New Rate Tier Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden text-left flex flex-col">
-            <div className="p-6 pb-4 border-b border-slate-100 flex items-start justify-between">
-              <div>
-                <h3 className="font-headline font-bold text-xl text-[#0b1c30]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="w-full max-w-md max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto text-left animate-in zoom-in-95 duration-200">
+            <div className="shrink-0 px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div className="space-y-0.5">
+                <h3 className="font-headline font-bold text-base sm:text-lg text-[#0b1c30] leading-tight">
                   Add Academic Title &amp; Rate
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-[11px] text-slate-500 leading-tight">
                   Register a new faculty rank in the university compensation schedule.
                 </p>
               </div>
               <button
                 onClick={() => setIsAddModalOpen(false)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Close modal"
               >
                 ✕
               </button>
             </div>
 
-            <form onSubmit={handleAddTier} className="p-6 space-y-4">
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Academic Title *</label>
-                <input
-                  type="text"
-                  required
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g. Distinguished Professor"
-                  className="w-full h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">
-                  Hourly Rate ({baseCurrency === 'IQD' ? 'IQD' : '$ USD'} / hr) *
-                </label>
-                <div className="relative">
-                  {baseCurrency === 'IQD' ? (
-                    <span className="text-xs font-bold text-slate-500 absolute left-3.5 top-3.5 pointer-events-none">
-                      IQD
-                    </span>
-                  ) : (
-                    <DollarSign className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 pointer-events-none" />
-                  )}
+            <form onSubmit={handleAddTier} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3.5">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700">Academic Title *</label>
                   <input
-                    type="number"
-                    step={baseCurrency === 'IQD' ? '500' : '0.5'}
-                    min={baseCurrency === 'IQD' ? '1000' : '5'}
-                    max={baseCurrency === 'IQD' ? 500 * (exchangeRate / 100) : 500}
+                    type="text"
                     required
-                    value={newRate}
-                    onChange={(e) => setNewRate(e.target.value)}
-                    placeholder={baseCurrency === 'IQD' ? '75000' : '50.00'}
-                    className={`w-full h-11 ${baseCurrency === 'IQD' ? 'pl-13' : 'pl-9'} pr-4 rounded-xl bg-slate-50 border border-slate-200 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white font-mono`}
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="e.g. Distinguished Professor"
+                    className="w-full h-10 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white"
                   />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700">
+                    Hourly Rate ({baseCurrency === 'IQD' ? 'IQD' : '$ USD'} / hr) *
+                  </label>
+                  <div className="relative">
+                    {baseCurrency === 'IQD' ? (
+                      <span className="text-xs font-bold text-slate-500 absolute left-3.5 top-3 pointer-events-none">
+                        IQD
+                      </span>
+                    ) : (
+                      <DollarSign className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                    )}
+                    <input
+                      type="number"
+                      step={baseCurrency === 'IQD' ? '500' : '0.5'}
+                      min={baseCurrency === 'IQD' ? '1000' : '5'}
+                      max={baseCurrency === 'IQD' ? 500 * (exchangeRate / 100) : 500}
+                      required
+                      value={newRate}
+                      onChange={(e) => setNewRate(e.target.value)}
+                      placeholder={baseCurrency === 'IQD' ? '75000' : '50.00'}
+                      className={`w-full h-10 ${baseCurrency === 'IQD' ? 'pl-13' : 'pl-9'} pr-4 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white font-mono`}
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
+              <div className="shrink-0 px-5 py-3 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-100 transition-colors"
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-white transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isAdding}
-                  className="px-6 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold shadow-md transition-all cursor-pointer disabled:opacity-70"
+                  className="px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold shadow-sm hover:shadow transition-all cursor-pointer disabled:opacity-70"
                 >
                   {isAdding ? 'Adding...' : 'Create Title & Rate'}
                 </button>

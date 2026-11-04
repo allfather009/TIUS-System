@@ -342,7 +342,7 @@ export default function BatchImportPage() {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
-        <div className="pl-72 flex-1 flex flex-col">
+        <div className="portal-content-offset flex-1 flex flex-col">
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
@@ -370,14 +370,14 @@ export default function BatchImportPage() {
     <div className="min-h-screen bg-[#f8f9ff]">
       <Sidebar activeItem="import" />
 
-      <div className="pl-72">
+      <div className="portal-content-offset">
         <Header
           breadcrumbCategory="TIU Central Administration"
           breadcrumbPage="Smart Batch Import"
           activeViewLabel="Super Admin"
         />
 
-        <main className="w-full pt-20 pb-16 px-8">
+        <main className="w-full pt-20 pb-16 px-3 sm:px-6 lg:px-8">
           <div className="max-w-5xl mx-auto space-y-6">
             {/* Title Header */}
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

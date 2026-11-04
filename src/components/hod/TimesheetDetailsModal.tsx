@@ -99,32 +99,33 @@ export function TimesheetDetailsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full border border-slate-200 overflow-hidden text-left flex flex-col max-h-[90vh]">
-        {/* Header */}
-        <div className="p-6 pb-4 border-b border-slate-100 flex items-start justify-between bg-gradient-to-r from-slate-50 via-white to-pink-50/20">
-          <div className="space-y-1">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="w-full max-w-lg max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto text-left animate-in zoom-in-95 duration-200">
+        {/* 1. Pinned Top Header */}
+        <div className="shrink-0 px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-slate-50 via-white to-pink-50/20">
+          <div className="space-y-0.5">
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-[#540225]" />
-              <h2 className="font-headline text-lg font-bold text-[#0b1c30]">
+              <h2 className="font-headline text-base sm:text-lg font-bold text-[#0b1c30] leading-tight">
                 Extra Hours Request Details
               </h2>
             </div>
-            <p className="text-xs text-slate-500">
+            <p className="text-[11px] text-slate-500 leading-tight">
               Submitted to Academic Coordinator for institutional endorsement.
             </p>
           </div>
 
           <button
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            aria-label="Close modal"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Content Body */}
-        <div className="p-6 space-y-5 overflow-y-auto flex-1">
+        {/* 2. Scrollable Content Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3.5">
           {/* Status & Hours Summary Card */}
           <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-100 flex items-center justify-between">
             <div className="space-y-1">
@@ -267,8 +268,8 @@ export function TimesheetDetailsModal({
           </div>
         </div>
 
-        {/* Footer Actions */}
-        <div className="p-4 px-6 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between gap-3">
+        {/* 3. Pinned Bottom Footer Actions */}
+        <div className="shrink-0 px-5 py-3 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             {isPending && onEdit && (
               <button
@@ -277,7 +278,7 @@ export function TimesheetDetailsModal({
                   onEdit(timesheet);
                   onClose();
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold transition-all cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold transition-all cursor-pointer shadow-2xs"
               >
                 <Edit2 className="w-3.5 h-3.5 text-slate-500" />
                 <span>Edit Request</span>
@@ -291,7 +292,7 @@ export function TimesheetDetailsModal({
                   onDelete(timesheet.id);
                   onClose();
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold transition-all cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold transition-all cursor-pointer shadow-2xs"
               >
                 <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                 <span>Delete</span>
@@ -302,7 +303,7 @@ export function TimesheetDetailsModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold transition-all cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold transition-all cursor-pointer"
           >
             Close
           </button>

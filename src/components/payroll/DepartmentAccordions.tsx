@@ -162,7 +162,7 @@ export function DepartmentAccordions({
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="w-full overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-[#eff4ff]/60 border-b border-slate-100 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
@@ -420,7 +420,7 @@ export function DepartmentAccordions({
 
               {/* Accordion Content: Data Table */}
               {isExpanded && (
-                <div className="border-t border-slate-100 overflow-x-auto animate-in fade-in duration-200">
+                <div className="w-full border-t border-slate-100 overflow-x-auto animate-in fade-in duration-200">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-[#eff4ff]/60 border-b border-slate-100 text-[11px] uppercase tracking-wider text-slate-400 font-bold">

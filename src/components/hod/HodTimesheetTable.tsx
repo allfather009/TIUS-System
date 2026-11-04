@@ -370,7 +370,7 @@ export function HodTimesheetTable({
         </div>
 
         {/* Sticky Table Wrapper */}
-        <div className="relative overflow-x-auto max-h-[720px]">
+        <div className="w-full relative overflow-x-auto max-h-[720px]">
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10 bg-[#eff4ff] border-b border-slate-200 shadow-2xs">
               <tr className="text-[11px] uppercase tracking-wider text-slate-500 font-bold">

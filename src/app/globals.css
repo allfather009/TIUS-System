@@ -63,6 +63,48 @@
   }
 }
 
+/* Responsive Sidebar Dimensions & Offsets */
+:root {
+  --sidebar-width: 0px;
+}
+@media (min-width: 640px) {
+  :root {
+    --sidebar-width: 72px;
+  }
+}
+@media (min-width: 1024px) {
+  :root {
+    --sidebar-width: 256px;
+  }
+}
+:root.sidebar-collapsed {
+  --sidebar-width: 72px;
+}
+:root.sidebar-expanded {
+  --sidebar-width: 256px;
+}
+@media (max-width: 639px) {
+  :root.sidebar-collapsed,
+  :root.sidebar-expanded {
+    --sidebar-width: 0px;
+  }
+}
+
+.portal-content-offset {
+  padding-left: var(--sidebar-width);
+  transition: padding-left 300ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+@media print {
+  .portal-content-offset {
+    padding-left: 0 !important;
+  }
+}
+
+.portal-header-offset {
+  left: var(--sidebar-width);
+  transition: left 300ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
 /* Material Symbols Outlined Icon helper */
 .material-symbols-outlined {
   font-family: 'Material Symbols Outlined';

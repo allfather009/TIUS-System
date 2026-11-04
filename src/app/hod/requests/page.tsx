@@ -382,7 +382,7 @@ export default function HodSubmissionsLogPage() {
       />
 
       {/* Main Content Area Offset by Sidebar */}
-      <div className="pl-72">
+      <div className="portal-content-offset">
         {/* Global Header */}
         <Header
           breadcrumbCategory="TIU Academic Portal"
@@ -393,7 +393,7 @@ export default function HodSubmissionsLogPage() {
         />
 
         {/* Page Main Content */}
-        <main className="w-full pt-20 pb-20 px-8">
+        <main className="w-full pt-20 pb-20 px-3 sm:px-6 lg:px-8">
           <div className="max-w-7xl mx-auto space-y-6">
             {/* Top Action & Department Banner */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-slate-100 shadow-xs">
