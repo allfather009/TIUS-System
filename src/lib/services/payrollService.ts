@@ -76,7 +76,7 @@ export async function getPayrollDisbursalSummary(
     const [timesheetsRes, academicRatesRes, departmentsRes] = await Promise.all([
       supabase
         .from('timesheets')
-        .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)')
+        .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)')
         .in('status', safeStatus)
         .order('created_at', { ascending: false })
         .order('date', { ascending: false }),
@@ -216,6 +216,7 @@ export async function getPayrollDisbursalSummary(
 
         const submitterName = ts.submitted_by?.name || (ts.submitted_by_id && ts.teacher?.id === ts.submitted_by_id ? ts.teacher.name : 'Head of Department');
         const approvedByName = 'Academic Coordinator';
+        const deanApproverName = ts.dean_approver?.name || (ts.dean_approved_by ? 'Faculty Dean' : undefined);
 
         if (!deptMap.has(deptId)) {
           deptMap.set(deptId, {
@@ -253,6 +254,8 @@ export async function getPayrollDisbursalSummary(
             approvedAt: ts.approved_at || ts.updated_at,
             submittedByName: submitterName,
             approvedByName,
+            endorsedByDeanName: deanApproverName,
+            deanApprovedAt: ts.dean_approved_at || null,
             status: ts.status === 'PAID' ? 'Paid' : 'Approved',
             departmentName: deptName,
             academicRank: teacher.academic_title || 'Lecturer',
@@ -266,6 +269,10 @@ export async function getPayrollDisbursalSummary(
         teacherRow.timesheetIds.push(ts.id);
         if (!teacherRow.submittedByName && submitterName) {
           teacherRow.submittedByName = submitterName;
+        }
+        if (!teacherRow.endorsedByDeanName && deanApproverName) {
+          teacherRow.endorsedByDeanName = deanApproverName;
+          teacherRow.deanApprovedAt = ts.dean_approved_at || null;
         }
 
         const breakdownEntry: TimesheetBreakdownEntry = {
@@ -281,6 +288,8 @@ export async function getPayrollDisbursalSummary(
           approvedAt: ts.approved_at || ts.updated_at,
           submittedByName: submitterName,
           approvedByName,
+          endorsedByDeanName: deanApproverName,
+          deanApprovedAt: ts.dean_approved_at || null,
           lockedRateIQD: ts.locked_rate_iqd != null ? Number(ts.locked_rate_iqd) : null,
           lockedExchangeRate: ts.locked_exchange_rate != null ? Number(ts.locked_exchange_rate) : null,
         };

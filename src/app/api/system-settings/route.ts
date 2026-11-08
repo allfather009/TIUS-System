@@ -153,6 +153,8 @@ export async function POST(req: Request) {
     if (body.exchange_rate !== undefined) updatePayload.exchange_rate = body.exchange_rate;
     if (body.finance_can_edit_exchange !== undefined) updatePayload.finance_can_edit_exchange = body.finance_can_edit_exchange;
     if (body.coordinator_can_view_currency !== undefined) updatePayload.coordinator_can_view_currency = body.coordinator_can_view_currency;
+    if (body.acting_dean_coverage_enabled !== undefined) updatePayload.acting_dean_coverage_enabled = body.acting_dean_coverage_enabled;
+    if (body.acting_dean_covered_faculty_ids !== undefined) updatePayload.acting_dean_covered_faculty_ids = body.acting_dean_covered_faculty_ids;
     if (body.role_permissions !== undefined) updatePayload.role_permissions = body.role_permissions;
 
     const { data, error } = await admin

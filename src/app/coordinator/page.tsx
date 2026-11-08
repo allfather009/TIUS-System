@@ -47,7 +47,7 @@ interface CoordinatorRequest {
   hod_id?: string | null;
   date: string;
   hours: number;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'APPROVED' | 'REJECTED' | 'REJECTED_BY_DEAN' | 'PAID';
   course_code?: string | null;
   course_activity?: string | null;
   session_type?: string | null;
@@ -57,6 +57,19 @@ interface CoordinatorRequest {
   is_special_condition?: boolean | null;
   special_condition_reason?: string | null;
   rejection_reason?: string | null;
+  rejected_by_role?: 'DEAN' | 'COORDINATOR' | null;
+  dean_approved_by?: string | null;
+  dean_approved_at?: string | null;
+  dean_approver?: {
+    id: string;
+    name: string;
+    email: string;
+    role?: string;
+    academic_title?: string | null;
+  } | null;
+  was_rejected_by_coordinator?: boolean | null;
+  previous_coordinator_rejection_reason?: string | null;
+  previous_coordinator_rejected_at?: string | null;
   created_at?: string;
   approved_at?: string | null;
   teacher?: {
@@ -194,16 +207,17 @@ export default function CoordinatorPortalPage() {
 
   // Compute Counts
   const counts = useMemo(() => {
+    const visibleRequests = requests.filter((r) => r.status !== 'PENDING_DEAN');
     return {
-      all: requests.length,
-      pending: requests.filter((r) => r.status === 'PENDING').length,
-      approved: requests.filter((r) => r.status === 'APPROVED').length,
-      rejected: requests.filter((r) => r.status === 'REJECTED').length,
-      pendingHours: requests
-        .filter((r) => r.status === 'PENDING')
+      all: visibleRequests.length,
+      pending: visibleRequests.filter((r) => r.status === 'PENDING' || r.status === 'PENDING_COORDINATOR').length,
+      approved: visibleRequests.filter((r) => r.status === 'APPROVED' || r.status === 'PAID').length,
+      rejected: visibleRequests.filter((r) => r.status === 'REJECTED' || r.status === 'REJECTED_BY_DEAN').length,
+      pendingHours: visibleRequests
+        .filter((r) => r.status === 'PENDING' || r.status === 'PENDING_COORDINATOR')
         .reduce((sum, r) => sum + (Number(r.hours) || 0), 0),
-      approvedHours: requests
-        .filter((r) => r.status === 'APPROVED')
+      approvedHours: visibleRequests
+        .filter((r) => r.status === 'APPROVED' || r.status === 'PAID')
         .reduce((sum, r) => sum + (Number(r.hours) || 0), 0),
     };
   }, [requests]);
@@ -211,10 +225,13 @@ export default function CoordinatorPortalPage() {
   // Filtered & Sorted Requests (Newest on Top)
   const filteredRequests = useMemo(() => {
     const list = requests.filter((req) => {
+      // Hide requests still awaiting Faculty Dean endorsement
+      if (req.status === 'PENDING_DEAN') return false;
+
       // 1. Tab filter
-      if (activeTab === 'PENDING' && req.status !== 'PENDING') return false;
-      if (activeTab === 'APPROVED' && req.status !== 'APPROVED') return false;
-      if (activeTab === 'REJECTED' && req.status !== 'REJECTED') return false;
+      if (activeTab === 'PENDING' && req.status !== 'PENDING' && req.status !== 'PENDING_COORDINATOR') return false;
+      if (activeTab === 'APPROVED' && req.status !== 'APPROVED' && req.status !== 'PAID') return false;
+      if (activeTab === 'REJECTED' && req.status !== 'REJECTED' && req.status !== 'REJECTED_BY_DEAN') return false;
 
       // 2. Department filter
       if (selectedDeptId !== 'ALL') {
@@ -427,7 +444,9 @@ export default function CoordinatorPortalPage() {
 
   // Checkbox helpers for batch selection
   const pendingPaginatedIds = useMemo(() => {
-    return paginatedRequests.filter((r) => r.status === 'PENDING').map((r) => r.id);
+    return paginatedRequests
+      .filter((r) => r.status === 'PENDING' || r.status === 'PENDING_COORDINATOR')
+      .map((r) => r.id);
   }, [paginatedRequests]);
 
   const allPendingSelectedOnPage =
@@ -851,7 +870,7 @@ export default function CoordinatorPortalPage() {
                       paginatedRequests.map((req) => {
                         const isSelf = isHodSelfRequest(req);
                         const isSelected = selectedRequestIds.has(req.id);
-                        const isPending = req.status === 'PENDING';
+                        const isPending = req.status === 'PENDING' || req.status === 'PENDING_COORDINATOR';
                         const isActing = actionLoadingId === req.id;
                         const isReqLocked =
                           Boolean(payrollSettings?.is_locked) &&
@@ -895,6 +914,18 @@ export default function CoordinatorPortalPage() {
                                   <span className="text-slate-900 font-semibold text-sm">
                                     {req.teacher?.name || 'Faculty Member'}
                                   </span>
+                                  {req.teacher?.role === 'DEAN' && (
+                                    <span className="bg-purple-50 text-purple-900 border border-purple-200 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 shadow-2xs">
+                                      <span>🎓</span>
+                                      <span>Dean&apos;s Own Teaching Hours (Endorsed by Dean)</span>
+                                    </span>
+                                  )}
+                                  {req.dean_approved_at && (
+                                    <span className="text-[10px] text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 inline-flex items-center gap-1">
+                                      <span>✓</span>
+                                      <span>Endorsed by Dean{req.dean_approver?.name ? ` (${req.dean_approver.name})` : ''}</span>
+                                    </span>
+                                  )}
                                   {isSelf && (
                                     <span className="bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full inline-flex items-center">
                                       HoD Self-Submission

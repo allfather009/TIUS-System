@@ -359,8 +359,8 @@ export default function HodPage() {
       // Optimistic state update: Prepend to the start of the list
       setTimesheets((prev) => [enrichedTimesheet, ...prev]);
       showToast(
-        'Request Submitted to Coordinator',
-        `Successfully logged ${data.hours} hrs for ${teacherObj?.name || 'Faculty Member'}. Request is now Pending Coordinator Review.`
+        'Request Submitted for Review',
+        `Successfully logged ${data.hours} hrs for ${teacherObj?.name || 'Faculty Member'}. Request is now pending institutional review.`
       );
     } else {
       showToast(
@@ -429,7 +429,7 @@ export default function HodPage() {
               subtitle={
                 <>
                   Manage faculty instructional workloads and submit extra teaching hours for faculty in{' '}
-                  <strong className="text-slate-800">{activeDepartmentObj.name}</strong>. All requests route directly to the Academic Coordinator.
+                  <strong className="text-slate-800">{activeDepartmentObj.name}</strong>. Requests route through Faculty Dean endorsement followed by Academic Coordinator approval.
                 </>
               }
               onOpenLogModal={() => setIsLogModalOpen(true)}

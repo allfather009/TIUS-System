@@ -13,6 +13,8 @@ export interface TimesheetBreakdownEntry {
   approvedAt?: string | null;
   submittedByName?: string;
   approvedByName?: string;
+  endorsedByDeanName?: string;
+  deanApprovedAt?: string | null;
   lockedRateIQD?: number | null;
   lockedExchangeRate?: number | null;
 }
@@ -34,6 +36,8 @@ export interface PayrollFacultyRow {
   approvedAt?: string | null;
   submittedByName?: string;
   approvedByName?: string;
+  endorsedByDeanName?: string;
+  deanApprovedAt?: string | null;
   status: PayrollStatus;
   departmentName?: string;
   academicRank?: string;

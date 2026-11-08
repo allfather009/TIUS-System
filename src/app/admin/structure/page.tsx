@@ -17,6 +17,7 @@ import {
   deleteCourse,
   updateFaculty,
   updateDepartment,
+  updateDepartmentFaculty,
   updateStage,
   updateCourse
 } from '@/lib/services/hierarchyService';
@@ -24,7 +25,7 @@ import { getUsers, updateUserRole } from '@/lib/services/userService';
 import { Faculty, Department, Stage, Course, UniversityUser, UserRole } from '@/types/database';
 import { 
   Folder, FolderOpen, BookOpen, Layers, 
-  Plus, ChevronRight, ChevronDown, Building2, Book, GraduationCap, Lock, ShieldAlert, KeyRound, ArrowLeft, Trash2, MoreVertical, Edit2, AlertCircle, UserCheck, UserX, UserMinus, ShieldCheck, X
+  Plus, ChevronRight, ChevronDown, Building2, Book, GraduationCap, Lock, ShieldAlert, KeyRound, ArrowLeft, Trash2, MoreVertical, Edit2, AlertCircle, UserCheck, UserX, UserMinus, ShieldCheck, X, AlertTriangle
 } from 'lucide-react';
 import Link from 'next/link';
 import {
@@ -51,10 +52,8 @@ export default function AcademicStructurePage() {
 
   const isHod = !isGlobalAdminOrCoordinator && (activeRole === 'HOD' || user?.role === 'HOD');
   const isAuthorized = 
-    isGlobalAdminOrCoordinator || 
-    isHod || 
-    hasPermission?.('can_manage_structure') || 
-    user?.custom_permissions?.['can_manage_structure'] === true;
+    isSuper || 
+    (hasPermission?.('can_manage_structure') ?? false);
 
   const [faculties, setFaculties] = useState<Faculty[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -80,6 +79,39 @@ export default function AcademicStructurePage() {
   const [assigningHodDept, setAssigningHodDept] = useState<Department | null>(null);
   const [selectedHodUserId, setSelectedHodUserId] = useState<string>('');
   const [isSavingHod, setIsSavingHod] = useState(false);
+
+  // Department Jurisdiction Modal State
+  const [jurisdictionDept, setJurisdictionDept] = useState<Department | null>(null);
+  const [selectedJurisdictionFacultyId, setSelectedJurisdictionFacultyId] = useState<string>('');
+  const [officialFacultyLabelInput, setOfficialFacultyLabelInput] = useState<string>('');
+  const [isSavingJurisdiction, setIsSavingJurisdiction] = useState(false);
+
+  const handleOpenJurisdictionModal = (dept: Department) => {
+    setJurisdictionDept(dept);
+    setSelectedJurisdictionFacultyId(dept.faculty_id || faculties[0]?.id || '');
+    setOfficialFacultyLabelInput(dept.official_faculty_label || '');
+  };
+
+  const handleSaveJurisdiction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!jurisdictionDept || !selectedJurisdictionFacultyId) return;
+    setIsSavingJurisdiction(true);
+    try {
+      await updateDepartmentFaculty(
+        jurisdictionDept.id,
+        selectedJurisdictionFacultyId,
+        officialFacultyLabelInput.trim() || undefined
+      );
+      showToast('Jurisdiction Updated', `${jurisdictionDept.name} is now governed by the selected faculty.`);
+      setJurisdictionDept(null);
+      await loadData();
+    } catch (err: any) {
+      console.error('[Academic Structure] Error updating jurisdiction:', err);
+      alert('Error updating jurisdiction: ' + (err.message || 'Unknown error'));
+    } finally {
+      setIsSavingJurisdiction(false);
+    }
+  };
 
   const [formData, setFormData] = useState({ name: '', code: '', level: 1, credits: 3 });
 
@@ -275,6 +307,11 @@ export default function AcademicStructurePage() {
   const visibleDepartments = useMemo(() => {
     return visibleFaculties.flatMap(f => f.departments || []);
   }, [visibleFaculties]);
+
+  // Departments without any assigned governing faculty
+  const unassignedDepartments = useMemo(() => {
+    return departments.filter((d) => !d.faculty_id);
+  }, [departments]);
 
   // Automatically expand HoD's faculty and department accordions on initial load
   useEffect(() => {
@@ -634,6 +671,31 @@ export default function AcademicStructurePage() {
               )}
             </div>
 
+            {/* Unassigned Faculty Warning Banner */}
+            {!loading && unassignedDepartments.length > 0 && isGlobalAdminOrCoordinator && (
+              <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 border border-amber-200">
+                    <AlertTriangle className="w-5 h-5 text-amber-700" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="font-bold text-amber-950 text-sm">
+                        {unassignedDepartments.length} Department{unassignedDepartments.length > 1 ? 's' : ''} with Unassigned Faculty Jurisdiction
+                      </h4>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-200 text-amber-900 border border-amber-300 uppercase tracking-wider">
+                        Auto-Fallback Active
+                      </span>
+                    </div>
+                    <p className="text-xs text-amber-800 mt-1 leading-relaxed">
+                      The following departments are not affiliated with any Faculty: <strong>{unassignedDepartments.map(d => d.name).join(', ')}</strong>.
+                      Submissions from these departments safely fall back to <strong>Academic Coordinator</strong> directly. Assign a governing faculty to enable Stage 1 Dean review.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {loading ? (
               <div className="p-10 text-center text-slate-400">Loading structure...</div>
             ) : visibleFaculties.length === 0 ? (
@@ -913,6 +975,53 @@ export default function AcademicStructurePage() {
                       </div>
                     );
                   })}
+
+                  {/* Unassigned / Unaffiliated Departments Group */}
+                  {unassignedDepartments.length > 0 && isGlobalAdminOrCoordinator && (
+                    <div className="border-2 border-dashed border-amber-300 rounded-xl bg-amber-50/50 p-3 mt-3 space-y-2">
+                      <div className="flex items-center justify-between px-2 py-1">
+                        <div className="flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-600" />
+                          <span className="text-xs font-bold text-amber-950 uppercase tracking-wider">
+                            Unaffiliated Departments ({unassignedDepartments.length})
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-medium text-amber-800">
+                          Pending submissions fall back to Academic Coordinator
+                        </span>
+                      </div>
+                      <div className="divide-y divide-amber-200/70 bg-white rounded-lg border border-amber-200 overflow-hidden shadow-2xs">
+                        {unassignedDepartments.map((dept) => (
+                          <div
+                            key={dept.id}
+                            className="p-3.5 flex items-center justify-between hover:bg-amber-50/40 transition-colors gap-3 flex-wrap sm:flex-nowrap"
+                          >
+                            <div className="flex items-center gap-3">
+                              <Building2 className="w-4 h-4 text-amber-600" />
+                              <div>
+                                <span className="font-bold text-xs text-slate-900">{dept.name}</span>
+                                {dept.code && (
+                                  <span className="ml-1.5 text-[10px] font-mono text-slate-400">
+                                    {dept.code}
+                                  </span>
+                                )}
+                                <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 inline-flex items-center gap-1">
+                                  <span>⚠️ Unassigned Faculty</span>
+                                </span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenJurisdictionModal(dept)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white font-bold text-xs transition-all shadow-xs cursor-pointer ml-auto"
+                            >
+                              <span>Assign Faculty Jurisdiction</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1355,6 +1464,95 @@ export default function AcademicStructurePage() {
                 Delete
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reassign Governing Faculty Jurisdiction Modal */}
+      {jurisdictionDept && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[88vh] flex flex-col border border-slate-200 overflow-hidden text-left my-auto animate-in zoom-in-95 duration-200">
+            <div className="shrink-0 p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700">
+                  <Building2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-headline font-bold text-base text-slate-900">
+                    Assign Governing Faculty Jurisdiction
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Department: <strong className="text-slate-800">{jurisdictionDept.name}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setJurisdictionDept(null)}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveJurisdiction} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                    Governing Faculty (Stage 1 Dean Approval Authority) <span className="text-red-600">*</span>
+                  </label>
+                  <select
+                    value={selectedJurisdictionFacultyId}
+                    onChange={(e) => setSelectedJurisdictionFacultyId(e.target.value)}
+                    required
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 outline-none bg-white font-medium text-slate-800"
+                  >
+                    <option value="" disabled>-- Select Governing Faculty --</option>
+                    {faculties.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name} {f.code ? `(${f.code})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+                    The Dean of the selected governing faculty will review and endorse all extra hours submissions originating from {jurisdictionDept.name}.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                    Official Faculty Label (Optional Affiliation Display)
+                  </label>
+                  <input
+                    type="text"
+                    value={officialFacultyLabelInput}
+                    onChange={(e) => setOfficialFacultyLabelInput(e.target.value)}
+                    placeholder="e.g. Faculty of Applied Science (Affiliated: Engineering)"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 outline-none bg-white text-slate-800 placeholder:text-slate-400"
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+                    Used for formal printable reports and monthly cash payout slips.
+                  </p>
+                </div>
+              </div>
+
+              <div className="shrink-0 p-4 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setJurisdictionDept(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingJurisdiction || !selectedJurisdictionFacultyId}
+                  className="px-5 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingJurisdiction ? 'Saving...' : 'Save Jurisdiction'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

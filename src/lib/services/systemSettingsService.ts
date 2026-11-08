@@ -71,6 +71,14 @@ export function getPermissionModuleTitle(key: string): string {
   if (clean === 'can_view_all_departments') {
     return 'View All Departments';
   }
+  if (
+    clean === 'can_review_dean_requests' ||
+    clean === 'dean_requests' ||
+    clean === 'dean_approvals' ||
+    clean === 'dean'
+  ) {
+    return 'Dean Review & Endorsement (/dean/requests)';
+  }
 
   const def = SYSTEM_PERMISSIONS.find((p) => p.key === key);
   if (def) {
@@ -182,6 +190,13 @@ export const SYSTEM_PERMISSIONS: PermissionDefinition[] = [
     description: 'Cross-department visibility across requests, logs, and summaries',
     category: 'operational',
   },
+  {
+    key: 'can_review_dean_requests',
+    label: 'Dean Requests Review & Endorsement',
+    description: 'Review, endorse, or reject department extra hours submissions for governing faculty (/dean/requests)',
+    category: 'operational',
+    route: '/dean/requests',
+  },
 ];
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>> = {
@@ -201,6 +216,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     can_manage_currency: true,
     can_lock_cycles: true,
     can_view_all_departments: true,
+    can_review_dean_requests: true,
   },
   IT_ADMIN: {
     can_manage_roles: true,
@@ -218,6 +234,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     can_manage_currency: false,
     can_lock_cycles: false,
     can_view_all_departments: true,
+    can_review_dean_requests: false,
   },
   ACCOUNTANT: {
     can_manage_roles: false,
@@ -235,6 +252,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     can_manage_currency: true,
     can_lock_cycles: true,
     can_view_all_departments: true,
+    can_review_dean_requests: false,
   },
   HOD: {
     can_manage_roles: false,
@@ -252,6 +270,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     can_manage_currency: false,
     can_lock_cycles: false,
     can_view_all_departments: false,
+    can_review_dean_requests: false,
   },
   COORDINATOR: {
     can_manage_roles: false,
@@ -269,6 +288,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     can_manage_currency: false,
     can_lock_cycles: false,
     can_view_all_departments: false,
+    can_review_dean_requests: true,
   },
   DEAN: {
     can_manage_roles: false,
@@ -286,6 +306,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     can_manage_currency: false,
     can_lock_cycles: false,
     can_view_all_departments: false,
+    can_review_dean_requests: true,
   },
   VICE_DEAN: {
     can_manage_roles: false,
@@ -303,6 +324,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     can_manage_currency: false,
     can_lock_cycles: false,
     can_view_all_departments: false,
+    can_review_dean_requests: false,
   },
   TEACHER: {
     can_manage_roles: false,
@@ -320,6 +342,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
     can_manage_currency: false,
     can_lock_cycles: false,
     can_view_all_departments: false,
+    can_review_dean_requests: false,
   },
 };
 
@@ -369,6 +392,7 @@ export function resolveEffectivePermission(
     can_view_currency_settings: ['can_view_currency_settings'],
     can_manage_currency: ['can_manage_currency', 'can_edit_exchange_rate'],
     can_view_all_departments: ['can_view_all_departments'],
+    can_review_dean_requests: ['can_review_dean_requests', 'can_review_dean', 'dean_approvals'],
   };
 
   const keysToCheck = aliases[permissionKey] || [permissionKey];

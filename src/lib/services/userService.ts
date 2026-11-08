@@ -68,7 +68,8 @@ export async function updateUserRole(
   departmentNames?: string[] | null,
   managedDepartmentIds?: string[] | null,
   maxWeeklyHours?: number | null,
-  actor?: { id?: string | null; name?: string; role?: string; email?: string | null }
+  actor?: { id?: string | null; name?: string; role?: string; email?: string | null },
+  managedFacultyId?: string | null
 ): Promise<{ success: boolean; error?: string; user?: UniversityUser }> {
   try {
     const supabase = createClient();
@@ -114,6 +115,14 @@ export async function updateUserRole(
       updated_at: new Date().toISOString(),
     };
 
+    if (role === 'DEAN') {
+      if (managedFacultyId !== undefined) {
+        updatePayload.managed_faculty_id = managedFacultyId;
+      }
+    } else {
+      updatePayload.managed_faculty_id = null;
+    }
+
     if (role === 'HOD') {
       updatePayload.department_ids = resolvedManagedIds;
     } else if (departmentIds !== undefined) {
@@ -142,6 +151,10 @@ export async function updateUserRole(
       .maybeSingle();
 
     if (!error && data) {
+      // Sync faculties.dean_user_id
+      if (role === 'DEAN' && managedFacultyId) {
+        await supabase.from('faculties').update({ dean_user_id: userId }).eq('id', managedFacultyId);
+      }
       // update local mirror
       updateLocalUser(data as UniversityUser);
 

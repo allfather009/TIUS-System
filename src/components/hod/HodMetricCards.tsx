@@ -82,7 +82,7 @@ export function HodMetricCards({
         </div>
         <p className="text-[11px] text-amber-800 font-medium">
           {hasPending
-            ? `${pendingCount} request(s) awaiting Academic Coordinator approval.`
+            ? `${pendingCount} request(s) awaiting Dean / Coordinator review.`
             : 'All submitted requests have been reviewed.'}
         </p>
       </div>

@@ -23,6 +23,7 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  Award,
 } from 'lucide-react';
 
 import { useSession } from '@/lib/context/SessionContext';
@@ -33,7 +34,7 @@ import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModa
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
 import { PayrollReportModal } from '@/components/payroll/PayrollReportModal';
 import { getPayrollDisbursalSummary, exportPayrollToCSV } from '@/lib/services/payrollService';
-import { PayrollSettings } from '@/types/database';
+import { PayrollSettings, SystemSettings } from '@/types/database';
 import { PayrollDisbursalSummary } from '@/types/payroll';
 import { createClient } from '@/lib/supabase/client';
 
@@ -84,6 +85,7 @@ export function Sidebar({
     if (pathname.startsWith('/admin/roles')) return 'superadmin';
     if (pathname.startsWith('/admin/rates')) return 'rates';
     if (pathname.startsWith('/admin/structure')) return 'structure';
+    if (pathname.startsWith('/dean')) return 'dean-approvals';
     if (pathname.startsWith('/coordinator')) return 'coordinator';
     if (pathname.startsWith('/hod/requests')) return 'hod-requests';
     if (pathname.startsWith('/hod')) return 'hod';
@@ -110,23 +112,19 @@ export function Sidebar({
   const userPerms = (user?.custom_permissions || {}) as Record<string, boolean>;
 
   // Dynamic permission checks using central effective permission resolution
-  const canManageRoles = (currentRole === 'IT_ADMIN') || (session.hasPermission?.('can_manage_roles') ?? false);
-  const canManageRates = session.hasPermission?.('can_manage_rates') ?? false;
-  const canExportPayroll = session.hasPermission?.('can_export_payroll') ?? false;
-  const canAuditLogs = session.hasPermission?.('can_audit_logs') ?? false;
-  const canManageStructure =
-    currentRole === 'SUPER_ADMIN' ||
-    currentRole === 'IT_ADMIN' ||
-    currentRole === 'COORDINATOR' ||
-    (session.hasPermission?.('can_manage_structure') ?? false);
-  const canManageSettings = session.hasPermission?.('can_manage_settings') ?? false;
-  const canBatchImport = session.hasPermission?.('can_batch_import') ?? false;
-  const canViewCurrency = session.hasPermission?.('can_view_currency_settings') ?? false;
-  const canManageCycles = session.hasPermission?.('can_lock_cycles') ?? false;
-  const canViewFinance = session.hasPermission?.('can_view_finance') ?? false;
-  const canViewPaymentArchive = session.hasPermission?.('can_view_payment_archive') ?? false;
-  const canExportCSV = session.hasPermission?.('can_export_csv') ?? false;
-  const canGenerateReport = session.hasPermission?.('can_generate_payroll_report') ?? false;
+  const canManageRoles = isSuperAdmin || (session.hasPermission?.('can_manage_roles') ?? false);
+  const canManageRates = isSuperAdmin || (session.hasPermission?.('can_manage_rates') ?? false);
+  const canExportPayroll = isSuperAdmin || (session.hasPermission?.('can_export_payroll') ?? false);
+  const canAuditLogs = isSuperAdmin || (session.hasPermission?.('can_audit_logs') ?? false);
+  const canManageStructure = isSuperAdmin || (session.hasPermission?.('can_manage_structure') ?? false);
+  const canManageSettings = isSuperAdmin || (session.hasPermission?.('can_manage_settings') ?? false);
+  const canBatchImport = isSuperAdmin || (session.hasPermission?.('can_batch_import') ?? false);
+  const canViewCurrency = isSuperAdmin || (session.hasPermission?.('can_view_currency_settings') ?? false);
+  const canManageCycles = isSuperAdmin || (session.hasPermission?.('can_lock_cycles') ?? false);
+  const canViewFinance = isSuperAdmin || (session.hasPermission?.('can_view_finance') ?? false);
+  const canViewPaymentArchive = isSuperAdmin || (session.hasPermission?.('can_view_payment_archive') ?? false);
+  const canExportCSV = isSuperAdmin || (session.hasPermission?.('can_export_csv') ?? false);
+  const canGenerateReport = isSuperAdmin || (session.hasPermission?.('can_generate_payroll_report') ?? false);
 
   // Native modal management inside Sidebar so operational modals never redirect away from current user dashboard
   const [internalCurrencyOpen, setInternalCurrencyOpen] = useState(false);
@@ -134,6 +132,7 @@ export function Sidebar({
 
   const [internalCycleOpen, setInternalCycleOpen] = useState(false);
   const [payrollSettings, setPayrollSettings] = useState<PayrollSettings | null>(null);
+  const [sysSettings, setSysSettings] = useState<SystemSettings | null>(null);
 
   const [internalReportOpen, setInternalReportOpen] = useState(false);
   const [reportSummary, setReportSummary] = useState<PayrollDisbursalSummary | null>(null);
@@ -147,6 +146,7 @@ export function Sidebar({
           getPayrollSettings(),
         ]);
         if (mounted) {
+          if (sys) setSysSettings(sys);
           if (sys?.exchange_rate) setExchangeRate(sys.exchange_rate);
           if (pay) setPayrollSettings(pay);
         }
@@ -233,6 +233,12 @@ export function Sidebar({
     }
   };
 
+  const isActingCoverageActive =
+    currentRole === 'COORDINATOR' &&
+    sysSettings?.acting_dean_coverage_enabled === true &&
+    Array.isArray(sysSettings?.acting_dean_covered_faculty_ids) &&
+    sysSettings.acting_dean_covered_faculty_ids.length > 0;
+
   // Role-isolated main portals list
   let mainPortals: Array<{
     key: string;
@@ -246,11 +252,29 @@ export function Sidebar({
 
   if (currentRole === 'ACCOUNTANT') {
     mainPortals = [];
-  } else if (currentRole === 'TEACHER' || currentRole === 'DEAN' || currentRole === 'VICE_DEAN') {
+  } else if (currentRole === 'DEAN') {
+    mainPortals = [
+      {
+        key: 'dean-approvals',
+        label: 'Dean Approvals Queue',
+        href: '/dean/requests',
+        icon: Award,
+        active: singleActiveKey === 'dean-approvals',
+        badge: 'DEAN',
+      },
+      {
+        key: 'teacher',
+        label: 'Teaching Portal',
+        href: '/teacher',
+        icon: GraduationCap,
+        active: singleActiveKey === 'teacher',
+      },
+    ];
+  } else if (currentRole === 'TEACHER' || currentRole === 'VICE_DEAN') {
     mainPortals = [
       {
         key: 'teacher',
-        label: currentRole === 'DEAN' ? 'Dean Portal' : currentRole === 'VICE_DEAN' ? 'Vice Dean Portal' : 'Teacher Portal',
+        label: currentRole === 'VICE_DEAN' ? 'Vice Dean Portal' : 'Teacher Portal',
         href: '/teacher',
         icon: GraduationCap,
         active: singleActiveKey === 'teacher',
@@ -304,6 +328,18 @@ export function Sidebar({
         icon: Users,
         active: singleActiveKey === 'coordinator',
       },
+      ...(isActingCoverageActive
+        ? [
+            {
+              key: 'dean-approvals',
+              label: 'Acting Dean Queue',
+              href: '/dean/requests',
+              icon: Award,
+              active: singleActiveKey === 'dean-approvals',
+              badge: 'ACTING',
+            },
+          ]
+        : []),
     ];
   } else if (isSuperAdminUser) {
     mainPortals = [
@@ -467,6 +503,17 @@ export function Sidebar({
           },
         ]
       : []),
+    ...(isSuperAdminUser || currentRole === 'SUPER_ADMIN' || currentRole === 'IT_ADMIN'
+      ? [
+          {
+            key: 'dean-approvals',
+            label: 'Dean Approvals Queue',
+            href: '/dean/requests',
+            icon: Award,
+            active: singleActiveKey === 'dean-approvals',
+          },
+        ]
+      : []),
     ...(canManageSettings
       ? [
           {
@@ -491,10 +538,8 @@ export function Sidebar({
       : []),
   ];
 
-  // The section header renders if SUPER_ADMIN OR at least one management module is permitted
-  const showManagementSection =
-    (isSuperAdmin || canManageRoles || canManageRates || canExportPayroll || canAuditLogs || canManageStructure || canManageSettings || canBatchImport) &&
-    managementSystem.length > 0;
+  // The section header renders if at least one management module is permitted and present
+  const showManagementSection = managementSystem.length > 0;
 
   const isSimulating = session.isSimulating || session.user?.isSimulation;
 

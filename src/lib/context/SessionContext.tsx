@@ -17,6 +17,7 @@ export interface SessionUser {
   departmentName?: string;
   department_id?: string | null;
   managed_department_ids?: string[];
+  managed_faculty_id?: string | null;
   department_ids?: string[];
   departments?: string[];
   custom_permissions?: Record<string, boolean>;
@@ -103,6 +104,7 @@ interface SessionProviderProps {
   initialRealUser?: any;
   initialSimulatedUser?: any;
   initialIsSimulating?: boolean;
+  initialRolePermissions?: Record<string, Record<string, boolean>>;
 }
 
 export function SessionProvider({
@@ -112,6 +114,7 @@ export function SessionProvider({
   initialRealUser,
   initialSimulatedUser,
   initialIsSimulating,
+  initialRolePermissions,
 }: SessionProviderProps) {
   const pathname = usePathname();
 
@@ -148,17 +151,6 @@ export function SessionProvider({
     return {};
   });
 
-  const [rolePermissions, setRolePermissions] = useState<Record<string, Record<string, boolean>>>(() => {
-    return DEFAULT_ROLE_PERMISSIONS;
-  });
-
-  const [role, setRoleState] = useState<UserRole | null>(() => {
-    if (initialRole && VALID_ROLES.has(initialRole)) return initialRole;
-    if (initialSimulatedUser?.role && VALID_ROLES.has(initialSimulatedUser.role)) return initialSimulatedUser.role;
-    if (initialRealUser?.role && VALID_ROLES.has(initialRealUser.role)) return initialRealUser.role;
-    return null;
-  });
-
   const mergeWithDefaultRolePermissions = (incoming?: Record<string, Record<string, boolean>> | null) => {
     const merged: Record<string, Record<string, boolean>> = {};
     for (const [r, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
@@ -174,6 +166,20 @@ export function SessionProvider({
     }
     return merged;
   };
+
+  const [rolePermissions, setRolePermissions] = useState<Record<string, Record<string, boolean>>>(() => {
+    if (initialRolePermissions) {
+      return mergeWithDefaultRolePermissions(initialRolePermissions);
+    }
+    return DEFAULT_ROLE_PERMISSIONS;
+  });
+
+  const [role, setRoleState] = useState<UserRole | null>(() => {
+    if (initialRole && VALID_ROLES.has(initialRole)) return initialRole;
+    if (initialSimulatedUser?.role && VALID_ROLES.has(initialSimulatedUser.role)) return initialSimulatedUser.role;
+    if (initialRealUser?.role && VALID_ROLES.has(initialRealUser.role)) return initialRealUser.role;
+    return null;
+  });
 
   // Re-verify system role permissions in background without blocking
   const refreshPermissions = async () => {
@@ -241,10 +247,16 @@ export function SessionProvider({
   // Synchronize client session, cookies, and database state on mount & route changes
   // Runs in the background without blocking navigation
   useEffect(() => {
-    // 0. Post-mount hydration safety: restore cached role permissions without triggering hydration mismatch
-    const cached = getInitialCachedSession();
-    if (cached?.rolePermissions) {
-      setRolePermissions(mergeWithDefaultRolePermissions(cached.rolePermissions));
+    // 0. Post-mount hydration safety: restore fresh role permissions
+    if (initialRolePermissions) {
+      const merged = mergeWithDefaultRolePermissions(initialRolePermissions);
+      setRolePermissions(merged);
+      saveCachedSession({ rolePermissions: merged });
+    } else {
+      const cached = getInitialCachedSession();
+      if (cached?.rolePermissions) {
+        setRolePermissions(mergeWithDefaultRolePermissions(cached.rolePermissions));
+      }
     }
 
     // 1. URL search params override (dev/preview testing)
@@ -360,7 +372,7 @@ export function SessionProvider({
           if (targetSimId || targetSimEmail) {
             let userQuery = supabase
               .from('users')
-              .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, department_ids, departments, department:departments(name)');
+              .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, managed_faculty_id, department_ids, departments, department:departments(name)');
 
             if (targetSimId && !targetSimId.startsWith('demo-') && !targetSimId.startsWith('u1111') && !targetSimId.startsWith('u8888')) {
               userQuery = userQuery.eq('id', targetSimId);
@@ -405,6 +417,7 @@ export function SessionProvider({
                 departmentName: (dbUser.department as any)?.name || '',
                 department_id: dbUser.department_id || null,
                 managed_department_ids: managedDeptIds,
+                managed_faculty_id: dbUser.managed_faculty_id || null,
                 department_ids: dbUser.department_ids || [],
                 departments: dbUser.departments || [],
                 custom_permissions: fetchedPerms,
@@ -443,7 +456,7 @@ export function SessionProvider({
 
         let query = supabase
           .from('users')
-          .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, department_ids, departments, department:departments(name)');
+          .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, managed_faculty_id, department_ids, departments, department:departments(name)');
 
         if (targetId && !targetId.startsWith('demo-') && !targetId.startsWith('u1111') && !targetId.startsWith('u8888')) {
           query = query.eq('id', targetId);
@@ -488,6 +501,7 @@ export function SessionProvider({
             departmentName: (dbUser.department as any)?.name || '',
             department_id: dbUser.department_id || null,
             managed_department_ids: managedDeptIds,
+            managed_faculty_id: dbUser.managed_faculty_id || null,
             department_ids: dbUser.department_ids || [],
             departments: dbUser.departments || [],
             custom_permissions: fetchedPerms,
@@ -544,7 +558,7 @@ export function SessionProvider({
         const [userRes, deptHeadsRes] = await Promise.all([
           supabase
             .from('users')
-            .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, department_ids, departments, department:departments(name)')
+            .select('id, name, role, email, academic_title, staff_id, hourly_rate, avatar_url, custom_permissions, department_id, managed_department_ids, managed_faculty_id, department_ids, departments, department:departments(name)')
             .eq('id', targetUser.id)
             .maybeSingle(),
           supabase
@@ -580,6 +594,7 @@ export function SessionProvider({
         departmentName: (targetRecord.department as any)?.name || targetRecord.departmentName || '',
         department_id: targetRecord.department_id || null,
         managed_department_ids: targetRecord.managed_department_ids || [],
+        managed_faculty_id: targetRecord.managed_faculty_id || null,
         department_ids: targetRecord.department_ids || [],
         departments: targetRecord.departments || [],
         custom_permissions: userPerms,
@@ -616,9 +631,10 @@ export function SessionProvider({
         if (simData.role === 'SUPER_ADMIN') dest = '/admin/roles';
         else if (simData.role === 'IT_ADMIN') dest = '/admin/roles';
         else if (simData.role === 'COORDINATOR') dest = '/coordinator';
-        else if (simData.role === 'TEACHER' || simData.role === 'DEAN' || simData.role === 'VICE_DEAN') dest = '/teacher';
+        else if (simData.role === 'DEAN') dest = '/dean/requests';
         else if (simData.role === 'HOD') dest = '/hod';
         else if (simData.role === 'ACCOUNTANT') dest = '/finance';
+        else if (simData.role === 'TEACHER' || simData.role === 'VICE_DEAN') dest = '/teacher';
 
         window.location.href = dest;
       }

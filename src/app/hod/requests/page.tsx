@@ -263,7 +263,11 @@ export default function HodSubmissionsLogPage() {
   // Aggregate counts
   const counts = useMemo(() => {
     const pending = scopedTimesheets.filter(
-      (t) => t.status === 'PENDING' || t.status === 'PENDING_HOD_APPROVAL'
+      (t) =>
+        t.status === 'PENDING' ||
+        t.status === 'PENDING_DEAN' ||
+        t.status === 'PENDING_COORDINATOR' ||
+        t.status === 'PENDING_HOD_APPROVAL'
     ).length;
     const approved = scopedTimesheets.filter(
       (t) => t.status === 'APPROVED' || t.status === 'PAID'
@@ -308,8 +312,8 @@ export default function HodSubmissionsLogPage() {
           prev.map((item) => (item.id === data.resubmitTimesheetId ? { ...item, ...res.timesheet, status: 'PENDING', rejection_reason: null } : item))
         );
         showToast(
-          'Claim Resubmitted to Coordinator',
-          'The revised claim has been returned to the Academic Coordinator for review.'
+          'Claim Resubmitted for Review',
+          'The revised claim has been returned for institutional review and endorsement.'
         );
         setResubmittingTimesheet(null);
       } else {
@@ -337,7 +341,7 @@ export default function HodSubmissionsLogPage() {
 
       setTimesheets((prev) => [enrichedTimesheet, ...prev]);
       showToast(
-        'Request Submitted to Coordinator',
+        'Request Submitted for Review',
         `Successfully submitted extra hours request for ${teacherObj?.name || 'Faculty Member'}.`
       );
     } else {
@@ -406,7 +410,7 @@ export default function HodSubmissionsLogPage() {
                 </div>
                 <p className="text-xs text-slate-500 max-w-3xl">
                   Track and manage extra hours requests submitted for faculty in{' '}
-                  <strong className="text-slate-800">{activeDepartmentObj.name}</strong>. In the new workflow, requests are reviewed and approved directly by the Academic Coordinator.
+                  <strong className="text-slate-800">{activeDepartmentObj.name}</strong>. Requests are reviewed and endorsed by the Faculty Dean (Stage 1) before final approval by the Academic Coordinator (Stage 2).
                 </p>
               </div>
 

@@ -28,6 +28,7 @@ import { SessionProvider } from '@/lib/context/SessionContext';
 import { SidebarProvider } from '@/lib/context/SidebarContext';
 import { UserRole, VALID_ROLES } from '@/types/database';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 
 export default async function RootLayout({
   children,
@@ -43,6 +44,23 @@ export default async function RootLayout({
   let initialRealUser: any = null;
   let initialSimulatedUser: any = null;
   let initialIsSimulating = false;
+  let initialRolePermissions: Record<string, Record<string, boolean>> | undefined;
+
+  // Concurrently fetch system_settings for SSR permission hydration
+  try {
+    const admin = createAdminClient();
+    const { data: settingsData } = await admin
+      .from('system_settings')
+      .select('role_permissions')
+      .eq('id', 1)
+      .maybeSingle();
+
+    if (settingsData?.role_permissions && typeof settingsData.role_permissions === 'object') {
+      initialRolePermissions = settingsData.role_permissions;
+    }
+  } catch {
+    // ignore
+  }
 
   if (sessionCookie) {
     try {
@@ -136,6 +154,7 @@ export default async function RootLayout({
           initialRealUser={initialRealUser}
           initialSimulatedUser={initialSimulatedUser}
           initialIsSimulating={initialIsSimulating}
+          initialRolePermissions={initialRolePermissions}
         >
           <SidebarProvider>
             {children}

@@ -230,11 +230,15 @@ export function CashSlipsModal({
                         </div>
                       </div>
 
-                      {/* Row 2: Submitted By (HoD) | Approved By: Academic Coordinator */}
+                      {/* Row 2: Submitted By (HoD) | Endorsed By (Dean) | Approved By: Academic Coordinator */}
                       <div className="flex items-center justify-between text-[11px] bg-slate-50/80 p-1.5 px-3.5 rounded-lg border border-slate-200/80">
                         <div>
                           <span className="text-slate-500 font-medium">Submitted By (HoD): </span>
                           <span className="font-semibold text-slate-800">{row.submittedByName || 'Head of Department'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 font-medium">Endorsed By (Dean): </span>
+                          <span className="font-semibold text-purple-800">{row.endorsedByDeanName || 'Faculty Dean'}</span>
                         </div>
                         <div>
                           <span className="text-slate-500 font-medium">Approved By: </span>

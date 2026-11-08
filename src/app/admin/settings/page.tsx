@@ -11,7 +11,8 @@ import {
   PermissionDefinition,
 } from '@/lib/services/systemSettingsService';
 import { getUsers, updateUserPermissions } from '@/lib/services/userService';
-import { SystemSettings, UserRole } from '@/types/database';
+import { SystemSettings, UserRole, Faculty } from '@/types/database';
+import { getHierarchyData } from '@/lib/services/hierarchyService';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import { useSession } from '@/lib/context/SessionContext';
@@ -38,6 +39,10 @@ import {
   RotateCcw,
   Sparkles,
   ArrowRight,
+  GraduationCap,
+  CheckSquare,
+  Square,
+  Building2,
 } from 'lucide-react';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
 
@@ -128,6 +133,13 @@ export default function AdminSettingsPage() {
   const [isSavingCurrency, setIsSavingCurrency] = useState(false);
   const [currencySaved, setCurrencySaved] = useState(false);
 
+  // Acting Dean Coverage state
+  const [faculties, setFaculties] = useState<Faculty[]>([]);
+  const [actingDeanCoverageEnabled, setActingDeanCoverageEnabled] = useState(false);
+  const [actingDeanCoveredFacultyIds, setActingDeanCoveredFacultyIds] = useState<string[]>([]);
+  const [isSavingActingDean, setIsSavingActingDean] = useState(false);
+  const [actingDeanSaved, setActingDeanSaved] = useState(false);
+
   // Permission Governance tabs state: 'roles' (entire role) vs 'users' (individual user)
   const [activeGovernanceTab, setActiveGovernanceTab] = useState<'roles' | 'users'>('roles');
 
@@ -159,7 +171,15 @@ export default function AdminSettingsPage() {
     async function load() {
       setLoading(true);
       try {
-        const res = await fetch('/api/system-settings', { cache: 'no-store' });
+        const [res, hierarchy] = await Promise.all([
+          fetch('/api/system-settings', { cache: 'no-store' }),
+          getHierarchyData(),
+        ]);
+
+        if (hierarchy?.faculties) {
+          setFaculties(hierarchy.faculties);
+        }
+
         if (res.ok) {
           const json = await res.json();
           if (json.success && json.data) {
@@ -167,6 +187,12 @@ export default function AdminSettingsPage() {
             setSettings(data);
             if (data.base_currency) setCurrency(data.base_currency);
             if (data.exchange_rate) setExchangeRate(data.exchange_rate);
+            if (data.acting_dean_coverage_enabled !== undefined) {
+              setActingDeanCoverageEnabled(Boolean(data.acting_dean_coverage_enabled));
+            }
+            if (Array.isArray(data.acting_dean_covered_faculty_ids)) {
+              setActingDeanCoveredFacultyIds(data.acting_dean_covered_faculty_ids);
+            }
 
             const merged: Record<string, Record<string, boolean>> = {};
             for (const [r, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
@@ -193,6 +219,51 @@ export default function AdminSettingsPage() {
     }
     load();
   }, []);
+
+  // Save Acting Dean coverage
+  const handleSaveActingDeanCoverage = async () => {
+    setIsSavingActingDean(true);
+    try {
+      const ok = await updateSystemSettings({
+        acting_dean_coverage_enabled: actingDeanCoverageEnabled,
+        acting_dean_covered_faculty_ids: actingDeanCoveredFacultyIds,
+      });
+      if (ok) {
+        setActingDeanSaved(true);
+        setTimeout(() => setActingDeanSaved(false), 3000);
+        showToast(
+          'Acting Dean Coverage Saved',
+          actingDeanCoverageEnabled
+            ? `Interim coverage active for ${actingDeanCoveredFacultyIds.length} faculty unit(s). Coordinator can now endorse on behalf of absent Deans.`
+            : 'Acting Dean coverage is now deactivated university-wide.'
+        );
+      } else {
+        showToast('Error', 'Failed to save Acting Dean coverage settings.', true);
+      }
+    } catch (err: any) {
+      showToast('Error', err?.message || 'An unexpected error occurred.', true);
+    } finally {
+      setIsSavingActingDean(false);
+    }
+  };
+
+  const toggleCoveredFaculty = (facultyId: string) => {
+    setActingDeanCoveredFacultyIds((prev) =>
+      prev.includes(facultyId)
+        ? prev.filter((id) => id !== facultyId)
+        : [...prev, facultyId]
+    );
+    setActingDeanSaved(false);
+  };
+
+  const handleSelectAllFaculties = () => {
+    if (actingDeanCoveredFacultyIds.length === faculties.length) {
+      setActingDeanCoveredFacultyIds([]);
+    } else {
+      setActingDeanCoveredFacultyIds(faculties.map((f) => f.id));
+    }
+    setActingDeanSaved(false);
+  };
 
   // Save currency settings
   const handleSaveCurrency = async () => {
@@ -635,7 +706,162 @@ export default function AdminSettingsPage() {
                   </div>
                 </div>
 
-                {/* ─────── CARD 2: UNIFIED ACCESS & PERMISSION CONTROL ENGINE ─────── */}
+                {/* ─────── CARD 2: ACTING DEAN COVERAGE (ABSENT DEAN OVERRIDE) ─────── */}
+                <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+                  <div className="p-6 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-4">
+                      <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center shrink-0 border border-purple-100">
+                        <GraduationCap className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="font-headline font-bold text-base text-[#0b1c30]">
+                            Acting Dean Coverage (Absent Dean Override)
+                          </h3>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide border ${
+                              actingDeanCoverageEnabled
+                                ? 'bg-purple-100 text-purple-800 border-purple-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {actingDeanCoverageEnabled ? 'Interim Coverage Active' : 'Deactivated'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5 max-w-2xl">
+                          When a Faculty Dean is on leave or absent, grant the Central Academic Coordinator interim authority to review and endorse Stage 1 timesheet submissions for designated faculties.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Master Toggle */}
+                    <div className="flex items-center gap-3 self-start md:self-auto bg-slate-50 px-4 py-2 rounded-xl border border-slate-200">
+                      <span className="text-xs font-bold text-slate-700">
+                        {actingDeanCoverageEnabled ? 'Interim Coverage ON' : 'Interim Coverage OFF'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActingDeanCoverageEnabled(!actingDeanCoverageEnabled);
+                          setActingDeanSaved(false);
+                        }}
+                        className="cursor-pointer"
+                        aria-label="Toggle Acting Dean Coverage"
+                      >
+                        {actingDeanCoverageEnabled ? (
+                          <ToggleRight className="w-8 h-8 text-purple-600" />
+                        ) : (
+                          <ToggleLeft className="w-8 h-8 text-slate-300 hover:text-slate-400" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-6 space-y-6">
+                    {/* Faculty Jurisdiction Checkboxes */}
+                    <div>
+                      <div className="flex items-center justify-between mb-3">
+                        <div>
+                          <label className="text-xs font-bold text-slate-800 uppercase tracking-wider block">
+                            Designated Covered Faculties
+                          </label>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Select which faculties are covered by the Academic Coordinator during Dean absence.
+                          </p>
+                        </div>
+                        {faculties.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleSelectAllFaculties}
+                            className="text-xs font-semibold text-purple-700 hover:text-purple-900 transition-colors cursor-pointer px-2.5 py-1 rounded-lg hover:bg-purple-50"
+                          >
+                            {actingDeanCoveredFacultyIds.length === faculties.length ? 'Deselect All' : 'Select All'}
+                          </button>
+                        )}
+                      </div>
+
+                      {faculties.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                          No faculties configured in the academic structure yet.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {faculties.map((fac) => {
+                            const isCovered = actingDeanCoveredFacultyIds.includes(fac.id);
+                            const hasDean = Boolean(fac.dean?.name || fac.dean_user_id);
+                            return (
+                              <div
+                                key={fac.id}
+                                onClick={() => toggleCoveredFaculty(fac.id)}
+                                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3 select-none ${
+                                  isCovered
+                                    ? 'bg-purple-50/70 border-purple-300 shadow-2xs'
+                                    : 'bg-slate-50/50 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="mt-0.5 text-purple-700 shrink-0">
+                                  {isCovered ? (
+                                    <CheckSquare className="w-4 h-4 text-purple-700" />
+                                  ) : (
+                                    <Square className="w-4 h-4 text-slate-300" />
+                                  )}
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-xs font-bold text-slate-900 truncate">
+                                      {fac.name}
+                                    </span>
+                                    {fac.code && (
+                                      <span className="text-[10px] font-mono px-1.5 py-0.2 bg-slate-200 text-slate-700 rounded font-semibold shrink-0">
+                                        {fac.code}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1">
+                                    <span>Dean:</span>
+                                    <span className={`font-medium ${hasDean ? 'text-slate-700' : 'text-amber-700 font-semibold'}`}>
+                                      {fac.dean?.name || (hasDean ? 'Assigned' : '⚠️ None')}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Save Button */}
+                    <div className="pt-2 flex items-center justify-between border-t border-slate-100">
+                      <div className="text-[11px] text-slate-500">
+                        {actingDeanCoverageEnabled ? (
+                          <span className="text-purple-800 font-semibold">
+                            ✓ Coordinator can endorse for {actingDeanCoveredFacultyIds.length} designated faculty unit(s)
+                          </span>
+                        ) : (
+                          <span>Coverage disabled: All Stage 1 endorsements remain with assigned Faculty Deans</span>
+                        )}
+                      </div>
+
+                      <button
+                        onClick={handleSaveActingDeanCoverage}
+                        disabled={isSavingActingDean}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold transition-all shadow-sm disabled:opacity-50 bg-purple-700 hover:bg-purple-800 text-white cursor-pointer"
+                      >
+                        {isSavingActingDean ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : actingDeanSaved ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isSavingActingDean ? 'Saving...' : actingDeanSaved ? 'Saved ✓' : 'Save Acting Dean Coverage'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* ─────── CARD 3: UNIFIED ACCESS & PERMISSION CONTROL ENGINE ─────── */}
                 <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
                   {/* Card Header & Tabs */}
                   <div className="p-6 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">

@@ -153,7 +153,7 @@ export async function middleware(request: NextRequest) {
     (sessionUserId || sessionEmail || user?.email)
   ) {
     try {
-      let query = supabase.from('users').select('id, name, role, email, custom_permissions');
+      let query = supabase.from('users').select('id, name, role, email, custom_permissions, managed_faculty_id');
       if (
         sessionUserId &&
         !sessionUserId.startsWith('demo-') &&
@@ -184,6 +184,7 @@ export async function middleware(request: NextRequest) {
               name: dbUser.name || sessionName,
               email: dbUser.email || sessionEmail,
               role: userRole || dbUser.role,
+              managed_faculty_id: dbUser.managed_faculty_id || simUserObj?.managed_faculty_id || null,
               custom_permissions: customPermissions,
               isSimulation: true,
             };
@@ -202,6 +203,7 @@ export async function middleware(request: NextRequest) {
               name: dbUser.name || sessionName,
               email: dbUser.email || sessionEmail || user?.email,
               role: userRole || dbUser.role,
+              managed_faculty_id: dbUser.managed_faculty_id || null,
               custom_permissions: customPermissions,
               isSimulation: false,
             };
@@ -230,6 +232,7 @@ export async function middleware(request: NextRequest) {
       case 'ACCOUNTANT':
         return '/finance';
       case 'DEAN':
+        return '/dean/requests';
       case 'VICE_DEAN':
       case 'TEACHER':
         return '/teacher';
@@ -296,6 +299,7 @@ export async function middleware(request: NextRequest) {
   const isTeacherRoute = pathname === '/teacher' || pathname.startsWith('/teacher/');
   const isHodRoute = pathname === '/hod' || pathname.startsWith('/hod/');
   const isCoordinatorRoute = pathname === '/coordinator' || pathname.startsWith('/coordinator/');
+  const isDeanRoute = pathname === '/dean' || pathname.startsWith('/dean/');
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
 
   let allowed = false;
@@ -307,7 +311,7 @@ export async function middleware(request: NextRequest) {
 
   // Load dynamic role permissions from system_settings for role governance
   let rolePermissions: Record<string, Record<string, boolean>> | null = null;
-  if (isAdminRoute || isFinanceRoute) {
+  if (isAdminRoute || isFinanceRoute || isDeanRoute) {
     try {
       const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/system_settings?select=role_permissions&limit=1`;
       const res = await fetch(url, {
@@ -390,7 +394,24 @@ export async function middleware(request: NextRequest) {
     }
   }
 
-  // 5. Admin Routes (/admin, /admin/*) - STRICTLY FOR SUPER_ADMIN & EXPLICIT CUSTOM PERMISSIONS
+  // 5. Dean Route (/dean, /dean/*)
+  else if (isDeanRoute) {
+    if (
+      userRole === 'DEAN' ||
+      userRole === 'COORDINATOR' ||
+      isSuperAdmin ||
+      userRole === 'IT_ADMIN' ||
+      resolveEffectivePermission('can_review_dean_requests', userRole, perms, rolePermissions)
+    ) {
+      allowed = true;
+    } else {
+      allowed = false;
+      redirectUrl = getDefaultPortal(userRole);
+      deniedReason = 'role_isolation';
+    }
+  }
+
+  // 6. Admin Routes (/admin, /admin/*) - STRICTLY FOR SUPER_ADMIN & EXPLICIT CUSTOM PERMISSIONS
   else if (isAdminRoute) {
     const isStructurePath = pathname === '/admin/structure' || pathname.startsWith('/admin/structure/');
     const isRatesPath = pathname === '/admin/rates' || pathname.startsWith('/admin/rates/');

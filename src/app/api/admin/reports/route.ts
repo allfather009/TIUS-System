@@ -520,7 +520,7 @@ export async function GET(request: NextRequest) {
       const s = String(t.status || '').toUpperCase();
       if (s === 'PAID') statusCounts.paid++;
       else if (s === 'APPROVED') statusCounts.approved++;
-      else if (s === 'REJECTED') statusCounts.rejected++;
+      else if (s === 'REJECTED' || s === 'REJECTED_BY_DEAN') statusCounts.rejected++;
       else statusCounts.pending++;
 
       if (t.is_special_condition) overCapCount++;

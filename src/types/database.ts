@@ -13,9 +13,9 @@ export const ALL_ROLES: readonly UserRole[] = [
 
 export const VALID_ROLES = new Set<string>(ALL_ROLES);
 export type EmploymentType = 'FULL_TIME' | 'PART_TIME';
-export type TimesheetStatus = 'PENDING' | 'PENDING_HOD_APPROVAL' | 'APPROVED' | 'REJECTED' | 'PAID';
+export type TimesheetStatus = 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'PENDING_HOD_APPROVAL' | 'APPROVED' | 'REJECTED' | 'PAID';
 
-export type RequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type RequestStatus = 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'APPROVED' | 'REJECTED' | 'PAID';
 
 export interface AcademicRate {
   id: string;
@@ -30,7 +30,11 @@ export interface AcademicRate {
 export interface Faculty {
   id: string;
   name: string;
-  code?: string;
+  code?: string | null;
+  dean_user_id?: string | null;
+  dean?: UniversityUser | null;
+  require_dean_approval?: boolean;
+  is_active?: boolean;
   created_at?: string;
   departments?: Department[];
 }
@@ -38,9 +42,10 @@ export interface Faculty {
 export interface Department {
   id: string;
   name: string;
-  code?: string;
-  faculty_id?: string;
-  faculty?: string; // Keep for backward compatibility
+  code?: string | null;
+  faculty_id?: string | null;
+  faculty?: string | null; // Keep for backward compatibility
+  official_faculty_label?: string | null;
   created_at?: string;
   hod_id?: string | null;
 }
@@ -69,6 +74,8 @@ export interface UniversityUser {
   role: UserRole;
   department_id: string | null; // Standard teachers have a single department_id
   managed_department_ids?: string[]; // HoDs assigned to 1 or 2 departments
+  managed_faculty_id?: string | null; // Deans assigned to govern a Faculty
+  managed_faculty?: Faculty | null;
   department_ids?: string[];
   departments?: string[];
   employment_type: EmploymentType;
@@ -99,7 +106,7 @@ export interface Request {
   hod_id?: string | null;
   date: string;
   hours: number;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: TimesheetStatus;
   course_activity?: string | null;
   course_code?: string | null;
   session_type?: string | null;
@@ -110,6 +117,13 @@ export interface Request {
   is_special_condition?: boolean | null;
   special_condition_reason?: string | null;
   rejection_reason?: string | null;
+  rejected_by_role?: 'DEAN' | 'COORDINATOR' | string | null;
+  dean_approved_by?: string | null;
+  dean_approved_at?: string | null;
+  dean_approver?: UniversityUser | null;
+  previous_coordinator_rejection_reason?: string | null;
+  previous_coordinator_rejected_at?: string | null;
+  was_rejected_by_coordinator?: boolean | null;
   locked_rate_iqd?: number | null;
   locked_exchange_rate?: number | null;
   created_at?: string;
@@ -142,6 +156,13 @@ export interface Timesheet {
   is_special_condition?: boolean | null;
   special_condition_reason?: string | null;
   rejection_reason?: string | null;
+  rejected_by_role?: 'DEAN' | 'COORDINATOR' | string | null;
+  dean_approved_by?: string | null;
+  dean_approved_at?: string | null;
+  dean_approver?: UniversityUser | null;
+  previous_coordinator_rejection_reason?: string | null;
+  previous_coordinator_rejected_at?: string | null;
+  was_rejected_by_coordinator?: boolean | null;
   locked_rate_iqd?: number | null;
   locked_exchange_rate?: number | null;
   created_at?: string;
@@ -282,6 +303,8 @@ export interface SystemSettings {
   exchange_rate: number;
   finance_can_edit_exchange?: boolean;
   coordinator_can_view_currency?: boolean;
+  acting_dean_coverage_enabled?: boolean;
+  acting_dean_covered_faculty_ids?: string[];
   role_permissions?: Record<string, Record<string, boolean>>;
 }
 
@@ -289,6 +312,9 @@ export type AuditCategory = 'ALL' | 'WORKFLOW' | 'GOVERNANCE' | 'FINANCE' | 'STR
 
 export type AuditEventType =
   | 'REQUEST_SUBMITTED'
+  | 'REQUEST_RESUBMITTED'
+  | 'DEAN_APPROVED'
+  | 'DEAN_REJECTED'
   | 'STATUS_APPROVED'
   | 'STATUS_REJECTED'
   | 'APPROVE_REQUEST'

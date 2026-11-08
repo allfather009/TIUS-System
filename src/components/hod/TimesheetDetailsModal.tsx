@@ -17,6 +17,7 @@ import {
   GraduationCap,
   Send,
   UserCheck,
+  AlertCircle,
 } from 'lucide-react';
 import { Timesheet } from '@/types/database';
 
@@ -43,7 +44,11 @@ export function TimesheetDetailsModal({
     ? teacher.name.split(' ').map((n) => n[0]).join('').slice(0, 2)
     : 'FA';
 
-  const isPending = timesheet.status === 'PENDING' || timesheet.status === 'PENDING_HOD_APPROVAL';
+  const isPending =
+    timesheet.status === 'PENDING' ||
+    timesheet.status === 'PENDING_DEAN' ||
+    timesheet.status === 'PENDING_COORDINATOR' ||
+    timesheet.status === 'PENDING_HOD_APPROVAL';
   const isPaid = timesheet.status === 'PAID';
 
   const getCourseBadgeColor = (code?: string | null) => {
@@ -54,14 +59,44 @@ export function TimesheetDetailsModal({
     return 'bg-purple-50 text-purple-900 border-purple-200';
   };
 
+  const reviewSectionLabel = (() => {
+    const status = timesheet.status as string;
+    if (status === 'REJECTED' || status === 'REJECTED_BY_HOD' || status === 'REJECTED_BY_COORDINATOR') {
+      return timesheet.rejected_by_role === 'DEAN'
+        ? 'DEAN REVIEW STATUS (STAGE 1)'
+        : 'COORDINATOR REVIEW STATUS (STAGE 2)';
+    }
+    if (status === 'PENDING_DEAN') return 'DEAN REVIEW STATUS (STAGE 1)';
+    if (status === 'PENDING_COORDINATOR') return 'COORDINATOR REVIEW STATUS (STAGE 2)';
+    if (status === 'APPROVED' || status === 'APPROVED_BY_HOD' || status === 'APPROVED_BY_COORDINATOR') {
+      return 'FINAL APPROVAL STATUS';
+    }
+    if (status === 'PAID') return 'DISBURSAL STATUS';
+    return 'WORKFLOW REVIEW STATUS';
+  })();
+
   const renderStatusBadge = (status: string) => {
     switch (status) {
+      case 'PENDING_DEAN':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-900 text-xs font-bold border border-amber-300 shadow-2xs">
+            <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+            Pending Dean Review
+          </span>
+        );
+      case 'PENDING_COORDINATOR':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-900 text-xs font-bold border border-blue-200 shadow-2xs">
+            <span className="w-2 h-2 rounded-full bg-blue-500" />
+            Endorsed by Dean • Pending Coordinator
+          </span>
+        );
       case 'PENDING':
       case 'PENDING_HOD_APPROVAL':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-900 text-xs font-bold border border-amber-300 shadow-2xs">
             <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-            Pending Coordinator Review
+            Pending Review
           </span>
         );
       case 'APPROVED':
@@ -75,13 +110,15 @@ export function TimesheetDetailsModal({
         );
       case 'REJECTED':
       case 'REJECTED_BY_HOD':
-      case 'REJECTED_BY_COORDINATOR':
+      case 'REJECTED_BY_COORDINATOR': {
+        const isDean = timesheet.rejected_by_role === 'DEAN';
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 text-rose-800 text-xs font-bold border border-rose-200 shadow-2xs">
             <XCircle className="w-4 h-4 text-rose-600" />
-            Rejected by Coordinator
+            {isDean ? 'Rejected by Dean' : 'Rejected by Coordinator'}
           </span>
         );
+      }
       case 'PAID':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 text-indigo-800 text-xs font-bold border border-indigo-200">
@@ -111,7 +148,7 @@ export function TimesheetDetailsModal({
               </h2>
             </div>
             <p className="text-[11px] text-slate-500 leading-tight">
-              Submitted to Academic Coordinator for institutional endorsement.
+              Two-stage institutional review: Faculty Dean endorsement followed by Academic Coordinator approval.
             </p>
           </div>
 
@@ -130,7 +167,7 @@ export function TimesheetDetailsModal({
           <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-100 flex items-center justify-between">
             <div className="space-y-1">
               <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                Coordinator Review Status
+                {reviewSectionLabel}
               </span>
               <div>{renderStatusBadge(timesheet.status)}</div>
             </div>
@@ -144,6 +181,27 @@ export function TimesheetDetailsModal({
               </span>
             </div>
           </div>
+
+          {/* Stage 1 Dean Endorsement Indicator if completed */}
+          {(timesheet.dean_approved_at || timesheet.dean_approved_by) && timesheet.status !== 'REJECTED' && (
+            <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 flex items-center justify-between text-xs text-blue-900">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
+                <span className="font-semibold">
+                  Stage 1: Faculty Dean Endorsed
+                </span>
+              </div>
+              <span className="text-[11px] text-blue-700 font-mono">
+                {timesheet.dean_approved_at
+                  ? new Date(timesheet.dean_approved_at).toLocaleDateString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    })
+                  : 'Endorsed'}
+              </span>
+            </div>
+          )}
 
           {/* Submitter & Beneficiary Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -237,18 +295,41 @@ export function TimesheetDetailsModal({
             </div>
           </div>
 
-          {/* Coordinator Rejection Feedback */}
+          {/* Rejection Feedback */}
           {timesheet.status === 'REJECTED' && timesheet.rejection_reason && (
-            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1">
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1.5">
               <span className="text-[10px] uppercase font-bold tracking-wider text-rose-700 flex items-center gap-1.5">
                 <XCircle className="w-3.5 h-3.5 text-rose-600" />
-                Coordinator Rejection Feedback
+                {timesheet.rejected_by_role === 'DEAN'
+                  ? 'DEAN REJECTION FEEDBACK'
+                  : 'COORDINATOR REJECTION FEEDBACK'}
               </span>
-              <p className="text-xs text-rose-900 font-medium">
+              <p className="text-xs text-rose-900 font-medium leading-relaxed">
                 {timesheet.rejection_reason}
               </p>
+              {timesheet.rejected_by_role !== 'DEAN' &&
+                (timesheet.dean_approved_at || timesheet.dean_approved_by) && (
+                  <div className="pt-1.5 mt-1 border-t border-rose-200/70 text-[10px] text-rose-600 font-medium">
+                    Note: Stage 1 Dean endorsement was completed prior to Stage 2 Coordinator rejection.
+                  </div>
+                )}
             </div>
           )}
+
+          {/* Previous Coordinator Rejection History if resubmitted and currently in review */}
+          {(timesheet.was_rejected_by_coordinator || timesheet.previous_coordinator_rejection_reason) &&
+            timesheet.status !== 'REJECTED' && (
+              <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-900 space-y-1">
+                <span className="text-[10px] uppercase font-bold tracking-wider text-amber-800 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                  Previous Coordinator Rejection History
+                </span>
+                <p className="text-[11px] text-amber-950 font-medium">
+                  {timesheet.previous_coordinator_rejection_reason ||
+                    'This claim was revised and resubmitted following coordinator review.'}
+                </p>
+              </div>
+            )}
 
           {/* Notes & Activity Description */}
           <div className="space-y-1.5">

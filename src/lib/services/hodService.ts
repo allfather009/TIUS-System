@@ -3,6 +3,7 @@ import { Timesheet, UniversityUser } from '@/types/database';
 import { isDateInLockedPayrollCycle, getPayrollSettings } from './payrollSettingsService';
 import { getUniversityWeekBounds, isUniversityWeekend } from '@/lib/utils';
 import { recordAuditLog, resolveClientActor } from './auditService';
+import { resolveApprovalRouting } from './hierarchyService';
 
 /**
  * Fetch all active faculty members (teachers) in one or more departments from Supabase.
@@ -301,7 +302,7 @@ export async function createTimesheet(data: {
         .eq('teacher_id', data.teacher_id)
         .gte('date', weekRange.startDate)
         .lte('date', weekRange.endDate)
-        .neq('status', 'REJECTED');
+        .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN")');
 
       const existingWeeklySum = (weekRecords || []).reduce(
         (sum, item) => sum + Number(item.hours || 0),
@@ -325,13 +326,16 @@ export async function createTimesheet(data: {
     const courseActivity = data.notes || `${data.course_code || 'GEN'} - ${data.session_type || 'Instructional Extra Session'}`;
     const submitterId = data.submitted_by_id || data.hod_id || data.teacher_id;
 
+    const targetDeptId = data.department_id || null;
+    const initialStatus = await resolveApprovalRouting(targetDeptId, supabase);
+
     const newRecord: Record<string, any> = {
       teacher_id: data.teacher_id,
       submitted_by_id: submitterId,
       hod_id: submitterId,
       date: data.date,
       hours: Number(data.hours),
-      status: 'PENDING' as const,
+      status: initialStatus,
       course_code: data.course_code || 'GEN',
       session_type: data.session_type || 'Instructional Extra Session',
       notes: data.notes || '',
@@ -729,13 +733,24 @@ export async function resubmitTimesheet(
 
     const cleanNotes = (data.notes !== undefined ? data.notes : (existingTs.notes || ''))
       .replace(/\[Rejected by Coordinator:[^\]]*\]/g, '')
+      .replace(/\[Rejected by Dean:[^\]]*\]/g, '')
       .replace(/\[Rejected by HoD:[^\]]*\]/g, '')
       .trim();
     const now = new Date().toISOString();
 
+    const targetDeptId = data.department_id || existingTs.department_id || existingTs.teacher?.department_id || null;
+    const resubmitStatus = await resolveApprovalRouting(targetDeptId, supabase);
+
+    const isCoordRejection =
+      existingTs.rejected_by_role === 'COORDINATOR' ||
+      Boolean(existingTs.previous_coordinator_rejection_reason) ||
+      (Boolean(existingTs.rejection_reason) && existingTs.rejected_by_role !== 'DEAN');
+
     const updatePayload: Record<string, any> = {
-      status: 'PENDING',
+      status: resubmitStatus,
       approved_at: null,
+      dean_approved_by: null,
+      dean_approved_at: null,
       rejection_reason: null,
       updated_at: now,
       date: targetDate,
@@ -744,6 +759,14 @@ export async function resubmitTimesheet(
       session_type: data.session_type || existingTs.session_type || 'Instructional Extra Session',
       notes: cleanNotes,
     };
+
+    if (isCoordRejection) {
+      updatePayload.was_rejected_by_coordinator = true;
+      updatePayload.previous_coordinator_rejection_reason =
+        existingTs.rejection_reason || existingTs.previous_coordinator_rejection_reason;
+      updatePayload.previous_coordinator_rejected_at =
+        existingTs.previous_coordinator_rejected_at || existingTs.updated_at || now;
+    }
 
     if (data.department) updatePayload.department = data.department;
     if (data.department_id) updatePayload.department_id = data.department_id;

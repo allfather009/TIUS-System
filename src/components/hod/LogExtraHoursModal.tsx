@@ -114,7 +114,7 @@ export function LogExtraHoursModal({
       return initialData.rejection_reason.trim();
     }
     if (!initialData?.notes) return null;
-    const match = initialData.notes.match(/\[Rejected by (?:Coordinator|HoD):\s*([^\]]+)\]/i);
+    const match = initialData.notes.match(/\[Rejected by (?:Dean|Coordinator|HoD):\s*([^\]]+)\]/i);
     return match ? match[1].trim() : null;
   }, [initialData]);
 
@@ -169,7 +169,7 @@ export function LogExtraHoursModal({
           .eq('teacher_id', chosenTeacherId)
           .gte('date', startDate)
           .lte('date', endDate)
-          .neq('status', 'REJECTED');
+          .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN")');
 
         if (!isCancelled && !error && existingWeekRecords) {
           const logged = existingWeekRecords.reduce(
@@ -247,7 +247,7 @@ export function LogExtraHoursModal({
 
         // Clean notes of rejection tags
         const cleanedNotes = (initialData.notes || '')
-          .replace(/\[Rejected by (?:Coordinator|HoD):[^\]]*\]/gi, '')
+          .replace(/\[Rejected by (?:Dean|Coordinator|HoD):[^\]]*\]/gi, '')
           .trim();
         setActivityDescription(cleanedNotes);
 
@@ -520,8 +520,8 @@ export function LogExtraHoursModal({
             </h2>
             <p className="text-[11px] text-slate-500 mt-0.5 leading-tight">
               {initialData
-                ? 'Update rejected claim details and return to Academic Coordinator for review'
-                : 'Draft faculty teaching hours for Academic Coordinator approval'}
+                ? 'Update rejected claim details and return for institutional review'
+                : 'Draft faculty teaching hours for Dean & Coordinator approval'}
             </p>
           </div>
 
@@ -539,12 +539,14 @@ export function LogExtraHoursModal({
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {/* 2. Scrollable Body */}
           <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3.5">
-            {/* Previous Coordinator Rejection Feedback Banner */}
+            {/* Previous Rejection Feedback Banner */}
             {initialData && rejectionFeedback && (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-amber-900 text-xs">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold text-amber-950">Coordinator Rejection Feedback:</p>
+                  <p className="font-bold text-amber-950">
+                    {initialData.rejected_by_role === 'DEAN' ? 'Dean' : 'Coordinator'} Rejection Feedback:
+                  </p>
                   <p className="mt-0.5 text-amber-800 leading-relaxed font-medium">{rejectionFeedback}</p>
                 </div>
               </div>

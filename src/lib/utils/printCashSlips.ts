@@ -107,6 +107,10 @@ export function printCashSlipsWindow(
                 <span class="meta-value">${row.submittedByName || 'Head of Department'}</span>
               </div>
               <div class="meta-item">
+                <span class="meta-label">Endorsed By (Dean):</span>
+                <span class="meta-value font-semibold" style="color: #6b21a8;">${row.endorsedByDeanName || 'Faculty Dean'}</span>
+              </div>
+              <div class="meta-item">
                 <span class="meta-label">Approved By:</span>
                 <span class="meta-value font-bold" style="color: #047857;">${row.approvedByName || 'Academic Coordinator'}</span>
               </div>

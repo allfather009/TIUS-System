@@ -1,0 +1,1100 @@
+'use client';
+
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Sidebar } from '@/components/layout/Sidebar';
+import { Header } from '@/components/layout/Header';
+import { useSession } from '@/lib/context/SessionContext';
+import { createClient } from '@/lib/supabase/client';
+import { Faculty, Department, SystemSettings } from '@/types/database';
+import { getHierarchyData } from '@/lib/services/hierarchyService';
+import { getSystemSettings } from '@/lib/services/systemSettingsService';
+import {
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Search,
+  Building2,
+  AlertCircle,
+  RefreshCw,
+  GraduationCap,
+  AlertTriangle,
+  FileText,
+  ShieldCheck,
+  ChevronDown,
+  ChevronUp,
+  Check,
+  Lock,
+  Layers,
+  Award,
+} from 'lucide-react';
+import Link from 'next/link';
+
+interface DeanTimesheetRow {
+  id: string;
+  teacher_id: string;
+  submitted_by_id: string;
+  hod_id?: string | null;
+  date: string;
+  hours: number;
+  status: 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'PAID';
+  course_code?: string | null;
+  course_activity?: string | null;
+  session_type?: string | null;
+  notes?: string | null;
+  department?: string | null;
+  department_id?: string | null;
+  is_special_condition?: boolean | null;
+  special_condition_reason?: string | null;
+  rejection_reason?: string | null;
+  rejected_by_role?: 'DEAN' | 'COORDINATOR' | null;
+  dean_approved_by?: string | null;
+  dean_approved_at?: string | null;
+  dean_approver?: {
+    id: string;
+    name: string;
+    email: string;
+    role?: string;
+    academic_title?: string | null;
+  } | null;
+  was_rejected_by_coordinator?: boolean | null;
+  previous_coordinator_rejection_reason?: string | null;
+  previous_coordinator_rejected_at?: string | null;
+  created_at?: string;
+  approved_at?: string | null;
+  teacher?: {
+    id: string;
+    name: string;
+    email: string;
+    role: string;
+    academic_title?: string | null;
+    max_weekly_hours?: number | null;
+    department?: {
+      id: string;
+      name: string;
+      code?: string;
+    } | null;
+  } | null;
+  submitted_by?: {
+    id: string;
+    name: string;
+    email: string;
+    role?: string;
+    academic_title?: string | null;
+  } | null;
+}
+
+export default function DeanApprovalsQueuePage() {
+  const session = useSession();
+  const currentRole = session.user?.role || session.role || 'TEACHER';
+  const isSuper = session.isSuperAdmin || currentRole === 'SUPER_ADMIN' || currentRole === 'IT_ADMIN';
+
+  // Faculties & System Settings State
+  const [faculties, setFaculties] = useState<Faculty[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [systemSettings, setSystemSettings] = useState<SystemSettings | null>(null);
+  const [selectedFacultyId, setSelectedFacultyId] = useState<string>('');
+  
+  // Requests Data State
+  const [requests, setRequests] = useState<DeanTimesheetRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
+
+  // Filter & Search
+  const [activeTab, setActiveTab] = useState<'PENDING' | 'ENDORSED' | 'REJECTED' | 'ALL'>('PENDING');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [expandedWarningId, setExpandedWarningId] = useState<string | null>(null);
+
+  // Rejection Modal State
+  const [rejectionModal, setRejectionModal] = useState<{
+    isOpen: boolean;
+    row: DeanTimesheetRow | null;
+    reason: string;
+    submitting: boolean;
+  }>({
+    isOpen: false,
+    row: null,
+    reason: '',
+    submitting: false,
+  });
+
+  // Toast
+  const [toastMessage, setToastMessage] = useState<{
+    title: string;
+    desc: string;
+    type: 'success' | 'error' | 'info';
+  } | null>(null);
+
+  const showToast = (title: string, desc: string, type: 'success' | 'error' | 'info' = 'success') => {
+    setToastMessage({ title, desc, type });
+    setTimeout(() => setToastMessage(null), 4000);
+  };
+
+  // 1. Initial Load of Faculties & Settings
+  useEffect(() => {
+    async function init() {
+      try {
+        const [hierarchy, sys] = await Promise.all([
+          getHierarchyData(),
+          getSystemSettings(),
+        ]);
+        setFaculties(hierarchy.faculties || []);
+        setDepartments(hierarchy.departments || []);
+        setSystemSettings(sys);
+
+        // Determine default faculty:
+        // Priority 1: User's managed_faculty_id
+        if (session.user?.managed_faculty_id) {
+          setSelectedFacultyId(session.user.managed_faculty_id);
+        } else if (hierarchy.faculties && hierarchy.faculties.length > 0) {
+          // Priority 2: If Coordinator with Acting Dean coverage, pick first covered faculty
+          if (currentRole === 'COORDINATOR' && sys?.acting_dean_coverage_enabled && Array.isArray(sys.acting_dean_covered_faculty_ids) && sys.acting_dean_covered_faculty_ids.length > 0) {
+            setSelectedFacultyId(sys.acting_dean_covered_faculty_ids[0]);
+          } else {
+            setSelectedFacultyId(hierarchy.faculties[0].id);
+          }
+        }
+      } catch (err) {
+        console.error('[Dean Approvals] Error initializing:', err);
+      }
+    }
+    init();
+  }, [session.user?.managed_faculty_id, currentRole]);
+
+  // Determine authorized faculties for current user
+  const authorizedFaculties = useMemo(() => {
+    if (isSuper) return faculties;
+    if (currentRole === 'DEAN') {
+      const managedId = session.user?.managed_faculty_id;
+      return faculties.filter((f) => f.id === managedId || f.dean_user_id === session.user?.id);
+    }
+    if (currentRole === 'COORDINATOR') {
+      if (systemSettings?.acting_dean_coverage_enabled && Array.isArray(systemSettings?.acting_dean_covered_faculty_ids)) {
+        return faculties.filter((f) => systemSettings.acting_dean_covered_faculty_ids!.includes(f.id));
+      }
+      return [];
+    }
+    return [];
+  }, [faculties, isSuper, currentRole, session.user, systemSettings]);
+
+  const activeFaculty = useMemo(() => {
+    return faculties.find((f) => f.id === selectedFacultyId) || null;
+  }, [faculties, selectedFacultyId]);
+
+  // Is Coordinator acting as Dean for this faculty?
+  const isActingCoverageActive = useMemo(() => {
+    if (currentRole !== 'COORDINATOR') return false;
+    return (
+      systemSettings?.acting_dean_coverage_enabled === true &&
+      Array.isArray(systemSettings?.acting_dean_covered_faculty_ids) &&
+      systemSettings.acting_dean_covered_faculty_ids.includes(selectedFacultyId)
+    );
+  }, [currentRole, systemSettings, selectedFacultyId]);
+
+  // 2. Fetch requests for selected faculty
+  const loadRequests = useCallback(async (silent = false) => {
+    if (!selectedFacultyId) return;
+    if (!silent) setLoading(true);
+
+    try {
+      const res = await fetch(`/api/requests?faculty_id=${selectedFacultyId}`, {
+        cache: 'no-store',
+      });
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data)) {
+        setRequests(json.data as DeanTimesheetRow[]);
+      }
+    } catch (err) {
+      console.error('[Dean Approvals] Error loading requests:', err);
+      if (!silent) showToast('Data Error', 'Unable to fetch claims for this faculty.', 'error');
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [selectedFacultyId]);
+
+  useEffect(() => {
+    loadRequests();
+  }, [loadRequests]);
+
+  // Real-time updates subscription
+  const realtimeDebounceRef = useRef<NodeJS.Timeout | null>(null);
+  useEffect(() => {
+    if (!selectedFacultyId) return;
+
+    const supabase = createClient();
+    const channel = supabase
+      .channel(`dean-realtime-${selectedFacultyId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'timesheets' },
+        () => {
+          if (realtimeDebounceRef.current) clearTimeout(realtimeDebounceRef.current);
+          realtimeDebounceRef.current = setTimeout(() => {
+            loadRequests(true);
+          }, 350);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      if (realtimeDebounceRef.current) clearTimeout(realtimeDebounceRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [selectedFacultyId, loadRequests]);
+
+  // 3. Computed Counts
+  const counts = useMemo(() => {
+    const pending = requests.filter((r) => r.status === 'PENDING_DEAN').length;
+    const pendingHours = requests
+      .filter((r) => r.status === 'PENDING_DEAN')
+      .reduce((sum, r) => sum + (Number(r.hours) || 0), 0);
+    const endorsed = requests.filter(
+      (r) => r.status === 'PENDING_COORDINATOR' || r.status === 'APPROVED' || r.status === 'PAID'
+    ).length;
+    const endorsedHours = requests
+      .filter((r) => r.status === 'PENDING_COORDINATOR' || r.status === 'APPROVED' || r.status === 'PAID')
+      .reduce((sum, r) => sum + (Number(r.hours) || 0), 0);
+    const rejected = requests.filter((r) => r.status === 'REJECTED' && r.rejected_by_role === 'DEAN').length;
+
+    return {
+      all: requests.length,
+      pending,
+      pendingHours,
+      endorsed,
+      endorsedHours,
+      rejected,
+    };
+  }, [requests]);
+
+  // 4. Filtered Requests
+  const filteredRequests = useMemo(() => {
+    return requests.filter((req) => {
+      // Tab filter
+      if (activeTab === 'PENDING' && req.status !== 'PENDING_DEAN') return false;
+      if (activeTab === 'ENDORSED') {
+        if (!['PENDING_COORDINATOR', 'APPROVED', 'PAID'].includes(req.status)) return false;
+      }
+      if (activeTab === 'REJECTED') {
+        if (req.status !== 'REJECTED' || req.rejected_by_role !== 'DEAN') return false;
+      }
+
+      // Search query
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const teacherName = req.teacher?.name?.toLowerCase() || '';
+        const submitterName = req.submitted_by?.name?.toLowerCase() || '';
+        const course = req.course_code?.toLowerCase() || '';
+        const dept = (req.department || req.teacher?.department?.name || '').toLowerCase();
+        return (
+          teacherName.includes(q) ||
+          submitterName.includes(q) ||
+          course.includes(q) ||
+          dept.includes(q)
+        );
+      }
+
+      return true;
+    });
+  }, [requests, activeTab, searchQuery]);
+
+  // 5. Actions: Endorse Claim
+  const handleEndorse = async (rowId: string) => {
+    setActionLoadingId(rowId);
+    try {
+      const res = await fetch('/api/requests', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'DEAN_APPROVE',
+          ids: [rowId],
+          reviewer_id: session.user?.id,
+        }),
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to endorse claim.');
+      }
+
+      showToast('Endorsed to Coordinator', 'Claim successfully endorsed and routed to Academic Coordinator.', 'success');
+      loadRequests(true);
+      setSelectedRowIds((prev) => {
+        const next = new Set(prev);
+        next.delete(rowId);
+        return next;
+      });
+    } catch (err: any) {
+      showToast('Endorsement Failed', err?.message || 'Error endorsing claim.', 'error');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  // Batch Endorse
+  const handleBatchEndorse = async () => {
+    if (selectedRowIds.size === 0) return;
+    setBatchLoading(true);
+
+    try {
+      // Exclude claims that were previously rejected by coordinator - those require individual acknowledgment
+      const ids = Array.from(selectedRowIds).filter((id) => {
+        const r = requests.find((item) => item.id === id);
+        return r && !r.was_rejected_by_coordinator && !r.previous_coordinator_rejection_reason;
+      });
+
+      if (ids.length === 0) {
+        showToast(
+          'Individual Review Required',
+          'Selected claims were previously rejected by the Coordinator and require individual inspection before re-endorsing.',
+          'info'
+        );
+        setSelectedRowIds(new Set());
+        setBatchLoading(false);
+        return;
+      }
+
+      const res = await fetch('/api/requests', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'DEAN_APPROVE',
+          ids,
+          reviewer_id: session.user?.id,
+        }),
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Batch endorsement failed.');
+      }
+
+      showToast(
+        'Batch Endorsed',
+        `Successfully endorsed ${ids.length} claim(s) to the Academic Coordinator.`,
+        'success'
+      );
+      setSelectedRowIds(new Set());
+      loadRequests(true);
+    } catch (err: any) {
+      showToast('Batch Error', err?.message || 'Error during batch endorsement.', 'error');
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  // Rejection Submit
+  const handleRejectSubmit = async () => {
+    if (!rejectionModal.row) return;
+    const reason = rejectionModal.reason.trim();
+    if (!reason) {
+      showToast('Reason Required', 'Please provide a feedback note explaining the rejection.', 'error');
+      return;
+    }
+
+    setRejectionModal((prev) => ({ ...prev, submitting: true }));
+    try {
+      const res = await fetch('/api/requests', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'DEAN_REJECT',
+          ids: [rejectionModal.row.id],
+          reason,
+          reviewer_id: session.user?.id,
+        }),
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Failed to reject claim.');
+      }
+
+      showToast('Claim Rejected', 'Feedback recorded and returned to the Head of Department.', 'info');
+      setRejectionModal({ isOpen: false, row: null, reason: '', submitting: false });
+      loadRequests(true);
+    } catch (err: any) {
+      showToast('Rejection Failed', err?.message || 'Error rejecting claim.', 'error');
+      setRejectionModal((prev) => ({ ...prev, submitting: false }));
+    }
+  };
+
+  // Permission Check
+  const hasAccess =
+    isSuper ||
+    (currentRole === 'DEAN' && authorizedFaculties.length > 0) ||
+    (currentRole === 'COORDINATOR' && isActingCoverageActive);
+
+  if (!hasAccess && !loading) {
+    return (
+      <div className="min-h-screen bg-[#f8f9ff]">
+        <Sidebar activeRole={currentRole} />
+        <div className="portal-content-offset flex flex-col min-h-screen">
+          <Header
+            breadcrumbCategory="Academic Executive"
+            breadcrumbPage="Dean Approvals Queue"
+            activeViewLabel={session.activeViewLabel}
+          />
+          <main className="flex-1 flex items-center justify-center p-8 pt-24">
+            <div className="max-w-md w-full bg-white rounded-3xl shadow-xl border border-slate-200 p-8 text-center">
+              <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto mb-4 border border-amber-200">
+                <Lock className="w-7 h-7" />
+              </div>
+              <h2 className="text-xl font-bold text-slate-900 mb-2">Dean Authority Required</h2>
+              <p className="text-xs text-slate-500 mb-6 leading-relaxed">
+                This queue is restricted to Faculty Deans and appointed Acting Deans. You do not hold Dean jurisdiction or active coverage over an academic faculty.
+              </p>
+              <Link
+                href="/teacher"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#540225] text-white text-xs font-bold hover:bg-[#721c3b] transition-all"
+              >
+                Return to Faculty Dashboard
+              </Link>
+            </div>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#f8f9ff]">
+      <Sidebar activeRole={currentRole} />
+
+      <div className="portal-content-offset flex flex-col min-h-screen">
+        <Header
+          breadcrumbCategory="Academic Executive"
+          breadcrumbPage="Dean Approvals Queue"
+          activeViewLabel={session.activeViewLabel}
+        />
+
+        <main className="w-full flex-1 pt-20 pb-16 px-3 sm:px-6 lg:px-8">
+          <div className="max-w-7xl mx-auto space-y-6">
+            {/* Page Header */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="font-headline text-2xl sm:text-3xl font-bold tracking-tight text-[#0b1c30]">
+                    Dean Review &amp; Endorsement Queue
+                  </h1>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#540225]/10 text-[#540225] border border-[#540225]/20">
+                    Stage 1 Review
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  Endorse faculty extra teaching hours claims before final Academic Coordinator clearance.
+                </p>
+              </div>
+
+              {/* Faculty Selector Pill */}
+              <div className="flex items-center gap-2 flex-wrap">
+                {isActingCoverageActive && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold shadow-2xs">
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
+                    Acting Dean Coverage Active
+                  </span>
+                )}
+
+                {authorizedFaculties.length > 1 ? (
+                  <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-2xs">
+                    <Building2 className="w-4 h-4 text-slate-400" />
+                    <span className="text-xs text-slate-500 font-semibold">Faculty:</span>
+                    <select
+                      value={selectedFacultyId}
+                      onChange={(e) => {
+                        setSelectedFacultyId(e.target.value);
+                        setSelectedRowIds(new Set());
+                      }}
+                      className="bg-transparent text-xs font-bold text-slate-800 outline-none cursor-pointer pr-2"
+                    >
+                      {authorizedFaculties.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name} {f.code ? `(${f.code})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : activeFaculty ? (
+                  <div className="inline-flex items-center gap-2 bg-white px-3.5 py-1.5 rounded-xl border border-slate-200 shadow-2xs text-xs font-bold text-slate-800">
+                    <Building2 className="w-4 h-4 text-[#540225]" />
+                    <span>{activeFaculty.name}</span>
+                    {activeFaculty.code && (
+                      <span className="font-mono text-[10px] text-slate-400">({activeFaculty.code})</span>
+                    )}
+                  </div>
+                ) : null}
+
+                <button
+                  onClick={() => loadRequests()}
+                  disabled={loading}
+                  className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
+                  title="Refresh claims list"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {/* KPI Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="p-4 rounded-2xl bg-white border border-amber-200/80 shadow-xs flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider block">
+                    Pending Endorsement
+                  </span>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="text-2xl font-black text-amber-900 font-headline">{counts.pending}</span>
+                    <span className="text-xs text-amber-700 font-semibold">({counts.pendingHours.toFixed(1)} hrs)</span>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center border border-amber-200">
+                  <Clock className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-white border border-blue-200/80 shadow-xs flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold text-blue-800 uppercase tracking-wider block">
+                    Endorsed to Coordinator
+                  </span>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="text-2xl font-black text-blue-900 font-headline">{counts.endorsed}</span>
+                    <span className="text-xs text-blue-700 font-semibold">({counts.endorsedHours.toFixed(1)} hrs)</span>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-200">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-white border border-rose-200/80 shadow-xs flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold text-rose-800 uppercase tracking-wider block">
+                    Rejected by Dean
+                  </span>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="text-2xl font-black text-rose-900 font-headline">{counts.rejected}</span>
+                    <span className="text-xs text-rose-600 font-semibold">claims</span>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-200">
+                  <XCircle className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                    Total Faculty Claims
+                  </span>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="text-2xl font-black text-slate-900 font-headline">{counts.all}</span>
+                    <span className="text-xs text-slate-400 font-semibold">all stages</span>
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-slate-50 text-slate-600 flex items-center justify-center border border-slate-200">
+                  <Layers className="w-5 h-5" />
+                </div>
+              </div>
+            </div>
+
+            {/* Filter Tabs & Search Bar */}
+            <div className="p-4 rounded-2xl bg-white shadow-xs border border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              {/* Search */}
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search faculty name, course, department..."
+                  className="w-full h-10 pl-9 pr-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all"
+                />
+              </div>
+
+              {/* Status Tabs */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('PENDING')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === 'PENDING'
+                      ? 'bg-amber-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Pending Endorsement ({counts.pending})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('ENDORSED')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === 'ENDORSED'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Endorsed to Coord. ({counts.endorsed})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('REJECTED')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === 'REJECTED'
+                      ? 'bg-rose-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>Rejected by Dean ({counts.rejected})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('ALL')}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === 'ALL'
+                      ? 'bg-[#540225] text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  All Claims ({counts.all})
+                </button>
+              </div>
+            </div>
+
+            {/* Claims Table Card */}
+            <div className="bg-white rounded-2xl shadow-xs border border-slate-100 overflow-hidden">
+              {/* Batch Actions Toolbar (Visible in Pending tab) */}
+              {activeTab === 'PENDING' && filteredRequests.length > 0 && (
+                <div className="p-3 px-6 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2 text-slate-600 font-medium">
+                    <Award className="w-4 h-4 text-[#540225]" />
+                    <span>Dean Review &amp; Endorsement Toolbar</span>
+                  </div>
+                  {selectedRowIds.size > 0 && (
+                    <button
+                      onClick={handleBatchEndorse}
+                      disabled={batchLoading}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all shadow-2xs cursor-pointer disabled:opacity-50"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{batchLoading ? 'Endorsing...' : `Endorse Selected (${selectedRowIds.size})`}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="w-full relative overflow-x-auto max-h-[720px]">
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 z-10 bg-[#eff4ff] border-b border-slate-200 shadow-2xs">
+                    <tr className="text-[11px] uppercase tracking-wider text-slate-500 font-bold">
+                      {activeTab === 'PENDING' && (() => {
+                        const eligibleForBatch = filteredRequests.filter(
+                          (r) => !r.was_rejected_by_coordinator && !r.previous_coordinator_rejection_reason
+                        );
+                        const isAllSelected =
+                          eligibleForBatch.length > 0 &&
+                          eligibleForBatch.every((r) => selectedRowIds.has(r.id));
+                        return (
+                          <th className="py-3.5 px-4 w-10 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isAllSelected}
+                              disabled={eligibleForBatch.length === 0}
+                              title={
+                                eligibleForBatch.length === 0
+                                  ? 'All pending claims require individual rejection review'
+                                  : 'Select all standard pending claims'
+                              }
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedRowIds(new Set(eligibleForBatch.map((r) => r.id)));
+                                } else {
+                                  setSelectedRowIds(new Set());
+                                }
+                              }}
+                              className="rounded border-slate-300 text-[#540225] focus:ring-[#721c3b]/30 cursor-pointer disabled:opacity-40"
+                            />
+                          </th>
+                        );
+                      })()}
+                      <th className="py-3.5 px-5 whitespace-nowrap min-w-[200px]">BENEFICIARY FACULTY</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[200px]">COURSE &amp; STAGE</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">HOURS &amp; SESSION</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">DEPARTMENT</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[120px]">DATE</th>
+                      <th className="py-3.5 px-6 whitespace-nowrap min-w-[220px] text-right">ENDORSEMENT ACTION</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {filteredRequests.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={activeTab === 'PENDING' ? 7 : 6}
+                          className="py-16 text-center text-slate-400"
+                        >
+                          <Award className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                          <p className="font-semibold text-slate-600">No claims match this filter in {activeFaculty?.name || 'this faculty'}.</p>
+                          <p className="text-[11px] text-slate-400 mt-0.5">Claims submitted by HoDs will appear here for Stage 1 endorsement.</p>
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredRequests.map((row) => {
+                        const isPending = row.status === 'PENDING_DEAN';
+                        const isDeanSelf = row.teacher?.role === 'DEAN';
+                        const isResubmittedAfterCoord =
+                          row.was_rejected_by_coordinator === true ||
+                          Boolean(row.previous_coordinator_rejection_reason);
+                        const isSelected = selectedRowIds.has(row.id);
+                        const isWarningExpanded = expandedWarningId === row.id;
+
+                        return (
+                          <React.Fragment key={row.id}>
+                            <tr
+                              className={`transition-colors ${
+                                isSelected ? 'bg-amber-50/50' : 'hover:bg-[#f8f9ff]'
+                              }`}
+                            >
+                              {activeTab === 'PENDING' && (
+                                <td className="py-3.5 px-4 text-center">
+                                  {isResubmittedAfterCoord ? (
+                                    <span
+                                      className="inline-flex items-center justify-center cursor-not-allowed"
+                                      title="Previously rejected by Coordinator. Individual review & acknowledgment required; excluded from bulk endorsement."
+                                    >
+                                      <AlertTriangle className="w-4 h-4 text-amber-500" />
+                                    </span>
+                                  ) : (
+                                    <input
+                                      type="checkbox"
+                                      checked={isSelected}
+                                      onChange={(e) => {
+                                        const next = new Set(selectedRowIds);
+                                        if (e.target.checked) next.add(row.id);
+                                        else next.delete(row.id);
+                                        setSelectedRowIds(next);
+                                      }}
+                                      className="rounded border-slate-300 text-[#540225] focus:ring-[#721c3b]/30 cursor-pointer"
+                                    />
+                                  )}
+                                </td>
+                              )}
+
+                              {/* 1. Beneficiary Faculty */}
+                              <td className="py-3.5 px-5">
+                                <div className="flex flex-col gap-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-bold text-[#0b1c30]">
+                                      {row.teacher?.name || 'Faculty Member'}
+                                    </span>
+                                    {isDeanSelf && (
+                                      <span className="px-2 py-0.5 rounded-full bg-purple-50 text-purple-900 border border-purple-200 text-[10px] font-bold shadow-2xs inline-flex items-center gap-1">
+                                        <GraduationCap className="w-3 h-3 text-purple-600" />
+                                        <span>🎓 Dean&apos;s Own Teaching Hours (Endorsed by Dean)</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[11px] text-slate-500">
+                                    {row.teacher?.academic_title || row.teacher?.role || 'Lecturer'} • {row.teacher?.email}
+                                  </span>
+                                </div>
+                              </td>
+
+                              {/* 2. Course & Stage */}
+                              <td className="py-3.5 px-4">
+                                <div className="flex flex-col gap-1 max-w-[220px]">
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold border font-mono bg-slate-100 text-slate-800 border-slate-200 w-fit">
+                                    {row.course_code || 'GEN'}
+                                  </span>
+                                  <p className="text-slate-800 font-semibold text-xs leading-snug truncate" title={row.notes || row.course_activity || ''}>
+                                    {row.course_activity || row.notes || 'Instructional Course'}
+                                  </p>
+                                </div>
+                              </td>
+
+                              {/* 3. Hours Breakdown */}
+                              <td className="py-3.5 px-4">
+                                <div className="flex flex-col gap-0.5">
+                                  <span className="inline-block px-2.5 py-0.5 rounded-md bg-pink-50 text-[#540225] border border-pink-200 font-headline font-extrabold text-xs w-fit">
+                                    {Number(row.hours).toFixed(1)} hrs total
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 font-medium">
+                                    {row.session_type || 'Extra Session'}
+                                  </span>
+                                </div>
+                              </td>
+
+                              {/* 4. Department */}
+                              <td className="py-3.5 px-4">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium text-[11px]">
+                                  <Building2 className="w-3 h-3 text-slate-400" />
+                                  {row.department || row.teacher?.department?.name || 'Department'}
+                                </span>
+                              </td>
+
+                              {/* 5. Date */}
+                              <td className="py-3.5 px-4">
+                                <div className="flex flex-col">
+                                  <span className="font-semibold text-slate-800">
+                                    {new Date(row.date).toLocaleDateString('en-US', {
+                                      month: 'short',
+                                      day: '2-digit',
+                                      year: 'numeric',
+                                    })}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    {new Date(row.date).toLocaleDateString('en-US', { weekday: 'short' })}
+                                  </span>
+                                </div>
+                              </td>
+
+                              {/* 6. Status & Actions */}
+                              <td className="py-3.5 px-6 text-right">
+                                <div className="flex items-center justify-end gap-2 flex-wrap">
+                                  {isPending ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleEndorse(row.id)}
+                                        disabled={actionLoadingId === row.id}
+                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all shadow-2xs cursor-pointer disabled:opacity-50"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>{actionLoadingId === row.id ? 'Endorsing...' : 'Endorse to Coordinator'}</span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRejectionModal({
+                                            isOpen: true,
+                                            row,
+                                            reason: '',
+                                            submitting: false,
+                                          })
+                                        }
+                                        disabled={actionLoadingId === row.id}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs border border-rose-200 transition-all cursor-pointer disabled:opacity-50"
+                                      >
+                                        <XCircle className="w-3.5 h-3.5" />
+                                        <span>Reject</span>
+                                      </button>
+                                    </>
+                                  ) : row.status === 'PENDING_COORDINATOR' ? (
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-900 border border-blue-200 text-[11px] font-bold">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                                      Endorsed • Awaiting Coord.
+                                    </span>
+                                  ) : row.status === 'APPROVED' ? (
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                      Approved by Coordinator
+                                    </span>
+                                  ) : row.status === 'PAID' ? (
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold">
+                                      <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+                                      Paid / Finalized
+                                    </span>
+                                  ) : row.status === 'REJECTED' ? (
+                                    <div className="flex flex-col items-end gap-1">
+                                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-bold">
+                                        <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                                        Rejected by {row.rejected_by_role === 'DEAN' ? 'Dean' : 'Coordinator'}
+                                      </span>
+                                      {row.rejection_reason && (
+                                        <span className="text-[10px] text-rose-600 max-w-[200px] truncate" title={row.rejection_reason}>
+                                          {row.rejection_reason}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-semibold">
+                                      {row.status}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Warning Badge for Resubmission After Coordinator Rejection */}
+                                {isResubmittedAfterCoord && (
+                                  <div className="mt-1.5 flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedWarningId(isWarningExpanded ? null : row.id)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 text-[10px] font-bold hover:bg-amber-100 transition-colors cursor-pointer"
+                                    >
+                                      <AlertTriangle className="w-3 h-3 text-amber-600" />
+                                      <span>⚠️ Resubmitted After Coordinator Rejection</span>
+                                      {isWarningExpanded ? (
+                                        <ChevronUp className="w-3 h-3 ml-0.5" />
+                                      ) : (
+                                        <ChevronDown className="w-3 h-3 ml-0.5" />
+                                      )}
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+
+                            {/* Coordinator Rejection History Alert Box */}
+                            {isResubmittedAfterCoord && isWarningExpanded && (
+                              <tr className="bg-amber-50/60 border-b border-amber-200">
+                                <td colSpan={activeTab === 'PENDING' ? 7 : 6} className="p-3 px-6">
+                                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-1">
+                                    <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
+                                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                                      <span>Coordinator Rejection History &amp; Resubmission Notice</span>
+                                      {row.previous_coordinator_rejected_at && (
+                                        <span className="text-[10px] text-amber-700 font-normal">
+                                          (Rejected on {new Date(row.previous_coordinator_rejected_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-xs text-amber-800 font-medium pl-6">
+                                      <strong>Coordinator Feedback:</strong> &ldquo;
+                                      {row.previous_coordinator_rejection_reason || 'No specific reason text logged.'}
+                                      &rdquo;
+                                    </p>
+                                    <p className="text-[11px] text-amber-700 pl-6 leading-tight">
+                                      The Head of Department has updated the hours/justification and resubmitted this claim. Please verify the amended details before providing Stage 1 Dean endorsement.
+                                    </p>
+
+                                    {isPending && (
+                                      <div className="pt-2.5 mt-2 border-t border-amber-200/80 pl-6 flex items-center justify-between flex-wrap gap-2">
+                                        <p className="text-[11px] text-amber-900 font-semibold">
+                                          Individual Dean review required prior to re-endorsing to Academic Coordinator.
+                                        </p>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleEndorse(row.id)}
+                                          disabled={actionLoadingId === row.id}
+                                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white font-bold text-xs transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                                        >
+                                          <Check className="w-3.5 h-3.5" />
+                                          <span>{actionLoadingId === row.id ? 'Endorsing...' : 'Acknowledge & Endorse Resubmission'}</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+
+      {/* Reject Modal */}
+      {rejectionModal.isOpen && rejectionModal.row && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden text-left animate-in zoom-in-95 duration-200">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-200">
+                  <XCircle className="w-4 h-4" />
+                </div>
+                <h3 className="font-headline font-bold text-base text-[#0b1c30]">Reject Extra Hours Claim</h3>
+              </div>
+              <button
+                onClick={() => setRejectionModal({ isOpen: false, row: null, reason: '', submitting: false })}
+                className="text-slate-400 hover:text-slate-700 text-sm font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Beneficiary:</span>
+                  <span className="font-bold text-slate-800">{rejectionModal.row.teacher?.name || 'Faculty Member'}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Course / Deliverable:</span>
+                  <span className="font-semibold text-slate-800">{rejectionModal.row.course_code} • {rejectionModal.row.hours} hrs</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
+                  Rejection Reason / Guidance Feedback <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  rows={4}
+                  value={rejectionModal.reason}
+                  onChange={(e) => setRejectionModal((prev) => ({ ...prev, reason: e.target.value }))}
+                  placeholder="Specify why this claim cannot be endorsed (e.g. syllabus mismatch, schedule conflict, or request reduction of hours)..."
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  This note will be transmitted directly to the Head of Department in their Submissions Outbox.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 px-5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectionModal({ isOpen: false, row: null, reason: '', submitting: false })}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200/80 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleRejectSubmit}
+                disabled={rejectionModal.submitting || !rejectionModal.reason.trim()}
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white transition-colors cursor-pointer disabled:opacity-50 shadow-2xs"
+              >
+                {rejectionModal.submitting ? 'Rejecting...' : 'Confirm Rejection'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div
+          className={`fixed bottom-6 right-6 z-50 max-w-md p-4 rounded-2xl shadow-2xl flex items-start gap-3 border text-white animate-in slide-in-from-bottom-5 duration-300 ${
+            toastMessage.type === 'error'
+              ? 'bg-rose-950 border-rose-800'
+              : toastMessage.type === 'info'
+              ? 'bg-slate-900 border-slate-800'
+              : 'bg-emerald-950 border-emerald-800'
+          }`}
+        >
+          {toastMessage.type === 'error' ? (
+            <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          ) : toastMessage.type === 'info' ? (
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          ) : (
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+          )}
+          <div className="flex-1 text-xs">
+            <h5 className="font-bold text-white">{toastMessage.title}</h5>
+            <p className="text-slate-300 mt-0.5 leading-relaxed">{toastMessage.desc}</p>
+          </div>
+          <button
+            onClick={() => setToastMessage(null)}
+            className="text-slate-400 hover:text-white cursor-pointer ml-2"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+

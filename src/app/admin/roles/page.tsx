@@ -21,8 +21,9 @@ import {
   EMPTY_DASHBOARD_METRICS,
   BulkImportRow,
 } from '@/lib/services/userService';
-import { getSystemSettings } from '@/lib/services/systemSettingsService';
-import { UniversityUser, Department, UserRole, DashboardMetrics } from '@/types/database';
+import { getSystemSettings, updateSystemSettings } from '@/lib/services/systemSettingsService';
+import { getHierarchyData } from '@/lib/services/hierarchyService';
+import { UniversityUser, Department, UserRole, DashboardMetrics, Faculty } from '@/types/database';
 import { createClient } from '@/lib/supabase/client';
 import {
   UserPlus,
@@ -31,6 +32,13 @@ import {
   ShieldAlert,
   Lock,
   ArrowLeft,
+  Award,
+  Shield,
+  ToggleLeft,
+  ToggleRight,
+  Building2,
+  Save,
+  X,
 } from 'lucide-react';
 
 import { useSession } from '@/lib/context/SessionContext';
@@ -77,6 +85,70 @@ export default function SuperAdminRolesPage() {
   const [selectedUserForEdit, setSelectedUserForEdit] = useState<UniversityUser | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isAddUserOpen, setIsAddUserOpen] = useState(false);
+
+  // Acting Dean Coverage state
+  const [faculties, setFaculties] = useState<Faculty[]>([]);
+  const [actingDeanCoverageEnabled, setActingDeanCoverageEnabled] = useState(false);
+  const [actingDeanCoveredFacultyIds, setActingDeanCoveredFacultyIds] = useState<string[]>([]);
+  const [isActingDeanModalOpen, setIsActingDeanModalOpen] = useState(false);
+  const [isSavingActingDean, setIsSavingActingDean] = useState(false);
+  const [actingDeanSaved, setActingDeanSaved] = useState(false);
+
+  const loadActingDeanData = useCallback(async () => {
+    try {
+      const [hierarchy, sysSettings] = await Promise.all([
+        getHierarchyData(),
+        getSystemSettings(),
+      ]);
+      setFaculties(hierarchy.faculties || []);
+      if (sysSettings) {
+        setActingDeanCoverageEnabled(Boolean(sysSettings.acting_dean_coverage_enabled));
+        if (Array.isArray(sysSettings.acting_dean_covered_faculty_ids)) {
+          setActingDeanCoveredFacultyIds(sysSettings.acting_dean_covered_faculty_ids);
+        }
+      }
+    } catch (err) {
+      console.error('[Admin Roles] Failed to load Acting Dean Coverage data:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadActingDeanData();
+  }, [loadActingDeanData]);
+
+  const handleSaveActingDeanCoverage = async () => {
+    setIsSavingActingDean(true);
+    try {
+      const ok = await updateSystemSettings({
+        acting_dean_coverage_enabled: actingDeanCoverageEnabled,
+        acting_dean_covered_faculty_ids: actingDeanCoveredFacultyIds,
+      });
+      if (ok) {
+        setActingDeanSaved(true);
+        setTimeout(() => setActingDeanSaved(false), 2500);
+        showToast(
+          'Acting Dean Coverage Saved',
+          actingDeanCoverageEnabled
+            ? `Interim coverage active for ${actingDeanCoveredFacultyIds.length} faculty unit(s). Coordinator can now endorse on behalf of absent Deans.`
+            : 'Acting Dean coverage is now deactivated university-wide.'
+        );
+      } else {
+        showToast('Error', 'Failed to save Acting Dean coverage settings.');
+      }
+    } catch (err: any) {
+      showToast('Error', err?.message || 'An unexpected error occurred.');
+    } finally {
+      setIsSavingActingDean(false);
+    }
+  };
+
+  const toggleCoveredFaculty = (facultyId: string) => {
+    setActingDeanCoveredFacultyIds((prev) =>
+      prev.includes(facultyId)
+        ? prev.filter((id) => id !== facultyId)
+        : [...prev, facultyId]
+    );
+  };
 
   // Global search input state
   const [globalSearch, setGlobalSearch] = useState('');
@@ -198,7 +270,8 @@ export default function SuperAdminRolesPage() {
     departmentIds?: string[] | null,
     departmentNames?: string[] | null,
     managedDepartmentIds?: string[] | null,
-    maxWeeklyHours?: number | null
+    maxWeeklyHours?: number | null,
+    managedFacultyId?: string | null
   ) => {
     const res = await updateUserRole(
       userId,
@@ -215,7 +288,8 @@ export default function SuperAdminRolesPage() {
         name: session.user?.name || 'Administrator',
         role: session.role || session.user?.role || 'SUPER_ADMIN',
         email: session.user?.email || null,
-      }
+      },
+      managedFacultyId
     );
     if (res.success && res.user) {
       setUsers((prev) =>
@@ -370,6 +444,29 @@ export default function SuperAdminRolesPage() {
               <div className="flex items-center gap-2.5 flex-wrap">
                 <button
                   type="button"
+                  onClick={() => setIsActingDeanModalOpen(true)}
+                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer border ${
+                    actingDeanCoverageEnabled
+                      ? 'bg-purple-50 text-purple-900 border-purple-300 hover:bg-purple-100'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                  title="Configure interim Acting-Dean endorsement coverage delegated to the Academic Coordinator"
+                >
+                  <Award className={`w-4 h-4 ${actingDeanCoverageEnabled ? 'text-purple-600' : 'text-slate-400'}`} />
+                  <span>Acting Dean Delegation</span>
+                  {actingDeanCoverageEnabled ? (
+                    <span className="px-2 py-0.5 rounded-full bg-purple-600 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                      {actingDeanCoveredFacultyIds.length} Active
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">
+                      Off
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setIsAddUserOpen(true)}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-md hover:shadow-lg cursor-pointer"
                 >
@@ -417,6 +514,184 @@ export default function SuperAdminRolesPage() {
         onClose={() => setIsAddUserOpen(false)}
         onAddUser={handleAddUser}
       />
+
+      {/* Interim Acting-Dean Coverage Modal */}
+      {isActingDeanModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full max-h-[88vh] flex flex-col border border-slate-200 overflow-hidden text-left my-auto animate-in zoom-in-95 duration-200">
+            {/* Modal Header */}
+            <div className="shrink-0 p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center border border-purple-200 shadow-2xs">
+                  <Award className="w-5 h-5 text-purple-700" />
+                </div>
+                <div>
+                  <h3 className="font-headline font-bold text-base text-slate-900">
+                    Interim Acting-Dean Coverage
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Delegate Stage 1 Endorsement to Academic Coordinator during Dean absence
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsActingDeanModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
+              {/* Master Toggle Banner */}
+              <div className="rounded-xl border border-purple-200 bg-purple-50/50 p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-sm text-purple-950">
+                      Enable Acting-Dean Delegation
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        actingDeanCoverageEnabled
+                          ? 'bg-purple-200 text-purple-900'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {actingDeanCoverageEnabled ? 'Active' : 'Disabled'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-purple-900/80 mt-1 leading-relaxed">
+                    When active, the Academic Coordinator can endorse extra hours claims on behalf of absent Deans for designated faculties.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setActingDeanCoverageEnabled(!actingDeanCoverageEnabled)}
+                  className="cursor-pointer shrink-0 transition-transform active:scale-95"
+                  title={actingDeanCoverageEnabled ? 'Deactivate coverage' : 'Activate coverage'}
+                >
+                  {actingDeanCoverageEnabled ? (
+                    <ToggleRight className="w-9 h-9 text-purple-600" />
+                  ) : (
+                    <ToggleLeft className="w-9 h-9 text-slate-300 hover:text-slate-400" />
+                  )}
+                </button>
+              </div>
+
+              {/* Covered Faculties Checklist */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <label className="text-xs font-bold text-slate-800 uppercase tracking-wider block">
+                      Designated Covered Faculties
+                    </label>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Check each faculty unit that should route to the Coordinator during absence.
+                    </p>
+                  </div>
+                  {faculties.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (actingDeanCoveredFacultyIds.length === faculties.length) {
+                          setActingDeanCoveredFacultyIds([]);
+                        } else {
+                          setActingDeanCoveredFacultyIds(faculties.map((f) => f.id));
+                        }
+                      }}
+                      className="text-xs font-semibold text-purple-700 hover:text-purple-900 underline cursor-pointer"
+                    >
+                      {actingDeanCoveredFacultyIds.length === faculties.length ? 'Clear All' : 'Select All'}
+                    </button>
+                  )}
+                </div>
+
+                {faculties.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-dashed border-slate-200 text-center text-xs text-slate-400">
+                    No faculties found in the academic structure.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                    {faculties.map((fac) => {
+                      const isCovered = actingDeanCoveredFacultyIds.includes(fac.id);
+                      return (
+                        <label
+                          key={fac.id}
+                          className={`p-3.5 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                            isCovered ? 'bg-purple-50/40 hover:bg-purple-50/70' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <input
+                              type="checkbox"
+                              checked={isCovered}
+                              onChange={() => toggleCoveredFaculty(fac.id)}
+                              className="rounded border-slate-300 text-purple-600 focus:ring-purple-500/30 w-4 h-4 cursor-pointer"
+                            />
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-xs text-slate-900">{fac.name}</span>
+                                {fac.code && (
+                                  <span className="text-[10px] font-mono text-slate-400">
+                                    {fac.code}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {fac.dean ? (
+                                  <span>Assigned Dean: <strong>{fac.dean.name}</strong></span>
+                                ) : (
+                                  <span className="text-amber-700 font-medium">⚠️ No Dean Appointed</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              isCovered
+                                ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                                : 'bg-slate-100 text-slate-400'
+                            }`}
+                          >
+                            {isCovered ? 'Covered' : 'Direct'}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Modal Pinned Footer */}
+            <div className="shrink-0 p-4 px-6 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setIsActingDeanModalOpen(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200/60 rounded-xl transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSaveActingDeanCoverage}
+                disabled={isSavingActingDean}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-bold text-xs transition-all shadow-md hover:shadow-lg cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>
+                  {isSavingActingDean ? 'Saving...' : actingDeanSaved ? 'Saved ✓' : 'Save Coverage Settings'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Floating Toast Notification */}
       {toastMessage && (

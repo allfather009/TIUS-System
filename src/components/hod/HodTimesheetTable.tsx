@@ -130,7 +130,7 @@ export function HodTimesheetTable({
 
     // Fallback: Strip any bracketed rejection tags from course_activity or notes
     const raw = (ts.course_activity || ts.notes || 'Instructional Extra Session')
-      .replace(/\[Rejected by (?:Coordinator|HoD):[^\]]*\]/gi, '')
+      .replace(/\[Rejected by (?:Dean|Coordinator|HoD):[^\]]*\]/gi, '')
       .trim();
 
     // Strip course code prefix if duplicate
@@ -148,7 +148,12 @@ export function HodTimesheetTable({
     const list = timesheets.filter((ts) => {
       // Status filter
       if (statusFilter === 'PENDING') {
-        if (ts.status !== 'PENDING' && ts.status !== 'PENDING_HOD_APPROVAL') return false;
+        const isPending =
+          ts.status === 'PENDING' ||
+          ts.status === 'PENDING_DEAN' ||
+          ts.status === 'PENDING_COORDINATOR' ||
+          ts.status === 'PENDING_HOD_APPROVAL';
+        if (!isPending) return false;
       } else if (statusFilter === 'APPROVED') {
         if (ts.status !== 'APPROVED' && ts.status !== 'PAID') {
           return false;
@@ -192,7 +197,11 @@ export function HodTimesheetTable({
   // Counts
   const counts = useMemo(() => {
     const pending = timesheets.filter(
-      (t) => t.status === 'PENDING' || t.status === 'PENDING_HOD_APPROVAL'
+      (t) =>
+        t.status === 'PENDING' ||
+        t.status === 'PENDING_DEAN' ||
+        t.status === 'PENDING_COORDINATOR' ||
+        t.status === 'PENDING_HOD_APPROVAL'
     ).length;
     const approved = timesheets.filter(
       (t) => t.status === 'APPROVED' || t.status === 'PAID'
@@ -210,14 +219,32 @@ export function HodTimesheetTable({
   }, [timesheets]);
 
   // Helper for status badge & real coordinator feedback
-  const renderStatusBadge = (status: string, rejectionReason?: string | null) => {
+  const renderStatusBadge = (
+    status: string,
+    rejectionReason?: string | null,
+    rejectedByRole?: string | null
+  ) => {
     switch (status) {
+      case 'PENDING_DEAN':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-900 text-[11px] font-bold border border-amber-300 shadow-2xs">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+            Pending Dean Review
+          </span>
+        );
+      case 'PENDING_COORDINATOR':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-900 text-[11px] font-bold border border-blue-200 shadow-2xs">
+            <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+            Endorsed by Dean • Pending Coord.
+          </span>
+        );
       case 'PENDING':
       case 'PENDING_HOD_APPROVAL':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-900 text-[11px] font-bold border border-amber-300 shadow-2xs">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-            Pending Coordinator Review
+            Pending Review
           </span>
         );
       case 'APPROVED':
@@ -233,14 +260,16 @@ export function HodTimesheetTable({
       case 'REJECTED_BY_HOD':
       case 'REJECTED_BY_COORDINATOR': {
         const feedback = rejectionReason && rejectionReason.trim().length > 0 ? rejectionReason.trim() : null;
+        const isDeanRejection = rejectedByRole === 'DEAN';
+        const roleLabel = isDeanRejection ? 'Dean' : 'Coordinator';
         return (
           <div className="flex flex-col gap-1 items-start text-left">
             <span
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 text-rose-800 text-[11px] font-bold border border-rose-200 shadow-2xs cursor-help"
-              title={feedback ? `Coordinator Feedback: ${feedback}` : 'Request rejected by Academic Coordinator.'}
+              title={feedback ? `${roleLabel} Feedback: ${feedback}` : `Request rejected by Academic ${roleLabel}.`}
             >
               <XCircle className="w-3.5 h-3.5 text-rose-600" />
-              <span>Rejected by Coordinator</span>
+              <span>Rejected by {roleLabel}</span>
             </span>
             {feedback && (
               <span
@@ -365,7 +394,7 @@ export function HodTimesheetTable({
           </div>
 
           <span className="text-xs text-slate-400 font-medium">
-            Reviewed by Academic Coordinator
+            Reviewed by Faculty Dean → Academic Coordinator
           </span>
         </div>
 
@@ -393,7 +422,11 @@ export function HodTimesheetTable({
                 filtered.map((ts) => {
                   const teacher = ts.teacher;
                   const isPaid = ts.status === 'PAID';
-                  const isPending = ts.status === 'PENDING' || ts.status === 'PENDING_HOD_APPROVAL';
+                  const isPending =
+                    ts.status === 'PENDING' ||
+                    ts.status === 'PENDING_DEAN' ||
+                    ts.status === 'PENDING_COORDINATOR' ||
+                    ts.status === 'PENDING_HOD_APPROVAL';
                   const courseInfo = resolveCourseInfo(ts);
                   const initials = teacher?.name
                     ? teacher.name.split(' ').map((n) => n[0]).join('').slice(0, 2)
@@ -491,7 +524,7 @@ export function HodTimesheetTable({
                         <div className="flex items-center justify-between gap-3">
                           {/* Left: Status Badge & Single-Line Feedback */}
                           <div className="text-left shrink-0">
-                            {renderStatusBadge(ts.status, ts.rejection_reason)}
+                            {renderStatusBadge(ts.status, ts.rejection_reason, ts.rejected_by_role)}
                           </div>
 
                           {/* Right: 3-Dot Action Menu */}

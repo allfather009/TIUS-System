@@ -2279,28 +2279,33 @@ export default function ReportsPage() {
             * Asterisk (*) indicates hours in that specific week exceeded the authorized institutional weekly cap.
           </div>
 
-          {/* 4-Column Signature Block */}
+          {/* 5-Column Institutional Signature & Endorsement Block */}
           <table className="w-full border-collapse border border-slate-300 text-[8.5px] page-break-avoid mt-2.5 table-fixed">
             <tbody>
               <tr>
-                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/4 bg-slate-50">
-                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Prepared By: System Administration</div>
+                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/5 bg-slate-50">
+                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Prepared By: System Admin</div>
                   <div className="font-bold text-slate-900">{user?.name || 'System Administration'}</div>
                   <div className="text-[7px] text-slate-500">{user?.role ? user.role.replace(/_/g, ' ') : 'Central Administration'}</div>
                 </td>
-                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/4 bg-slate-50">
-                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Verified By: Academic Coordinator</div>
+                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/5 bg-slate-50">
+                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Stage 1: Faculty Dean</div>
+                  <div className="font-bold text-purple-950">Faculty Dean / Acting Dean</div>
+                  <div className="text-[7px] text-slate-500">Governing Faculty Deanship</div>
+                </td>
+                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/5 bg-slate-50">
+                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Stage 2: Academic Coordinator</div>
                   <div className="font-bold text-slate-900">Academic Coordinator</div>
                   <div className="text-[7px] text-slate-500">Academic Affairs Office</div>
                 </td>
-                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/4 bg-slate-50">
-                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Audited By: Head of Central Finance &amp; Payroll</div>
-                  <div className="font-bold text-slate-900">Head of Central Finance &amp; Payroll</div>
+                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/5 bg-slate-50">
+                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Audited By: Finance &amp; Payroll</div>
+                  <div className="font-bold text-slate-900">Head of Central Finance</div>
                   <div className="text-[7px] text-slate-500">Central Finance &amp; Payroll</div>
                 </td>
-                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/4 bg-slate-50">
-                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Approved By: University Presidency</div>
-                  <div className="font-bold text-slate-900">University Presidency / Vice President</div>
+                <td className="border border-slate-300 p-1.5 text-center align-top h-14 w-1/5 bg-slate-50">
+                  <div className="font-extrabold uppercase text-[7.5px] text-slate-600 border-b border-slate-300 pb-0.5 mb-3">Approved By: Presidency</div>
+                  <div className="font-bold text-slate-900">University Presidency</div>
                   <div className="text-[7px] text-slate-500">Tishk International University</div>
                 </td>
               </tr>

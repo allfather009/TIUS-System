@@ -41,7 +41,7 @@ export function HodHeader({
         ) : (
           <p className="text-xs sm:text-sm text-slate-500 max-w-3xl">
             Submit and track instructional extra hours and laboratory practicals for faculty in{' '}
-            <strong className="text-slate-800">{department.name}</strong>. All requests route directly to the Academic Coordinator.
+            <strong className="text-slate-800">{department.name}</strong>. Requests route through Faculty Dean endorsement followed by Academic Coordinator approval.
           </p>
         )}
       </div>

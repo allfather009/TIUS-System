@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { isDateInLockedPayrollCycle } from '@/lib/services/payrollSettingsService';
 import { getUniversityWeekBounds, isUniversityWeekend } from '@/lib/utils';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
+import { resolveApprovalRouting } from '@/lib/services/hierarchyService';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -168,7 +169,7 @@ export async function POST(req: Request) {
     // Fetch teacher's max weekly hours limit (default to 8.0 if unset)
     const { data: teacherProfile } = await admin
       .from('users')
-      .select('id, name, max_weekly_hours')
+      .select('id, name, max_weekly_hours, department_id')
       .eq('id', targetTeacherId)
       .maybeSingle();
 
@@ -182,7 +183,7 @@ export async function POST(req: Request) {
       .eq('teacher_id', targetTeacherId)
       .gte('date', weekRange.startDate)
       .lte('date', weekRange.endDate)
-      .neq('status', 'REJECTED');
+      .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN")');
 
     if (weekRecordsError) {
       console.error('[API /api/requests] Error checking weekly tally:', weekRecordsError);
@@ -221,7 +222,10 @@ export async function POST(req: Request) {
       }
     }
 
-    // 5. Construct record with status = 'PENDING'
+    // 5. Dynamic 2-Stage Approval Routing (PENDING_DEAN vs PENDING_COORDINATOR)
+    const targetDeptId = body.department_id || submitterUser.department_id || teacherProfile?.department_id || null;
+    const initialStatus = await resolveApprovalRouting(targetDeptId, admin);
+
     const courseCode = (body.course_code || 'GEN').trim().toUpperCase();
     const sessionType = body.session_type || 'Instructional Extra Session';
     const notes = body.notes || '';
@@ -233,13 +237,13 @@ export async function POST(req: Request) {
       hod_id: submittedById, // Retained for backward-compatibility with existing queries
       date,
       hours,
-      status: 'PENDING',
+      status: initialStatus,
       course_code: courseCode,
       session_type: sessionType,
       notes,
       course_activity: courseActivity,
       department: body.department || null,
-      department_id: body.department_id || null,
+      department_id: targetDeptId,
       is_special_condition: Boolean(body.is_special_condition),
       special_condition_reason: body.is_special_condition ? (body.special_condition_reason || null) : null,
       created_at: new Date().toISOString(),
@@ -280,7 +284,7 @@ export async function POST(req: Request) {
         summary,
         old_values: {},
         new_values: {
-          status: 'PENDING',
+          status: initialStatus,
           hours,
           course_code: course,
           teacher_id: targetTeacherId,
@@ -340,19 +344,87 @@ export async function PATCH(req: Request) {
     }
 
     // 2. Validate status and target IDs
-    const newStatus = (body.status || (body.action === 'RESUBMIT' ? 'PENDING' : '')).toUpperCase();
-    const isResubmit = newStatus === 'PENDING' || body.action === 'RESUBMIT';
+    const action = (body.action || '').toUpperCase();
+    let newStatus = (body.status || (action === 'RESUBMIT' ? 'PENDING' : '')).toUpperCase();
 
-    if (!['APPROVED', 'REJECTED', 'PAID', 'PENDING'].includes(newStatus)) {
+    if (action === 'DEAN_APPROVE') {
+      newStatus = 'PENDING_COORDINATOR';
+    } else if (action === 'DEAN_REJECT') {
+      newStatus = 'REJECTED';
+    }
+
+    const isDeanAction = action === 'DEAN_APPROVE' || action === 'DEAN_REJECT';
+    const isResubmit = action === 'RESUBMIT' || (newStatus === 'PENDING' && !isDeanAction);
+
+    if (!['APPROVED', 'REJECTED', 'PAID', 'PENDING', 'PENDING_DEAN', 'PENDING_COORDINATOR'].includes(newStatus)) {
       return NextResponse.json(
-        { success: false, error: "Invalid status: Must be 'APPROVED', 'REJECTED', 'PAID', or 'PENDING'." },
+        { success: false, error: "Invalid status: Must be 'APPROVED', 'REJECTED', 'PAID', 'PENDING', 'PENDING_DEAN', or 'PENDING_COORDINATOR'." },
         { status: 400, headers: NO_CACHE_HEADERS }
       );
     }
 
     const effectiveRole = reviewerRole || 'ANONYMOUS';
 
-    if (isResubmit) {
+    const rawIds: string[] = body.ids || (body.id ? [body.id] : []);
+    const targetIds = rawIds.filter((id) => typeof id === 'string' && id.trim().length > 0);
+
+    if (targetIds.length === 0) {
+      return NextResponse.json(
+        { success: false, error: 'Missing target request ID(s) to update.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // 2.1 Fetch target records to check cycle lock, departments, and historical rates
+    const { data: targetRows, error: fetchTargetError } = await admin
+      .from('timesheets')
+      .select('id, date, status, hours, course_code, session_type, notes, teacher_id, department_id, locked_rate_iqd, locked_exchange_rate, rejected_by_role, rejection_reason, previous_coordinator_rejection_reason, previous_coordinator_rejected_at, was_rejected_by_coordinator, teacher:users!timesheets_teacher_id_fkey(id, name, email, role, academic_title, hourly_rate, department_id)')
+      .in('id', targetIds);
+
+    if (fetchTargetError || !targetRows || targetRows.length === 0) {
+      return NextResponse.json(
+        { success: false, error: 'Target timesheet request(s) not found.' },
+        { status: 404, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // 2.2 Verify permissions
+    if (isDeanAction) {
+      const isSuper = effectiveRole === 'SUPER_ADMIN' || effectiveRole === 'IT_ADMIN';
+      if (!isSuper) {
+        const [sysRes, userRes] = await Promise.all([
+          admin.from('system_settings').select('acting_dean_coverage_enabled, acting_dean_covered_faculty_ids').limit(1).maybeSingle(),
+          reviewerId ? admin.from('users').select('id, role, managed_faculty_id').eq('id', reviewerId).maybeSingle() : Promise.resolve({ data: null }),
+        ]);
+        const sysSettings = sysRes.data;
+        const callerUser = userRes.data;
+
+        const deptIds = targetRows
+          .map(r => r.department_id || (Array.isArray(r.teacher) ? r.teacher[0]?.department_id : (r.teacher as any)?.department_id))
+          .filter(Boolean);
+        const { data: depts } = await admin.from('departments').select('id, faculty_id').in('id', deptIds);
+        const facultyIds = Array.from(new Set((depts || []).map(d => d.faculty_id).filter(Boolean)));
+
+        for (const facId of facultyIds) {
+          const isDeanOfFac = effectiveRole === 'DEAN' && callerUser?.managed_faculty_id === facId;
+          const isCoveredByActing =
+            effectiveRole === 'COORDINATOR' &&
+            sysSettings?.acting_dean_coverage_enabled === true &&
+            Array.isArray(sysSettings?.acting_dean_covered_faculty_ids) &&
+            sysSettings.acting_dean_covered_faculty_ids.includes(facId);
+
+          if (!isDeanOfFac && !isCoveredByActing) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: 'Forbidden: You do not possess Dean endorsement authority or active Acting Dean coverage for this faculty.',
+              },
+              { status: 403, headers: NO_CACHE_HEADERS }
+            );
+          }
+        }
+      }
+    } else if (isResubmit) {
       const allowedResubmitRoles = ['HOD', 'SUPER_ADMIN', 'IT_ADMIN'];
       if (!allowedResubmitRoles.includes(effectiveRole)) {
         return NextResponse.json(
@@ -386,29 +458,19 @@ export async function PATCH(req: Request) {
           { status: 403, headers: NO_CACHE_HEADERS }
         );
       }
-    }
 
-    const rawIds: string[] = body.ids || (body.id ? [body.id] : []);
-    const targetIds = rawIds.filter((id) => typeof id === 'string' && id.trim().length > 0);
-
-    if (targetIds.length === 0) {
-      return NextResponse.json(
-        { success: false, error: 'Missing target request ID(s) to update.' },
-        { status: 400, headers: NO_CACHE_HEADERS }
-      );
-    }
-
-    // 2.1 Fetch target records to check cycle lock and historical rates
-    const { data: targetRows, error: fetchTargetError } = await admin
-      .from('timesheets')
-      .select('id, date, status, hours, course_code, session_type, notes, teacher_id, locked_rate_iqd, locked_exchange_rate, teacher:users!timesheets_teacher_id_fkey(id, name, email, role, academic_title, hourly_rate)')
-      .in('id', targetIds);
-
-    if (fetchTargetError || !targetRows || targetRows.length === 0) {
-      return NextResponse.json(
-        { success: false, error: 'Target timesheet request(s) not found.' },
-        { status: 404, headers: NO_CACHE_HEADERS }
-      );
+      if (newStatus === 'APPROVED' && effectiveRole !== 'SUPER_ADMIN') {
+        const hasPendingDean = targetRows.some(r => r.status === 'PENDING_DEAN');
+        if (hasPendingDean) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'Approval blocked: This claim is currently awaiting Faculty Dean endorsement (Stage 1). It must be endorsed by the Dean before final Coordinator approval.',
+            },
+            { status: 400, headers: NO_CACHE_HEADERS }
+          );
+        }
+      }
     }
 
     // 2.2 Enforce Cycle Lockout (Skip only if SUPER_ADMIN)
@@ -448,9 +510,10 @@ export async function PATCH(req: Request) {
 
     // 3. Perform update on timesheets
     let updatedRows: any[] = [];
+    let resubmitStatusOutcome: string = 'PENDING';
 
     if (isResubmit) {
-      // One-Click Revise & Resubmit: update record, reset status to PENDING
+      // One-Click Revise & Resubmit: update record, reset status to PENDING_DEAN or PENDING_COORDINATOR
       const targetId = targetIds[0];
       const existingRow = targetRows[0];
       const resubmitDate = body.date || existingRow.date;
@@ -458,13 +521,28 @@ export async function PATCH(req: Request) {
       const resubmitCourse = (body.course_code || existingRow.course_code || 'GEN').trim().toUpperCase();
       const resubmitSessionType = body.session_type || existingRow.session_type || 'Instructional Extra Session';
       
-      // Clean notes of previous coordinator rejection prefix if present
+      // Clean notes of previous coordinator/dean rejection prefix if present
       let resubmitNotes = body.notes !== undefined ? body.notes : (existingRow.notes || '');
-      resubmitNotes = resubmitNotes.replace(/\[Rejected by Coordinator:[^\]]*\]/g, '').trim();
+      resubmitNotes = resubmitNotes
+        .replace(/\[Rejected by Coordinator:[^\]]*\]/g, '')
+        .replace(/\[Rejected by Dean:[^\]]*\]/g, '')
+        .trim();
+
+      const existingTeacherObj: any = Array.isArray(existingRow.teacher) ? existingRow.teacher[0] : existingRow.teacher;
+      const resubmitDeptId = body.department_id || existingRow.department_id || existingTeacherObj?.department_id || null;
+      const resubmitStatus = await resolveApprovalRouting(resubmitDeptId, admin);
+      resubmitStatusOutcome = resubmitStatus;
+
+      const isCoordRejection =
+        existingRow.rejected_by_role === 'COORDINATOR' ||
+        Boolean(existingRow.previous_coordinator_rejection_reason) ||
+        (Boolean(existingRow.rejection_reason) && existingRow.rejected_by_role !== 'DEAN');
 
       const resubmitPayload: Record<string, unknown> = {
-        status: 'PENDING',
+        status: resubmitStatus,
         approved_at: null,
+        dean_approved_by: null,
+        dean_approved_at: null,
         rejection_reason: null,
         updated_at: nowIso,
         date: resubmitDate,
@@ -473,6 +551,14 @@ export async function PATCH(req: Request) {
         session_type: resubmitSessionType,
         notes: resubmitNotes,
       };
+
+      if (isCoordRejection) {
+        resubmitPayload.was_rejected_by_coordinator = true;
+        resubmitPayload.previous_coordinator_rejection_reason =
+          existingRow.rejection_reason || existingRow.previous_coordinator_rejection_reason;
+        resubmitPayload.previous_coordinator_rejected_at =
+          existingRow.previous_coordinator_rejected_at || nowIso;
+      }
 
       if (body.department) resubmitPayload.department = body.department;
       if (body.department_id) resubmitPayload.department_id = body.department_id;
@@ -485,7 +571,7 @@ export async function PATCH(req: Request) {
         .from('timesheets')
         .update(resubmitPayload)
         .eq('id', targetId)
-        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)')
+        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)')
         .single();
 
       if (resubmitError) {
@@ -495,18 +581,27 @@ export async function PATCH(req: Request) {
 
       updatedRows = [resubmitted];
     } else {
-      // Normal APPROVE / REJECT / PAID workflow
+      // Normal APPROVE / REJECT / PAID workflow or DEAN_APPROVE / DEAN_REJECT
       const updatePayload: Record<string, unknown> = {
         status: newStatus,
         updated_at: nowIso,
       };
 
-      if (newStatus === 'APPROVED') {
+      if (action === 'DEAN_APPROVE') {
+        updatePayload.dean_approved_by = reviewerId;
+        updatePayload.dean_approved_at = nowIso;
+        updatePayload.rejection_reason = null;
+      } else if (action === 'DEAN_REJECT') {
+        updatePayload.rejected_by_role = 'DEAN';
+        updatePayload.rejection_reason = rejectionReason || 'Rejected by Dean';
+      } else if (newStatus === 'APPROVED') {
         updatePayload.approved_at = nowIso;
-      }
-
-      if (newStatus === 'REJECTED') {
+        updatePayload.rejection_reason = null;
+      } else if (newStatus === 'REJECTED') {
+        updatePayload.rejected_by_role = 'COORDINATOR';
         updatePayload.rejection_reason = rejectionReason || null;
+        updatePayload.previous_coordinator_rejection_reason = rejectionReason || null;
+        updatePayload.previous_coordinator_rejected_at = nowIso;
       }
 
       // Update records in timesheets
@@ -514,7 +609,7 @@ export async function PATCH(req: Request) {
         .from('timesheets')
         .update(updatePayload)
         .in('id', targetIds)
-        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)');
+        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)');
 
       if (updateError) {
         console.error('[API /api/requests PATCH] Update error:', updateError);
@@ -557,7 +652,10 @@ export async function PATCH(req: Request) {
       // Ensure notes are clean of legacy bracketed rejection tags
       if (newStatus === 'REJECTED' && updatedRows) {
         for (const row of updatedRows) {
-          const cleanNotes = (row.notes || '').replace(/\[Rejected by Coordinator:[^\]]*\]/g, '').trim();
+          const cleanNotes = (row.notes || '')
+            .replace(/\[Rejected by Coordinator:[^\]]*\]/g, '')
+            .replace(/\[Rejected by Dean:[^\]]*\]/g, '')
+            .trim();
           if (cleanNotes !== row.notes) {
             await admin
               .from('timesheets')
@@ -579,25 +677,27 @@ export async function PATCH(req: Request) {
           const targetLabel = `${teacherName} (${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
 
           let summary = '';
+          let actionType = 'STATUS_UPDATED';
+
           if (isResubmit) {
-            summary = `Request Resubmitted: Rejected → Pending Coordinator Review (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+            summary = `Request Resubmitted: Rejected → ${resubmitStatusOutcome === 'PENDING_DEAN' ? 'Pending Dean Review' : 'Pending Coordinator Review'} (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+            actionType = 'REQUEST_RESUBMITTED';
+          } else if (action === 'DEAN_APPROVE') {
+            summary = `Dean Endorsement: Pending Dean → Pending Coordinator (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+            actionType = 'DEAN_APPROVED';
+          } else if (action === 'DEAN_REJECT') {
+            summary = `Dean Rejection: Pending Dean → Rejected (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs) - Reason: ${rejectionReason || 'No reason specified'}`;
+            actionType = 'DEAN_REJECTED';
           } else if (newStatus === 'APPROVED') {
-            summary = `Status: Pending → Approved (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+            summary = `Coordinator Final Approval: Pending → Approved (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+            actionType = updatedRows.length > 1 ? 'BATCH_APPROVE_REQUEST' : 'STATUS_APPROVED';
           } else if (newStatus === 'REJECTED') {
-            summary = `Status: Pending → Rejected (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs) - Reason: ${rejectionReason || 'No reason specified'}`;
+            summary = `Coordinator Rejection: Pending → Rejected (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs) - Reason: ${rejectionReason || 'No reason specified'}`;
+            actionType = 'STATUS_REJECTED';
           } else {
             summary = `Status: Approved → Paid disbursal (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+            actionType = 'MARK_PAID_DISBURSAL';
           }
-
-          const actionType = isResubmit
-            ? 'REQUEST_RESUBMITTED'
-            : newStatus === 'PAID'
-            ? 'MARK_PAID_DISBURSAL'
-            : newStatus === 'APPROVED'
-            ? updatedRows.length > 1
-              ? 'BATCH_APPROVE_REQUEST'
-              : 'STATUS_APPROVED'
-            : 'STATUS_REJECTED';
 
           await logAuditEvent({
             action_type: actionType,
@@ -657,6 +757,7 @@ export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const departmentId = searchParams.get('department_id');
+    const facultyId = searchParams.get('faculty_id');
     const teacherId = searchParams.get('teacher_id');
     const submittedById = searchParams.get('submitted_by_id');
     const status = searchParams.get('status');
@@ -667,11 +768,22 @@ export async function GET(req: Request) {
     const admin = createAdminClient();
     let query = admin
       .from('timesheets')
-      .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)')
+      .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)')
       .order('created_at', { ascending: false })
       .order('date', { ascending: false });
 
-    if (departmentId && departmentId !== 'ALL') {
+    if (facultyId && facultyId !== 'ALL') {
+      const { data: deptRows } = await admin
+        .from('departments')
+        .select('id')
+        .eq('faculty_id', facultyId);
+      const deptIds = (deptRows || []).map((d) => d.id).filter(Boolean);
+      if (deptIds.length > 0) {
+        query = query.in('department_id', deptIds);
+      } else {
+        return NextResponse.json({ success: true, data: [] }, { headers: NO_CACHE_HEADERS });
+      }
+    } else if (departmentId && departmentId !== 'ALL') {
       query = query.eq('department_id', departmentId);
     }
     if (teacherId) {
