@@ -24,6 +24,7 @@ import {
   Coins,
   Info,
   Lock,
+  Eye,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useSession } from '@/lib/context/SessionContext';
@@ -39,6 +40,8 @@ import {
 } from '@/lib/services/payrollSettingsService';
 import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModal';
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
+import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
+import { getUniversityWeekBounds } from '@/lib/utils';
 
 interface CoordinatorRequest {
   id: string;
@@ -50,6 +53,11 @@ interface CoordinatorRequest {
   status: 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'APPROVED' | 'REJECTED' | 'REJECTED_BY_DEAN' | 'PAID';
   course_code?: string | null;
   course_activity?: string | null;
+  course?: {
+    code: string;
+    title: string;
+    stage?: string;
+  } | null;
   session_type?: string | null;
   notes?: string | null;
   department?: string | null;
@@ -72,6 +80,9 @@ interface CoordinatorRequest {
   previous_coordinator_rejected_at?: string | null;
   created_at?: string;
   approved_at?: string | null;
+  prior_approved_hours?: number;
+  dynamic_weekly_total?: number;
+  dynamic_exceeds_cap?: boolean;
   teacher?: {
     id: string;
     name: string;
@@ -92,6 +103,81 @@ interface CoordinatorRequest {
     role?: string;
     academic_title?: string | null;
   } | null;
+}
+
+function checkCoordinatorRowDynamicallyExceedsCap(
+  req: CoordinatorRequest,
+  allReqs: CoordinatorRequest[]
+): boolean {
+  if (req.is_special_condition || req.dynamic_exceeds_cap) return true;
+  const isPending = req.status === 'PENDING_COORDINATOR' || req.status === 'PENDING';
+  if (!isPending) return false;
+
+  const teacherId = req.teacher_id || req.teacher?.id;
+  if (!teacherId || !req.date) return false;
+
+  const teacherCap = req.teacher?.max_weekly_hours != null ? Number(req.teacher.max_weekly_hours) : 8.0;
+  const weekBounds = getUniversityWeekBounds(req.date);
+
+  const priorApproved = allReqs
+    .filter((other) => {
+      if (other.id === req.id) return false;
+      const otherTeacherId = other.teacher_id || other.teacher?.id;
+      if (otherTeacherId !== teacherId) return false;
+      if (!['APPROVED', 'PAID'].includes(other.status)) return false;
+      const otherDate = typeof other.date === 'string' ? other.date.split('T')[0] : '';
+      return otherDate >= weekBounds.startDate && otherDate <= weekBounds.endDate;
+    })
+    .reduce((sum, other) => sum + Number(other.hours || 0), 0);
+
+  return (priorApproved + Number(req.hours || 0)) > teacherCap;
+}
+
+function formatCoordinatorCourseDisplay(req: CoordinatorRequest): {
+  courseCode: string;
+  courseDisplayTitle: string;
+  deliverable: string;
+} {
+  const courseCode = (req.course?.code || req.course_code || 'GEN').trim().toUpperCase();
+
+  let title = '';
+
+  // 1. Official course data takes highest precedence
+  if (req.course?.title) {
+    title = req.course.title;
+  }
+
+  // 2. If title is still missing, extract clean course name from course_activity (never req.notes)
+  if (!title && req.course_activity) {
+    let clean = req.course_activity
+      .replace(/\s*[•\-]\s*Cycle\s+[^\n]+/gi, '')
+      .replace(/\s*[•\-]\s*(?:Fall|Spring|Summer)\s+Semester\s+[^\n]+/gi, '')
+      .replace(/\s*[•\-]\s*Active\s+Cycle[^\n]*/gi, '')
+      .trim();
+
+    if (clean.includes(':')) {
+      const parts = clean.split(':');
+      title = parts.slice(1).join(':').trim();
+    } else {
+      title = clean;
+    }
+  }
+
+  // Strip any trailing stage string like (Stage X) or (Postgraduate)
+  title = title.replace(/\s*\((Stage\s*\d+|Postgraduate[^)]*)\)\s*$/i, '').trim();
+
+  // Clean title from any residual notes overwrite or empty text
+  if (!title || (req.notes && title === req.notes) || title.length < 2) {
+    title = 'Instructional Course';
+  }
+
+  const courseDisplayTitle = `${courseCode}: ${title}`;
+
+  return {
+    courseCode,
+    courseDisplayTitle,
+    deliverable: req.session_type || 'Instructional Deliverable',
+  };
 }
 
 export default function CoordinatorPortalPage() {
@@ -126,6 +212,9 @@ export default function CoordinatorPortalPage() {
     reason: '',
     submitting: false,
   });
+
+  // Claim Details Modal State
+  const [selectedDetailClaim, setSelectedDetailClaim] = useState<CoordinatorRequest | null>(null);
 
   // Over-Cap Justification & Rejection Reason View Modal States
   const [justificationModalRequest, setJustificationModalRequest] = useState<CoordinatorRequest | null>(null);
@@ -247,7 +336,7 @@ export default function CoordinatorPortalPage() {
         const q = searchQuery.toLowerCase().trim();
         const teacherName = req.teacher?.name?.toLowerCase() || '';
         const submitterName = req.submitted_by?.name?.toLowerCase() || '';
-        const course = req.course_code?.toLowerCase() || '';
+        const course = `${req.course?.code || req.course_code || ''} ${req.course?.title || ''}`.toLowerCase();
         const deliverable = (req.notes || req.course_activity || '').toLowerCase();
         const dept = (req.department || req.teacher?.department?.name || '').toLowerCase();
 
@@ -527,8 +616,8 @@ export default function CoordinatorPortalPage() {
         />
 
         {/* Page Content */}
-        <main className={`w-full ${session.isSimulating ? 'pt-28' : 'pt-20'} pb-16 px-3 sm:px-6 lg:px-8`}>
-          <div className="max-w-7xl mx-auto space-y-6">
+        <main className={`w-full ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-16 px-3 sm:px-6 lg:px-8`}>
+          <div className="max-w-7xl mx-auto space-y-6 pt-2">
             {/* Header Block & Primary Actions */}
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
               <div className="space-y-1">
@@ -833,7 +922,6 @@ export default function CoordinatorPortalPage() {
                       </th>
                       <th className="py-3 px-5 align-middle">FACULTY BENEFICIARY</th>
                       <th className="py-3 px-5 align-middle">DEPARTMENT</th>
-                      <th className="py-3 px-5 align-middle">SUBMITTED BY (HOD)</th>
                       <th className="py-3 px-5 align-middle">COURSE &amp; DELIVERABLE</th>
                       <th className="py-3 px-4 align-middle">HOURS</th>
                       <th className="py-3 px-5 align-middle">DATE</th>
@@ -843,7 +931,7 @@ export default function CoordinatorPortalPage() {
                   <tbody className="divide-y divide-slate-100 text-xs">
                     {loading ? (
                       <tr>
-                        <td colSpan={8} className="py-16 text-center text-slate-400 align-middle">
+                        <td colSpan={7} className="py-16 text-center text-slate-400 align-middle">
                           <div className="flex flex-col items-center justify-center gap-2">
                             <RefreshCw className="w-6 h-6 animate-spin text-[#721c3b]" />
                             <span className="font-medium text-xs">Loading requests queue...</span>
@@ -852,7 +940,7 @@ export default function CoordinatorPortalPage() {
                       </tr>
                     ) : paginatedRequests.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="py-16 text-center text-slate-400 align-middle">
+                        <td colSpan={7} className="py-16 text-center text-slate-400 align-middle">
                           <div className="flex flex-col items-center justify-center gap-1.5 max-w-sm mx-auto">
                             <FileText className="w-8 h-8 text-slate-300" />
                             <h4 className="font-bold text-slate-700 text-sm">No requests found</h4>
@@ -909,55 +997,13 @@ export default function CoordinatorPortalPage() {
 
                             {/* Faculty Beneficiary */}
                             <td className="py-3.5 px-5 align-middle">
-                              <div className="flex flex-col gap-0.5">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-slate-900 font-semibold text-sm">
-                                    {req.teacher?.name || 'Faculty Member'}
-                                  </span>
-                                  {req.teacher?.role === 'DEAN' && (
-                                    <span className="bg-purple-50 text-purple-900 border border-purple-200 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 shadow-2xs">
-                                      <span>🎓</span>
-                                      <span>Dean&apos;s Own Teaching Hours (Endorsed by Dean)</span>
-                                    </span>
-                                  )}
-                                  {req.dean_approved_at && (
-                                    <span className="text-[10px] text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 inline-flex items-center gap-1">
-                                      <span>✓</span>
-                                      <span>Endorsed by Dean{req.dean_approver?.name ? ` (${req.dean_approver.name})` : ''}</span>
-                                    </span>
-                                  )}
-                                  {isSelf && (
-                                    <span className="bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full inline-flex items-center">
-                                      HoD Self-Submission
-                                    </span>
-                                  )}
-                                  {req.is_special_condition && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setJustificationModalRequest(req)}
-                                      className="bg-amber-50 text-amber-700 border border-amber-200/80 text-[10px] font-semibold px-2 py-0.5 rounded-full inline-flex items-center gap-1 hover:bg-amber-100 transition-colors cursor-pointer"
-                                      title="Click to view over-cap authorization details"
-                                    >
-                                      <span>⚠️</span>
-                                      <span>Over-Cap Request</span>
-                                    </button>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-2 text-slate-500 text-xs">
-                                  <span>{req.teacher?.academic_title || 'Lecturer'}</span>
-                                  <span>•</span>
-                                  <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                                    {req.teacher?.role || 'TEACHER'}
-                                  </span>
-                                  {req.teacher?.max_weekly_hours != null && (
-                                    <>
-                                      <span>•</span>
-                                      <span className="text-[10px] text-slate-500 font-mono">
-                                        Cap: {req.teacher.max_weekly_hours}h/wk
-                                      </span>
-                                    </>
-                                  )}
-                                </div>
+                              <div className="flex flex-col">
+                                <span className="text-slate-900 font-semibold text-sm">
+                                  {req.teacher?.name || 'Faculty Member'}
+                                </span>
+                                <span className="text-slate-500 text-xs font-medium">
+                                  {req.teacher?.academic_title || 'Lecturer'}
+                                </span>
                               </div>
                             </td>
 
@@ -968,60 +1014,53 @@ export default function CoordinatorPortalPage() {
                               </span>
                             </td>
 
-                            {/* Submitted By (HoD) */}
-                            <td className="py-3.5 px-5 whitespace-nowrap align-middle">
-                              <div className="flex items-center gap-2">
-                                <div className="w-7 h-7 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold flex items-center justify-center border border-slate-200">
-                                  {(req.submitted_by?.name || 'HD')
-                                    .split(' ')
-                                    .map((n) => n[0])
-                                    .join('')
-                                    .slice(0, 2)
-                                    .toUpperCase()}
-                                </div>
-                                <div className="flex flex-col">
-                                  <span className="font-medium text-slate-800 text-xs">
-                                    {req.submitted_by?.name || 'Head of Department'}
-                                  </span>
-                                  <span className="text-[10px] text-slate-400 font-mono">
-                                    HoD Submitter
-                                  </span>
-                                </div>
-                              </div>
-                            </td>
-
                             {/* Course & Deliverable */}
-                            <td className="py-3.5 px-5 max-w-[220px] align-middle">
-                              <div className="space-y-0.5">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="px-1.5 py-0.5 rounded text-[11px] font-mono font-bold bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
-                                    {req.course_code || 'GEN'}
-                                  </span>
-                                  <span className="font-semibold text-slate-800 text-xs truncate" title={req.notes || ''}>
-                                    {req.notes || req.session_type || 'Instructional Extra Session'}
-                                  </span>
-                                </div>
-                                <div className="text-[10px] text-slate-400 truncate">
-                                  {req.session_type || 'Instructional Deliverable'}
-                                </div>
-                              </div>
+                            <td className="py-3.5 px-5 align-middle">
+                              {(() => {
+                                const { courseCode, courseDisplayTitle, deliverable } = formatCoordinatorCourseDisplay(req);
+                                return (
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="px-1.5 py-0.5 rounded text-[11px] font-mono font-bold bg-blue-50 text-blue-700 border border-blue-200 shrink-0">
+                                        {courseCode}
+                                      </span>
+                                      <span className="font-semibold text-slate-800 text-xs" title={courseDisplayTitle}>
+                                        {courseDisplayTitle}
+                                      </span>
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      {deliverable}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             {/* Hours Breakdown */}
                             <td className="py-3.5 px-4 whitespace-nowrap align-middle">
-                              <div className="flex items-center gap-2">
-                                <span className="font-extrabold text-[#721c3b] text-sm">
+                              <div className="flex flex-col gap-1">
+                                <span className="font-extrabold text-[#721c3b] text-sm font-mono">
                                   {Number(req.hours).toFixed(1)} hrs
                                 </span>
-                                {req.is_special_condition && (
+                                {(req.is_special_condition || req.dynamic_exceeds_cap || checkCoordinatorRowDynamicallyExceedsCap(req, requests)) && (
                                   <button
                                     type="button"
-                                    onClick={() => setJustificationModalRequest(req)}
-                                    className="inline-flex items-center gap-1 text-[11px] text-amber-700 hover:text-amber-900 font-medium underline underline-offset-2 transition-colors cursor-pointer"
-                                    title="View over-cap authorization details"
+                                    onClick={() => {
+                                      const isSpecial = checkCoordinatorRowDynamicallyExceedsCap(req, requests);
+                                      setSelectedDetailClaim({
+                                        ...req,
+                                        is_special_condition: Boolean(req.is_special_condition || isSpecial),
+                                        dynamic_exceeds_cap: isSpecial,
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 font-bold text-[10px] shadow-2xs w-fit cursor-pointer hover:bg-amber-100 transition-colors"
+                                    title={
+                                      req.special_condition_reason ||
+                                      'This request exceeds the weekly instructional cap and was submitted under a special condition exception.'
+                                    }
                                   >
-                                    <Info className="w-3.5 h-3.5 text-amber-600" />
-                                    <span>Note</span>
+                                    <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                    <span>Special Exception</span>
                                   </button>
                                 )}
                               </div>
@@ -1030,7 +1069,13 @@ export default function CoordinatorPortalPage() {
                             {/* Date */}
                             <td className="py-3.5 px-5 whitespace-nowrap align-middle">
                               <div className="flex flex-col">
-                                <span className="font-semibold text-slate-800 text-xs">{req.date}</span>
+                                <span className="font-semibold text-slate-800 text-xs">
+                                  {new Date(req.date).toLocaleDateString('en-US', {
+                                    month: 'short',
+                                    day: '2-digit',
+                                    year: 'numeric',
+                                  })}
+                                </span>
                                 <span className="text-[10px] text-slate-400">
                                   {new Date(req.date).toLocaleDateString('en-US', { weekday: 'short' })}
                                 </span>
@@ -1041,21 +1086,39 @@ export default function CoordinatorPortalPage() {
                             <td className="py-3.5 px-5 text-right whitespace-nowrap align-middle">
                               {isPending ? (
                                 isReqLocked ? (
-                                  <span
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-500 text-xs font-bold border border-slate-200 cursor-not-allowed"
-                                    title="Payroll cycle locked by Finance. Approvals frozen."
-                                  >
-                                    <Lock className="w-3.5 h-3.5 text-rose-500" />
-                                    <span>Cycle Locked</span>
-                                  </span>
+                                  <div className="flex items-center justify-end gap-2 w-full">
+                                    <span
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-500 text-xs font-bold border border-slate-200 cursor-not-allowed"
+                                      title="Payroll cycle locked by Finance. Approvals frozen."
+                                    >
+                                      <Lock className="w-3.5 h-3.5 text-rose-500" />
+                                      <span>Cycle Locked</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const isSpecial = checkCoordinatorRowDynamicallyExceedsCap(req, requests);
+                                        setSelectedDetailClaim({
+                                          ...req,
+                                          is_special_condition: Boolean(req.is_special_condition || isSpecial),
+                                          dynamic_exceeds_cap: isSpecial,
+                                        });
+                                      }}
+                                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 transition-all shadow-2xs hover:border-slate-300 cursor-pointer shrink-0"
+                                      title="View claim details, breakdown, and HoD notes"
+                                      aria-label="View Details"
+                                    >
+                                      <Eye className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 ) : (
-                                  <div className="flex items-center justify-end gap-2">
+                                  <div className="flex items-center justify-end gap-2 w-full">
                                     {/* Accept Button */}
                                     <button
                                       type="button"
                                       onClick={() => handleApprove([req.id])}
                                       disabled={isActing}
-                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs hover:shadow active:scale-95 cursor-pointer disabled:opacity-50"
+                                      className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-2xs hover:shadow active:scale-95 cursor-pointer disabled:opacity-50 shrink-0"
                                       title="Accept and approve extra hours claim"
                                     >
                                       <CheckCircle2 className={`w-3.5 h-3.5 ${isActing ? 'animate-spin' : ''}`} />
@@ -1067,41 +1130,95 @@ export default function CoordinatorPortalPage() {
                                       type="button"
                                       onClick={() => openRejectionModal(req)}
                                       disabled={isActing}
-                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold border border-rose-200 transition-all shadow-2xs hover:border-rose-300 active:scale-95 cursor-pointer disabled:opacity-50"
+                                      className="inline-flex items-center gap-1 px-2 h-7 rounded-lg bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold border border-rose-200 transition-all shadow-2xs hover:border-rose-300 active:scale-95 cursor-pointer disabled:opacity-50 shrink-0"
                                       title="Reject request with optional reason"
                                     >
                                       <XCircle className="w-3.5 h-3.5 text-rose-600" />
                                       <span>Reject</span>
                                     </button>
+
+                                    {/* Compact View Details Button (pinned to far right) */}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const isSpecial = checkCoordinatorRowDynamicallyExceedsCap(req, requests);
+                                        setSelectedDetailClaim({
+                                          ...req,
+                                          is_special_condition: Boolean(req.is_special_condition || isSpecial),
+                                          dynamic_exceeds_cap: isSpecial,
+                                        });
+                                      }}
+                                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-300 transition-all shadow-2xs cursor-pointer shrink-0"
+                                      title="View claim details, breakdown, and HoD notes"
+                                      aria-label="View Details"
+                                    >
+                                      <Eye className="w-3.5 h-3.5" />
+                                    </button>
                                   </div>
                                 )
                               ) : req.status === 'APPROVED' ? (
-                                <div className="flex flex-col items-end gap-0.5">
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                    Approved
-                                  </span>
-                                  {req.approved_at && (
-                                    <span className="text-[10px] text-slate-400 font-mono">
-                                      {new Date(req.approved_at).toLocaleDateString('en-US', {
-                                        month: 'short',
-                                        day: '2-digit',
-                                      })}
+                                <div className="flex items-center justify-end gap-2 w-full">
+                                  <div className="flex flex-col items-end gap-0.5">
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                      Approved
                                     </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <div className="flex flex-col items-end gap-1">
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                                    Rejected
-                                  </span>
+                                    {req.approved_at && (
+                                      <span className="text-[10px] text-slate-400 font-mono">
+                                        {new Date(req.approved_at).toLocaleDateString('en-US', {
+                                          month: 'short',
+                                          day: '2-digit',
+                                        })}
+                                      </span>
+                                    )}
+                                  </div>
                                   <button
                                     type="button"
-                                    onClick={() => setViewRejectionReasonRequest(req)}
-                                    className="text-[11px] text-slate-400 hover:text-slate-700 underline underline-offset-2 transition-colors cursor-pointer"
+                                    onClick={() => {
+                                      const isSpecial = checkCoordinatorRowDynamicallyExceedsCap(req, requests);
+                                      setSelectedDetailClaim({
+                                        ...req,
+                                        is_special_condition: Boolean(req.is_special_condition || isSpecial),
+                                        dynamic_exceeds_cap: isSpecial,
+                                      });
+                                    }}
+                                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 transition-all shadow-2xs hover:border-slate-300 cursor-pointer shrink-0"
+                                    title="View full claim details"
+                                    aria-label="View Details"
                                   >
-                                    View Reason
+                                    <Eye className="w-3.5 h-3.5 text-slate-500" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-end gap-2 w-full">
+                                  <div className="flex flex-col items-end gap-1">
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                      Rejected
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setViewRejectionReasonRequest(req)}
+                                      className="text-[11px] text-slate-400 hover:text-slate-700 underline underline-offset-2 transition-colors cursor-pointer"
+                                    >
+                                      View Reason
+                                    </button>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const isSpecial = checkCoordinatorRowDynamicallyExceedsCap(req, requests);
+                                      setSelectedDetailClaim({
+                                        ...req,
+                                        is_special_condition: Boolean(req.is_special_condition || isSpecial),
+                                        dynamic_exceeds_cap: isSpecial,
+                                      });
+                                    }}
+                                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 transition-all shadow-2xs hover:border-slate-300 cursor-pointer shrink-0"
+                                    title="View full claim details"
+                                    aria-label="View Details"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-slate-500" />
                                   </button>
                                 </div>
                               )}
@@ -1458,6 +1575,18 @@ export default function CoordinatorPortalPage() {
           </div>
         </div>
       )}
+
+      {/* Request Details Modal */}
+      <RequestDetailsModal
+        isOpen={Boolean(selectedDetailClaim)}
+        claim={selectedDetailClaim}
+        onClose={() => setSelectedDetailClaim(null)}
+        mode="coordinator"
+        existingRequests={requests}
+        onApprove={(id) => handleApprove([id])}
+        onReject={(claim) => openRejectionModal(claim as CoordinatorRequest)}
+        isActingLoading={Boolean(actionLoadingId)}
+      />
 
       {/* Currency Settings Modal */}
       {canViewCurrency && systemSettings && (

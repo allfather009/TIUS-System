@@ -30,6 +30,7 @@ import {
   Calendar,
 } from 'lucide-react';
 import { getActiveTIUPayrollCycle, getPreviousTIUPayrollCycle } from '@/lib/utils';
+import { formatSplitCashPayout } from '@/lib/utils/currency';
 
 interface Kpis {
   totalApprovedHours: number;
@@ -154,6 +155,13 @@ interface ReportsData {
   iqdPerUsd?: number;
   iqdPer100Usd?: number;
   baseCurrency?: string;
+  currencyInfo?: {
+    baseCurrency: string;
+    iqdPerUsd: number;
+    iqdPer100Usd: number;
+    rawExchangeRate: number;
+    iqdCashRoundingStep: number;
+  };
   breakdowns: {
     byDepartment: DepartmentBreakdown[];
     byAcademicRank: RankBreakdown[];
@@ -779,7 +787,18 @@ export default function ReportsPage() {
       <td style="width: 25%;">
         <span class="kpi-label">Total Financial Liability</span>
         <span class="kpi-val">IQD ${kpis.totalCostIQD.toLocaleString()}</span>
-        <div style="font-size: 7.5px; color: #64748b; margin-top: 1px;">≈ $${kpis.totalCostUSD.toLocaleString(undefined, { minimumFractionDigits: 2 })} USD</div>
+        <div style="font-size: 7.5px; color: #64748b; margin-top: 1px;">
+          ${(() => {
+            const isUsd = (data?.baseCurrency || kpis.baseCurrency) === 'USD';
+            if (isUsd) {
+              const split = formatSplitCashPayout(kpis.totalCostIQD, 'USD', iqdPer100, data?.currencyInfo?.iqdCashRoundingStep || 250);
+              return (split.isSplit || split.isOnlyIQD)
+                ? `Disbursal: ${split.exactUSDFormatted} USD (${split.formattedDisplay})`
+                : `Disbursal: ${split.exactUSDFormatted} USD`;
+            }
+            return `≈ $${kpis.totalCostUSD.toLocaleString(undefined, { minimumFractionDigits: 2 })} USD`;
+          })()}
+        </div>
       </td>
     </tr>
     <tr>
@@ -1350,7 +1369,28 @@ export default function ReportsPage() {
                 </div>
                 <div className="pt-2 border-t border-slate-100 space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span>≈ ${(kpis?.totalCostUSD || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })} USD</span>
+                    <span>
+                      {(() => {
+                        const isUsd = (data?.baseCurrency || kpis?.baseCurrency) === 'USD';
+                        if (isUsd) {
+                          const split = formatSplitCashPayout(
+                            kpis?.totalCostIQD || 0,
+                            'USD',
+                            data?.currencyInfo?.rawExchangeRate || kpis?.exchangeRateRaw || 152000,
+                            data?.currencyInfo?.iqdCashRoundingStep || 250
+                          );
+                          return (
+                            <span>
+                              Disbursal: <strong className="text-slate-800 font-semibold">{split.exactUSDFormatted} USD</strong>
+                              {(split.isSplit || split.isOnlyIQD) && (
+                                <span className="text-slate-500 ml-1">({split.formattedDisplay})</span>
+                              )}
+                            </span>
+                          );
+                        }
+                        return <span>≈ ${(kpis?.totalCostUSD || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })} USD</span>;
+                      })()}
+                    </span>
                     <span className="font-mono text-[10px] text-slate-400">
                       @ {Number(data?.iqdPerUsd || kpis?.iqdPerUsd || kpis?.exchangeRatePerUSD || 1550).toLocaleString()} IQD/$
                     </span>
@@ -2164,7 +2204,23 @@ export default function ReportsPage() {
                 <td className="border border-slate-300 p-1 bg-slate-50 w-1/4">
                   <span className="block text-[7.5px] font-bold text-slate-500 uppercase">Total Financial Liability</span>
                   <span className="text-[10.5px] font-extrabold text-slate-900">IQD {(kpis?.totalCostIQD || 0).toLocaleString()}</span>
-                  <div className="text-[7.5px] text-slate-500">≈ ${(kpis?.totalCostUSD || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })} USD</div>
+                  <div className="text-[7.5px] text-slate-500">
+                    {(() => {
+                      const isUsd = (data?.baseCurrency || kpis?.baseCurrency) === 'USD';
+                      if (isUsd) {
+                        const split = formatSplitCashPayout(
+                          kpis?.totalCostIQD || 0,
+                          'USD',
+                          data?.currencyInfo?.rawExchangeRate || kpis?.exchangeRateRaw || 152000,
+                          data?.currencyInfo?.iqdCashRoundingStep || 250
+                        );
+                        return (split.isSplit || split.isOnlyIQD)
+                ? `Disbursal: ${split.exactUSDFormatted} USD (${split.formattedDisplay})`
+                : `Disbursal: ${split.exactUSDFormatted} USD`;
+                      }
+                      return `≈ $${(kpis?.totalCostUSD || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })} USD`;
+                    })()}
+                  </div>
                 </td>
               </tr>
             </tbody>

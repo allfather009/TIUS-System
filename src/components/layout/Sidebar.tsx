@@ -307,6 +307,13 @@ export function Sidebar({
         icon: FileCheck2,
         active: singleActiveKey === 'hod-requests',
       },
+      {
+        key: 'teacher',
+        label: 'Teaching Portal',
+        href: '/teacher',
+        icon: GraduationCap,
+        active: singleActiveKey === 'teacher',
+      },
       ...(canManageStructure
         ? [
             {
@@ -327,6 +334,13 @@ export function Sidebar({
         href: '/coordinator',
         icon: Users,
         active: singleActiveKey === 'coordinator',
+      },
+      {
+        key: 'teacher',
+        label: 'Teaching Portal',
+        href: '/teacher',
+        icon: GraduationCap,
+        active: singleActiveKey === 'teacher',
       },
       ...(isActingCoverageActive
         ? [

@@ -228,8 +228,31 @@ export async function POST(req: Request) {
 
     const courseCode = (body.course_code || 'GEN').trim().toUpperCase();
     const sessionType = body.session_type || 'Instructional Extra Session';
-    const notes = body.notes || '';
-    const courseActivity = notes || `${courseCode} - ${sessionType}`;
+    const notes = body.notes ? String(body.notes).trim() : '';
+    let courseActivity = (body.course_activity || '').trim();
+
+    // Strip any cycle or semester text from course_activity
+    courseActivity = courseActivity
+      .replace(/\s*[•\-]\s*Cycle\s+[^\n]+/gi, '')
+      .replace(/\s*[•\-]\s*(?:Fall|Spring|Summer)\s+Semester\s+[^\n]+/gi, '')
+      .replace(/\s*[•\-]\s*Active\s+Cycle[^\n]*/gi, '')
+      .trim();
+
+    if (!courseActivity) {
+      const { data: matchedCourse } = await admin
+        .from('courses')
+        .select('name, course_name, stage:stages(name, level)')
+        .or(`course_code.eq.${courseCode},code.eq.${courseCode}`)
+        .limit(1)
+        .maybeSingle();
+      const title = matchedCourse?.course_name || matchedCourse?.name;
+      const stage = (matchedCourse?.stage as any)?.name;
+      if (title) {
+        courseActivity = `${courseCode}: ${title}${stage ? ` (${stage})` : ''}`;
+      } else {
+        courseActivity = `${courseCode} - ${sessionType}`;
+      }
+    }
 
     const newRequest = {
       teacher_id: targetTeacherId,
@@ -761,6 +784,8 @@ export async function GET(req: Request) {
     const teacherId = searchParams.get('teacher_id');
     const submittedById = searchParams.get('submitted_by_id');
     const status = searchParams.get('status');
+    const startDate = searchParams.get('start_date');
+    const endDate = searchParams.get('end_date');
 
     const caller = resolveCaller(req);
     const forFinance = searchParams.get('for_finance') === 'true' || caller.role === 'ACCOUNTANT';
@@ -792,6 +817,12 @@ export async function GET(req: Request) {
     if (submittedById) {
       query = query.eq('submitted_by_id', submittedById);
     }
+    if (startDate) {
+      query = query.gte('date', startDate);
+    }
+    if (endDate) {
+      query = query.lte('date', endDate);
+    }
 
     if (forFinance) {
       // Strict Finance & Payroll Visibility Gate:
@@ -816,8 +847,120 @@ export async function GET(req: Request) {
       );
     }
 
+    const rows = (data || []) as any[];
+
+    // Dynamic Recalculation on Queue Load:
+    // For every pending request, dynamically calculate the sum of all currently approved/endorsed
+    // hours for that specific faculty member in that specific calendar week.
+    if (rows.length > 0) {
+      const teacherIds = Array.from(new Set(rows.map((r: any) => r.teacher_id).filter(Boolean)));
+
+      let allActiveRecords: any[] = [];
+      if (teacherIds.length > 0) {
+        const { data: activeRecs } = await admin
+          .from('timesheets')
+          .select('id, teacher_id, date, hours, status')
+          .in('teacher_id', teacherIds)
+          .in('status', ['PENDING_COORDINATOR', 'APPROVED', 'PAID']);
+        allActiveRecords = activeRecs || [];
+      }
+
+      // Fetch official course registry to strictly bind course titles and stages
+      const { data: coursesRows } = await admin
+        .from('courses')
+        .select('code, course_code, name, course_name, stage:stages(name, level)');
+
+      const coursesMap = new Map<string, { code: string; title: string; stage?: string }>();
+      (coursesRows || []).forEach((c: any) => {
+        const code = (c.course_code || c.code || '').trim().toUpperCase();
+        if (code) {
+          coursesMap.set(code, {
+            code,
+            title: c.course_name || c.name || '',
+            stage: (c.stage as any)?.name || '',
+          });
+        }
+      });
+
+      const annotatedRows = rows.map((row: any) => {
+        const teacherCap =
+          row.teacher?.max_weekly_hours != null ? Number(row.teacher.max_weekly_hours) : 8.0;
+        const rowHours = Number(row.hours || 0);
+
+        const code = (row.course_code || '').trim().toUpperCase();
+        const official = coursesMap.get(code);
+        const stageMatch = (row.course_activity || '').match(/\((Stage\s*\d+|Postgraduate[^)]*)\)/i);
+        const stageName = stageMatch ? stageMatch[1] : (official?.stage || '');
+
+        let courseTitle = official?.title;
+        if (!courseTitle && row.course_activity) {
+          courseTitle = row.course_activity
+            .replace(/\s*[•\-]\s*Cycle\s+[^\n]+/gi, '')
+            .replace(/\s*[•\-]\s*(?:Fall|Spring|Summer)\s+Semester\s+[^\n]+/gi, '')
+            .replace(/\s*[•\-]\s*Active\s+Cycle[^\n]*/gi, '')
+            .replace(new RegExp(`^${code}\\s*:\\s*`, 'i'), '')
+            .replace(/\s*\([^)]*\)\s*$/, '')
+            .trim();
+        }
+        if (!courseTitle || courseTitle === row.notes) {
+          courseTitle = 'Instructional Course';
+        }
+
+        const courseObj = {
+          code: code || 'GEN',
+          title: courseTitle,
+          stage: stageName,
+        };
+
+        if (!row.teacher_id || !row.date) {
+          return {
+            ...row,
+            course: courseObj,
+          };
+        }
+
+        const weekBounds = getUniversityWeekBounds(row.date);
+
+        // Relevant approved/endorsed statuses:
+        // For PENDING_DEAN: A claim is endorsed if it reached PENDING_COORDINATOR, APPROVED, or PAID
+        // For PENDING_COORDINATOR: A claim is approved if it reached APPROVED or PAID
+        const relevantStatuses =
+          row.status === 'PENDING_DEAN'
+            ? ['PENDING_COORDINATOR', 'APPROVED', 'PAID']
+            : ['APPROVED', 'PAID'];
+
+        const priorApprovedHours = allActiveRecords
+          .filter((other) => {
+            if (other.id === row.id) return false;
+            if (other.teacher_id !== row.teacher_id) return false;
+            if (!relevantStatuses.includes(other.status)) return false;
+            const otherDate = typeof other.date === 'string' ? other.date.split('T')[0] : '';
+            return otherDate >= weekBounds.startDate && otherDate <= weekBounds.endDate;
+          })
+          .reduce((sum, other) => sum + Number(other.hours || 0), 0);
+
+        const dynamicWeeklyTotal = Number((priorApprovedHours + rowHours).toFixed(1));
+        const dynamicExceedsCap = dynamicWeeklyTotal > teacherCap;
+        const isSpecialCondition = Boolean(row.is_special_condition || dynamicExceedsCap);
+
+        return {
+          ...row,
+          course: courseObj,
+          prior_approved_hours: priorApprovedHours,
+          dynamic_weekly_total: dynamicWeeklyTotal,
+          dynamic_exceeds_cap: dynamicExceedsCap,
+          is_special_condition: isSpecialCondition,
+        };
+      });
+
+      return NextResponse.json(
+        { success: true, data: annotatedRows },
+        { headers: NO_CACHE_HEADERS }
+      );
+    }
+
     return NextResponse.json(
-      { success: true, data: data || [] },
+      { success: true, data: [] },
       { headers: NO_CACHE_HEADERS }
     );
   } catch (err: unknown) {

@@ -203,6 +203,8 @@ export interface TeacherLog {
   status: 'APPROVED' | 'PENDING' | 'PENDING_HOD_APPROVAL' | 'REJECTED';
   departmentName?: string;
   submittedByName?: string;
+  endorsedByDeanName?: string;
+  approvedByName?: string;
   sessionType?: string;
   rejectionReason?: string;
   isSpecialCondition?: boolean;
@@ -301,6 +303,7 @@ export interface SystemSettings {
   id: number;
   base_currency: 'USD' | 'IQD';
   exchange_rate: number;
+  iqd_cash_rounding_step?: number;
   finance_can_edit_exchange?: boolean;
   coordinator_can_view_currency?: boolean;
   acting_dean_coverage_enabled?: boolean;

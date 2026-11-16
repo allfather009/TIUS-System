@@ -2,7 +2,7 @@ import { createClient } from '@/lib/supabase/client';
 import { Department, UniversityUser, UserRole, EmploymentType, DashboardMetrics, TeacherPortalData, EMPTY_TEACHER_PORTAL_DATA } from '@/types/database';
 import { getPayrollSettings } from './payrollSettingsService';
 import { getSystemSettings } from './systemSettingsService';
-import { getAcademicRates, getRateForTitle } from './rateService';
+import { getAcademicRates, getRateForTitle, getRateIqdForTitle } from './rateService';
 import { recordAuditLog, resolveClientActor } from './auditService';
 
 const STORAGE_USERS_KEY = 'tius_local_users_v2';
@@ -73,14 +73,14 @@ export async function updateUserRole(
 ): Promise<{ success: boolean; error?: string; user?: UniversityUser }> {
   try {
     const supabase = createClient();
-    
+
     // Resolve primary department_id: if departmentIds is provided, default to first department
     let resolvedDeptId =
       departmentId !== undefined
         ? departmentId
         : departmentIds && departmentIds.length > 0
-        ? departmentIds[0]
-        : null;
+          ? departmentIds[0]
+          : null;
 
     // Enforce 2-department limit for HoD and clear managed_department_ids for non-HoD
     let resolvedManagedIds: string[] = [];
@@ -89,10 +89,10 @@ export async function updateUserRole(
         managedDepartmentIds !== undefined && managedDepartmentIds !== null
           ? managedDepartmentIds
           : departmentIds && departmentIds.length > 0
-          ? departmentIds
-          : resolvedDeptId
-          ? [resolvedDeptId]
-          : [];
+            ? departmentIds
+            : resolvedDeptId
+              ? [resolvedDeptId]
+              : [];
       resolvedManagedIds = rawManaged.slice(0, 2);
       if (!resolvedDeptId && resolvedManagedIds.length > 0) {
         resolvedDeptId = resolvedManagedIds[0];
@@ -245,8 +245,8 @@ export async function updateUserRole(
       departmentId !== undefined
         ? departmentId
         : departmentIds && departmentIds.length > 0
-        ? departmentIds[0]
-        : null;
+          ? departmentIds[0]
+          : null;
 
     let resolvedManagedIds: string[] = [];
     if (role === 'HOD') {
@@ -254,10 +254,10 @@ export async function updateUserRole(
         managedDepartmentIds !== undefined && managedDepartmentIds !== null
           ? managedDepartmentIds
           : departmentIds && departmentIds.length > 0
-          ? departmentIds
-          : resolvedDeptId
-          ? [resolvedDeptId]
-          : [];
+            ? departmentIds
+            : resolvedDeptId
+              ? [resolvedDeptId]
+              : [];
       resolvedManagedIds = rawManaged.slice(0, 2);
       if (!resolvedDeptId && resolvedManagedIds.length > 0) {
         resolvedDeptId = resolvedManagedIds[0];
@@ -328,7 +328,7 @@ export async function updateUserPermissions(
       console.warn('Supabase update error:', error);
       return { success: false, error: error.message || 'Supabase update failed.' };
     }
-    
+
     const targetUser = (data && data.length > 0 ? data[0] : null) as UniversityUser | null;
     if (targetUser) {
       updateLocalUser(targetUser);
@@ -433,11 +433,11 @@ export async function deleteUser(userId: string): Promise<{ success: boolean; er
       .maybeSingle();
 
     const { error } = await supabase.from('users').delete().eq('id', userId);
-    
+
     if (!error) {
       if (typeof window !== 'undefined') {
-         const current = await getUsers();
-         localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(current.filter((u) => u.id !== userId)));
+        const current = await getUsers();
+        localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(current.filter((u) => u.id !== userId)));
       }
       const resolvedActor = resolveClientActor();
       recordAuditLog({
@@ -863,7 +863,7 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
     const activeCycleName = payrollSettings?.cycle_name || 'Active Cycle: Sep 25 - Oct 25';
     const systemSettings = await getSystemSettings();
 
-    // 1. Fetch faculty member record (supports TEACHER, DEAN, and VICE_DEAN)
+    // 1. Fetch faculty member record (supports TEACHER, DEAN, VICE_DEAN, HOD, and COORDINATOR)
     let userQuery = supabase.from('users').select('*, department:departments(*)');
     if (targetIdOrEmail) {
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetIdOrEmail);
@@ -873,7 +873,7 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
         userQuery = userQuery.ilike('email', targetIdOrEmail);
       }
     } else {
-      userQuery = userQuery.in('role', ['TEACHER', 'DEAN', 'VICE_DEAN']).limit(1);
+      userQuery = userQuery.in('role', ['TEACHER', 'DEAN', 'VICE_DEAN', 'HOD', 'COORDINATOR']).limit(1);
     }
     const { data: userRecList } = await userQuery;
     const userRec = Array.isArray(userRecList) ? userRecList[0] : userRecList;
@@ -914,6 +914,7 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
       .select(`
         *,
         submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, academic_title),
+        dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title),
         department_rel:departments(id, name, code)
       `)
       .eq('teacher_id', userRec.id)
@@ -929,8 +930,11 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
         else status = 'PENDING';
 
         const submitterObj = ts.submitted_by as { name?: string } | null;
+        const deanApproverObj = ts.dean_approver as { name?: string } | null;
         const deptRelObj = ts.department_rel as { name?: string } | null;
         const submittedByName = submitterObj?.name || departmentHod.name || 'Head of Department';
+        const endorsedByDeanName = deanApproverObj?.name || (ts.dean_approved_by ? 'Faculty Dean' : undefined);
+        const approvedByName = 'Academic Coordinator';
         const departmentName = deptRelObj?.name || (ts.department as string) || userRec.department?.name || 'Department of Academic Studies';
 
         // Extract rejection note if present
@@ -989,7 +993,16 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
         (acc: number, ts: Record<string, unknown>) => acc + (Number(ts.hours) || 0),
         0
       );
-      const hourlyRate = currentTeacher.hourly_rate || 40.0;
+      // Resolve canonical IQD hourly rate: prefer timesheet's locked_rate_iqd, or title rate
+      const tsWithRate = timesheets.find((ts: Record<string, unknown>) => ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0);
+      let hourlyRate = tsWithRate ? Number(tsWithRate.locked_rate_iqd) : 0;
+      if (!hourlyRate || hourlyRate <= 0) {
+        if (currentTeacher.hourly_rate && Number(currentTeacher.hourly_rate) > 1000) {
+          hourlyRate = Number(currentTeacher.hourly_rate);
+        } else {
+          hourlyRate = getRateIqdForTitle(currentTeacher.academic_title || currentTeacher.role);
+        }
+      }
 
       // 4. Approved Payout: Only calculate Total Payout using logs that are APPROVED or PAID in the active cycle
       const approvedCycleTimesheets = validActiveCycleTimesheets.filter((ts: Record<string, unknown>) => {
@@ -1044,10 +1057,17 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
     }
 
     // Teacher exists but has 0 timesheets logged yet
+    let fallbackHourlyRate = 0;
+    if (currentTeacher.hourly_rate && Number(currentTeacher.hourly_rate) > 1000) {
+      fallbackHourlyRate = Number(currentTeacher.hourly_rate);
+    } else {
+      fallbackHourlyRate = getRateIqdForTitle(currentTeacher.academic_title || currentTeacher.role);
+    }
+
     return {
       ...EMPTY_TEACHER_PORTAL_DATA,
       teacher: currentTeacher,
-      hourlyRate: currentTeacher.hourly_rate || 40.0,
+      hourlyRate: fallbackHourlyRate,
       weeklyCapHours: currentTeacher.max_weekly_hours != null ? Number(currentTeacher.max_weekly_hours) : 8.0,
       departmentHod,
       activeCycleName,

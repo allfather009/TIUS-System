@@ -155,6 +155,7 @@ export async function POST(req: Request) {
     if (body.coordinator_can_view_currency !== undefined) updatePayload.coordinator_can_view_currency = body.coordinator_can_view_currency;
     if (body.acting_dean_coverage_enabled !== undefined) updatePayload.acting_dean_coverage_enabled = body.acting_dean_coverage_enabled;
     if (body.acting_dean_covered_faculty_ids !== undefined) updatePayload.acting_dean_covered_faculty_ids = body.acting_dean_covered_faculty_ids;
+    if (body.iqd_cash_rounding_step !== undefined) updatePayload.iqd_cash_rounding_step = body.iqd_cash_rounding_step;
     if (body.role_permissions !== undefined) updatePayload.role_permissions = body.role_permissions;
 
     const { data, error } = await admin

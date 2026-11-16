@@ -397,8 +397,8 @@ export default function HodSubmissionsLogPage() {
         />
 
         {/* Page Main Content */}
-        <main className="w-full pt-20 pb-20 px-3 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto space-y-6">
+        <main className={`w-full ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-20 px-3 sm:px-6 lg:px-8`}>
+          <div className="max-w-7xl mx-auto space-y-6 pt-2">
             {/* Top Action & Department Banner */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-slate-100 shadow-xs">
               <div className="space-y-1">

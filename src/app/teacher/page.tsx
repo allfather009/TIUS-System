@@ -139,7 +139,7 @@ export default function TeacherPortalPage() {
       {/* Navigation Sidebar */}
       <Sidebar
         activeItem="teacher"
-        activeRole="TEACHER"
+        activeRole={session.role || session.user?.role || 'TEACHER'}
         onDownloadSlip={() => setIsSlipModalOpen(true)}
         onOpenCurrencySettings={canViewCurrency ? () => setIsCurrencyModalOpen(true) : undefined}
         onOpenCycleSettings={canManageCycles ? () => setIsCycleModalOpen(true) : undefined}
@@ -150,30 +150,35 @@ export default function TeacherPortalPage() {
         {/* Top Header */}
         <Header
           breadcrumbCategory="TIU Academic Portal"
-          breadcrumbPage="Extra Hours &amp; Payroll"
-          activeViewLabel="Teacher"
+          breadcrumbPage="Teaching Portal &amp; Logs"
+          activeViewLabel={session.activeViewLabel || 'Teaching Faculty'}
           customPermissions={userPerms}
         />
 
         {/* Page Content */}
-        <main className="w-full pt-20 pb-16 px-3 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto space-y-6">
+        <main className={`w-full ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-16 px-3 sm:px-6 lg:px-8`}>
+          <div className="max-w-7xl mx-auto space-y-6 pt-2">
             {/* Informational Policy Banner */}
             <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-indigo-50/80 border border-indigo-100/90 text-xs text-indigo-950 shadow-2xs">
               <div className="w-7 h-7 rounded-xl bg-indigo-100 flex items-center justify-center shrink-0 text-indigo-700">
                 <Info className="w-4 h-4" />
               </div>
               <p className="font-medium leading-relaxed">
-                Extra hours requests are submitted on your behalf by your Head of Department and reviewed by the Academic Coordinator.
+                Extra hours claims are submitted on your behalf by your Head of Department, endorsed by your Faculty Dean (Stage 1), and approved by the Academic Coordinator (Stage 2).
               </p>
             </div>
 
             {/* Welcome Hero Section (Read-Only) */}
             <TeacherHero
               teacherName={session.user?.name || data.teacher.name || 'Faculty Member'}
-              departmentFaculty={data.teacher?.department?.name || 'Faculty of Computer Engineering & IT'}
+              departmentFaculty={
+                (typeof data.teacher?.department === 'object' && data.teacher?.department?.name) ||
+                (typeof data.teacher?.department === 'string' && data.teacher?.department) ||
+                data.logs[0]?.departmentName ||
+                'Academic Department'
+              }
               semester="Academic Year 2026–2027"
-              selectedMonth={data.activeCycleName || 'Active Cycle: Sep 25 - Oct 25'}
+              selectedMonth={data.activeCycleName || 'Active Cycle'}
               weeklyCap={data.teacher.max_weekly_hours != null ? Number(data.teacher.max_weekly_hours) : data.weeklyCapHours || 8.0}
             />
 

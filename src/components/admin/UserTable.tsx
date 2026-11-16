@@ -34,7 +34,18 @@ interface UserTableProps {
   onRefresh?: () => void;
   isReadOnly?: boolean;
   title?: string;
+  mode?: 'admin' | 'hod';
 }
+
+const STANDARD_ACADEMIC_TITLES = [
+  'Professor',
+  'Associate Professor',
+  'Assistant Professor',
+  'Lecturer',
+  'Assistant Lecturer',
+  'Teaching Assistant / Lab Lead',
+  'Senior Clinical Lecturer',
+];
 
 export function UserTable({
   users,
@@ -44,9 +55,14 @@ export function UserTable({
   onRefresh,
   isReadOnly = false,
   title,
+  mode: explicitMode,
 }: UserTableProps) {
+  const mode = explicitMode || (isReadOnly ? 'hod' : 'admin');
+
   const [search, setSearch] = useState('');
   const [selectedDept, setSelectedDept] = useState<string>('ALL');
+  const [selectedTitle, setSelectedTitle] = useState<string>('ALL');
+  const [selectedContract, setSelectedContract] = useState<string>('ALL');
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('ACTIVE');
   const [userToDelete, setUserToDelete] = useState<UniversityUser | null>(null);
@@ -81,23 +97,49 @@ export function UserTable({
         (u.academic_title && u.academic_title.toLowerCase().includes(searchLower)) ||
         (u.department?.name && u.department.name.toLowerCase().includes(searchLower));
 
-      // Department
+      // Role
+      const matchesRole =
+        selectedRoleFilter === 'ALL' || u.role === selectedRoleFilter;
+
+      if (mode === 'hod') {
+        // Academic Title
+        const uTitle = (u.academic_title || (u as any).academicTitle || '').trim().toLowerCase();
+        const matchesTitle =
+          selectedTitle === 'ALL' || uTitle === selectedTitle.trim().toLowerCase();
+
+        // Contract Type (Full-Time vs Part-Time)
+        const emp = (u.employment_type || (u as any).contract_type || (u as any).contractType || '').toUpperCase();
+        const isPartTime = emp.includes('PART') || emp === 'PT';
+        const matchesContract =
+          selectedContract === 'ALL' ||
+          (selectedContract === 'FULL_TIME' && !isPartTime) ||
+          (selectedContract === 'PART_TIME' && isPartTime);
+
+        return matchesSearch && matchesRole && matchesTitle && matchesContract;
+      }
+
+      // Department (Admin mode)
       const matchesDept =
         selectedDept === 'ALL' ||
         u.department_id === selectedDept ||
         (Array.isArray(u.department_ids) && u.department_ids.includes(selectedDept));
 
-      // Role
-      const matchesRole =
-        selectedRoleFilter === 'ALL' || u.role === selectedRoleFilter;
-
-      // Status
+      // Status (Admin mode)
       const matchesStatus =
         selectedStatus === 'ALL' || (selectedStatus === 'ACTIVE' && u.is_active !== false);
 
       return matchesSearch && matchesDept && matchesRole && matchesStatus;
     });
-  }, [directoryUsers, search, selectedDept, selectedRoleFilter, selectedStatus]);
+  }, [
+    directoryUsers,
+    search,
+    selectedRoleFilter,
+    mode,
+    selectedTitle,
+    selectedContract,
+    selectedDept,
+    selectedStatus,
+  ]);
 
   // Counts for role quick filters
   const counts = useMemo(() => {
@@ -119,7 +161,7 @@ export function UserTable({
   // Reset currentPage to 1 whenever search or filter options change
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [search, selectedDept, selectedRoleFilter, selectedStatus]);
+  }, [search, selectedDept, selectedRoleFilter, selectedStatus, selectedTitle, selectedContract]);
 
   const paginatedUsers = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
@@ -244,6 +286,55 @@ export function UserTable({
     ];
   }, [departments]);
 
+  const titleFilterOptions: CustomSelectOption[] = useMemo(() => {
+    const presentTitles = new Set<string>();
+    directoryUsers.forEach((u) => {
+      const t = (u.academic_title || (u as any).academicTitle || '').trim();
+      if (t && t.toLowerCase() !== 'head of department') {
+        presentTitles.add(t);
+      }
+    });
+
+    const allTitles = [
+      ...STANDARD_ACADEMIC_TITLES,
+      ...Array.from(presentTitles).filter(
+        (pt) => !STANDARD_ACADEMIC_TITLES.some((st) => st.toLowerCase() === pt.toLowerCase())
+      ),
+    ];
+
+    return [
+      { value: 'ALL', label: 'All Academic Titles' },
+      ...allTitles.map((t) => {
+        const count = directoryUsers.filter((u) => {
+          const ut = (u.academic_title || (u as any).academicTitle || '').trim().toLowerCase();
+          return ut === t.toLowerCase();
+        }).length;
+        return {
+          value: t,
+          label: t,
+          badge: count > 0 ? `${count}` : undefined,
+        };
+      }),
+    ];
+  }, [directoryUsers]);
+
+  const contractFilterOptions: CustomSelectOption[] = useMemo(() => {
+    const ftCount = directoryUsers.filter((u) => {
+      const emp = (u.employment_type || (u as any).contract_type || (u as any).contractType || '').toUpperCase();
+      return !emp.includes('PART') && emp !== 'PT';
+    }).length;
+    const ptCount = directoryUsers.filter((u) => {
+      const emp = (u.employment_type || (u as any).contract_type || (u as any).contractType || '').toUpperCase();
+      return emp.includes('PART') || emp === 'PT';
+    }).length;
+
+    return [
+      { value: 'ALL', label: 'All Contracts' },
+      { value: 'FULL_TIME', label: 'Full-Time', badge: `${ftCount}` },
+      { value: 'PART_TIME', label: 'Part-Time', badge: `${ptCount}` },
+    ];
+  }, [directoryUsers]);
+
   const statusFilterOptions: CustomSelectOption[] = [
     { value: 'ACTIVE', label: 'Active Staff' },
     { value: 'ALL', label: 'All Records' },
@@ -277,34 +368,62 @@ export function UserTable({
             )}
           </div>
 
-          {/* Department Filter */}
+          {/* Department Filter (Admin) or Academic Title Filter (HoD) */}
           <div className="w-full md:w-64">
-            <CustomSelect
-              value={selectedDept}
-              onChange={(val) => {
-                setSelectedDept(val);
-                setCurrentPage(1);
-              }}
-              options={deptFilterOptions}
-              placeholder="All Faculties & Units"
-              searchPlaceholder="Filter departments..."
-              triggerClassName="h-10"
-            />
+            {mode === 'hod' ? (
+              <CustomSelect
+                value={selectedTitle}
+                onChange={(val) => {
+                  setSelectedTitle(val);
+                  setCurrentPage(1);
+                }}
+                options={titleFilterOptions}
+                placeholder="All Academic Titles"
+                searchPlaceholder="Filter academic titles..."
+                triggerClassName="h-10"
+              />
+            ) : (
+              <CustomSelect
+                value={selectedDept}
+                onChange={(val) => {
+                  setSelectedDept(val);
+                  setCurrentPage(1);
+                }}
+                options={deptFilterOptions}
+                placeholder="All Faculties & Units"
+                searchPlaceholder="Filter departments..."
+                triggerClassName="h-10"
+              />
+            )}
           </div>
 
-          {/* Status Filter */}
-          <div className="w-full md:w-40">
-            <CustomSelect
-              value={selectedStatus}
-              onChange={(val) => {
-                setSelectedStatus(val);
-                setCurrentPage(1);
-              }}
-              options={statusFilterOptions}
-              placeholder="Filter status..."
-              searchable={false}
-              triggerClassName="h-10"
-            />
+          {/* Status Filter (Admin) or Contract Type Filter (HoD) */}
+          <div className="w-full md:w-44">
+            {mode === 'hod' ? (
+              <CustomSelect
+                value={selectedContract}
+                onChange={(val) => {
+                  setSelectedContract(val);
+                  setCurrentPage(1);
+                }}
+                options={contractFilterOptions}
+                placeholder="All Contracts"
+                searchable={false}
+                triggerClassName="h-10"
+              />
+            ) : (
+              <CustomSelect
+                value={selectedStatus}
+                onChange={(val) => {
+                  setSelectedStatus(val);
+                  setCurrentPage(1);
+                }}
+                options={statusFilterOptions}
+                placeholder="Filter status..."
+                searchable={false}
+                triggerClassName="h-10"
+              />
+            )}
           </div>
         </div>
 
@@ -451,7 +570,9 @@ export function UserTable({
             <thead>
               <tr className="bg-slate-50/75 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th className="py-3.5 px-4 align-middle">Staff Member</th>
-                <th className="py-3.5 px-4 align-middle">Academic Title</th>
+                <th className="py-3.5 px-4 align-middle">
+                  {mode === 'hod' ? 'Academic Title & Contract' : 'Academic Title'}
+                </th>
                 <th className="py-3.5 px-4 align-middle">Department</th>
                 <th className="py-3.5 px-4 align-middle">Assigned Role</th>
                 <th className="py-3.5 px-4 align-middle">Weekly Extra Hours Cap</th>
@@ -532,16 +653,32 @@ export function UserTable({
                         </div>
                       </td>
 
-                      {/* Academic Title */}
+                      {/* Academic Title & Contract Type */}
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        {user.academic_title &&
-                        user.academic_title.toLowerCase().trim() !== 'head of department' ? (
-                          <span className="text-slate-700 text-xs font-medium">
-                            {user.academic_title}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400 font-mono text-xs">— Not Assigned —</span>
-                        )}
+                        <div className="flex flex-col gap-1 items-start">
+                          {user.academic_title &&
+                          user.academic_title.toLowerCase().trim() !== 'head of department' ? (
+                            <span className="text-slate-800 text-xs font-semibold">
+                              {user.academic_title}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 font-mono text-xs">— Not Assigned —</span>
+                          )}
+
+                          {mode === 'hod' && (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border tracking-tight ${
+                                user.employment_type === 'PART_TIME' || (user as any).contractType === 'Part-Time'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200/80'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200/80'
+                              }`}
+                            >
+                              {user.employment_type === 'PART_TIME' || (user as any).contractType === 'Part-Time'
+                                ? 'Part-Time'
+                                : 'Full-Time'}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Department */}

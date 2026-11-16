@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { X, Clock, Calendar, CheckCircle2, FileText, MoreHorizontal, Edit2, Trash2 } from 'lucide-react';
 import { PayrollFacultyRow } from '@/types/payroll';
+import { formatCurrencyAmount, formatHourlyRate, formatSplitCashPayout } from '@/lib/utils/currency';
 import { formatDateTime } from '@/lib/services/payrollService';
 import {
   DropdownMenu,
@@ -17,6 +18,7 @@ interface TeacherLogsModalProps {
   facultyRow: PayrollFacultyRow | null;
   currency?: 'USD' | 'IQD';
   exchangeRate?: number;
+  roundingStep?: number;
 }
 
 export function TeacherLogsModal({
@@ -25,6 +27,7 @@ export function TeacherLogsModal({
   facultyRow,
   currency = 'USD',
   exchangeRate = 150000,
+  roundingStep = 250,
 }: TeacherLogsModalProps) {
   const [deleteConfirmationId, setDeleteConfirmationId] = useState<string | null>(null);
 
@@ -33,14 +36,10 @@ export function TeacherLogsModal({
   const entries = facultyRow.timesheetEntries || [];
   const totalHours = entries.reduce((acc, e) => acc + Number(e.hours || 0), 0) || facultyRow.billedHours;
   const totalGross = totalHours * facultyRow.approvedRate;
+  const split = formatSplitCashPayout(totalGross, currency, exchangeRate, roundingStep);
 
-  const fmtRate = (amount: number, isGross = false) => {
-    if (currency === 'IQD') {
-      const converted = amount * (exchangeRate / 100);
-      return `IQD ${converted.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-    }
-    return `$${isGross ? amount.toLocaleString('en-US', { minimumFractionDigits: 2 }) : amount.toFixed(2)}`;
-  };
+  const fmtRate = (amount: number) => formatHourlyRate(amount, currency, exchangeRate);
+  const fmtGross = (amount: number) => formatCurrencyAmount(amount, currency, exchangeRate);
 
   const handleDeleteConfirm = (id: string) => {
     // Implement delete logic here, e.g., calling an API
@@ -71,7 +70,7 @@ export function TeacherLogsModal({
                 <p className="text-xs text-slate-500 mt-0.5">
                   {facultyRow.departmentName || 'Department of Computer Engineering'} • Rate:{' '}
                   <strong className="text-slate-800 font-semibold">
-                    {fmtRate(facultyRow.approvedRate)} / hr
+                    {fmtRate(facultyRow.approvedRate)}
                   </strong>
                 </p>
               </div>
@@ -102,8 +101,13 @@ export function TeacherLogsModal({
               <span className="text-slate-600">
                 Calculated Payout:{' '}
                 <strong className="text-[#540225] font-extrabold text-sm">
-                  {fmtRate(totalGross, true)}
+                  {currency === 'USD' ? `${split.exactUSDFormatted} USD` : split.formattedDisplay}
                 </strong>
+                {currency === 'USD' && (split.isSplit || split.isOnlyIQD) && (
+                  <span className="text-[11px] text-slate-500 font-medium ml-1">
+                    ({split.formattedDisplay})
+                  </span>
+                )}
               </span>
             </div>
           </div>

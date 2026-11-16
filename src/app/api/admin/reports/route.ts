@@ -845,6 +845,7 @@ export async function GET(request: NextRequest) {
             iqdPerUsd,
             iqdPer100Usd,
             rawExchangeRate,
+            iqdCashRoundingStep: Number(settingsObj?.iqd_cash_rounding_step || 250),
           },
           breakdowns: {
             byDepartment,

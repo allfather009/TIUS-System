@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Department, UniversityUser, UserRole, EmploymentType, AcademicRate, SystemSettings } from '@/types/database';
 import { X, Check } from 'lucide-react';
 import { getAcademicRates, getRateForTitle } from '@/lib/services/rateService';
+import { getIqdPerUsd } from '@/lib/utils/currency';
 import { getSystemSettings } from '@/lib/services/systemSettingsService';
 import { CustomSelect, CustomSelectGroup, CustomSelectOption } from '@/components/ui/CustomSelect';
 
@@ -61,12 +62,18 @@ export function AddUserModal({
     }
   }, [isOpen]);
 
-  const fmtRate = (usdRate: number) => {
-    if (!sysSettings) return `$${usdRate.toFixed(2)}`;
+  const fmtRate = (val: AcademicRate | number) => {
+    if (!sysSettings) return typeof val === 'object' ? `$${val.hourly_rate.toFixed(2)}` : `$${Number(val).toFixed(2)}`;
+    const iqdPerUsd = getIqdPerUsd(sysSettings.exchange_rate);
+    const iqd = typeof val === 'object'
+      ? (val.hourly_rate_iqd != null ? Number(val.hourly_rate_iqd) : Math.round(Number(val.hourly_rate) * iqdPerUsd))
+      : (val > 1000 ? val : Math.round(val * iqdPerUsd));
+
     if (sysSettings.base_currency === 'IQD') {
-      return `IQD ${(usdRate * (sysSettings.exchange_rate / 100)).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+      return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
     }
-    return `$${usdRate.toFixed(2)}`;
+    const usd = iqdPerUsd > 0 ? iqd / iqdPerUsd : 0;
+    return `$${usd.toFixed(2)}`;
   };
 
   const departmentGroups: CustomSelectGroup[] = useMemo(() => {
@@ -101,8 +108,8 @@ export function AddUserModal({
       .filter((r) => r.is_active !== false)
       .map((r) => ({
         value: r.title,
-        label: `${r.title} — ${fmtRate(Number(r.hourly_rate))}/hr`,
-        badge: fmtRate(Number(r.hourly_rate)),
+        label: `${r.title} — ${fmtRate(r)}/hr`,
+        badge: fmtRate(r),
       }));
   }, [rates, sysSettings]);
 

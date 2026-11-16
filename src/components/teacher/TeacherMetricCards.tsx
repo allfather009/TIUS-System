@@ -3,6 +3,7 @@
 import React from 'react';
 import { Clock, CheckCircle2, ClipboardList } from 'lucide-react';
 import { TeacherPortalData } from '@/types/database';
+import { formatCurrencyAmount, formatSplitCashPayout } from '@/lib/utils/currency';
 
 interface TeacherMetricCardsProps {
   data: TeacherPortalData;
@@ -16,17 +17,13 @@ export function TeacherMetricCards({ data }: TeacherMetricCardsProps) {
   const pendingHours = pendingLogs.reduce((acc, l) => acc + (Number(l.duration) || 0), 0);
   const totalRequests = data.logs.length;
 
-  const fmtCurrency = (usdVal: number) => {
-    if (!data.systemSettings) return `$${usdVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const fmtCurrency = (iqdVal: number) => {
+    if (!data.systemSettings) return `${Math.round(iqdVal).toLocaleString('en-US')} IQD`;
     const { base_currency, exchange_rate } = data.systemSettings;
-    if (base_currency === 'IQD') {
-      const iqd = usdVal * (exchange_rate / 100);
-      return `IQD ${iqd.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-    }
-    return `$${usdVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    return formatCurrencyAmount(iqdVal, base_currency, exchange_rate, { showCurrencySuffix: true });
   };
 
-  const approvedPayout = approvedHours * (data.hourlyRate || 40);
+  const approvedPayout = approvedHours * (data.hourlyRate || 22000);
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -56,7 +53,19 @@ export function TeacherMetricCards({ data }: TeacherMetricCardsProps) {
           </div>
           {approvedPayout > 0 && (
             <span className="font-mono text-[11px] font-bold text-slate-600">
-              {fmtCurrency(approvedPayout)}
+              {data.systemSettings?.base_currency === 'USD'
+                ? (() => {
+                    const split = formatSplitCashPayout(
+                      approvedPayout,
+                      'USD',
+                      data.systemSettings.exchange_rate,
+                      data.systemSettings.iqd_cash_rounding_step || 250
+                    );
+                    return (split.isSplit || split.isOnlyIQD)
+                      ? `${split.exactUSDFormatted} USD (${split.formattedDisplay})`
+                      : `${split.exactUSDFormatted} USD`;
+                  })()
+                : fmtCurrency(approvedPayout)}
             </span>
           )}
         </div>
@@ -85,7 +94,7 @@ export function TeacherMetricCards({ data }: TeacherMetricCardsProps) {
           <div className="text-[11px] text-amber-800 flex items-center gap-1.5 font-medium">
             <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
             <span>
-              {pendingLogs.length} request{pendingLogs.length === 1 ? '' : 's'} awaiting Coordinator action
+              {pendingLogs.length} request{pendingLogs.length === 1 ? '' : 's'} in Dean / Coordinator review
             </span>
           </div>
         </div>

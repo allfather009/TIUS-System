@@ -363,7 +363,14 @@ export async function middleware(request: NextRequest) {
   
   // 2. Teacher Route (/teacher, /teacher/*)
   else if (isTeacherRoute) {
-    if (userRole === 'TEACHER' || userRole === 'DEAN' || userRole === 'VICE_DEAN' || isSuperAdmin) {
+    if (
+      userRole === 'TEACHER' ||
+      userRole === 'DEAN' ||
+      userRole === 'VICE_DEAN' ||
+      userRole === 'HOD' ||
+      userRole === 'COORDINATOR' ||
+      isSuperAdmin
+    ) {
       allowed = true;
     } else {
       allowed = false;

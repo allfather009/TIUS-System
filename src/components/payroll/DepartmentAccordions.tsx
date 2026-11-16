@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Banknote, Search, CheckCircle2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Banknote, Search } from 'lucide-react';
 import { DepartmentPayrollGroup, PayrollFacultyRow } from '@/types/payroll';
 import { TeacherLogsModal } from './TeacherLogsModal';
+import { formatCurrencyAmount, formatHourlyRate, formatSplitCashPayout } from '@/lib/utils/currency';
 
 interface DepartmentAccordionsProps {
   departments: DepartmentPayrollGroup[];
@@ -16,6 +17,7 @@ interface DepartmentAccordionsProps {
   onViewLogs?: (row: PayrollFacultyRow) => void;
   currency?: 'USD' | 'IQD';
   exchangeRate?: number;
+  roundingStep?: number;
 }
 
 export function DepartmentAccordions({
@@ -29,6 +31,7 @@ export function DepartmentAccordions({
   onViewLogs,
   currency = 'USD',
   exchangeRate = 150000,
+  roundingStep = 250,
 }: DepartmentAccordionsProps) {
   // Track expanded state of each department accordion
   const [expandedDepts, setExpandedDepts] = useState<Record<string, boolean>>(() => {
@@ -69,13 +72,8 @@ export function DepartmentAccordions({
     }));
   };
 
-  const fmtRate = (rate: number, isGross = false) => {
-    if (currency === 'IQD') {
-      const converted = rate * (exchangeRate / 100);
-      return `IQD ${converted.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-    }
-    return `$${rate.toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
-  };
+  const fmtRate = (rate: number) => formatHourlyRate(rate, currency, exchangeRate);
+  const fmtGross = (amount: number) => formatCurrencyAmount(amount, currency, exchangeRate);
 
   // Helper for avatar colors
   const getAvatarClass = (color: string) => {
@@ -178,7 +176,6 @@ export function DepartmentAccordions({
                   <th className="py-3 px-6">Faculty Beneficiary</th>
                   <th className="py-3 px-4">Department</th>
                   <th className="py-3 px-4">Submitted By (HoD)</th>
-                  <th className="py-3 px-4">Approved By (Coordinator)</th>
                   <th className="py-3 px-4">Contract Type</th>
                   <th className="py-3 px-4">Approved Rate</th>
                   <th className="py-3 px-4">Billed Hours</th>
@@ -190,7 +187,7 @@ export function DepartmentAccordions({
               <tbody className="divide-y divide-slate-100 text-xs">
                 {allRows.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-12 text-center text-slate-400">
+                    <td colSpan={10} className="py-12 text-center text-slate-400">
                       No faculty records match your criteria.
                     </td>
                   </tr>
@@ -245,14 +242,6 @@ export function DepartmentAccordions({
                         </div>
                       </td>
 
-                      {/* Approved By (Coordinator) */}
-                      <td className="py-3 px-4">
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 text-[11px] font-semibold border border-emerald-200">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                          <span>{row.approvedByName || 'Coordinator'}</span>
-                        </span>
-                      </td>
-
                       {/* Contract Type */}
                       <td className="py-3 px-4">
                         <span
@@ -268,7 +257,7 @@ export function DepartmentAccordions({
 
                       {/* Approved Rate */}
                       <td className="py-3 px-4 text-slate-600 font-medium">
-                        {fmtRate(row.approvedRate)} / hr
+                        {fmtRate(row.approvedRate)}
                       </td>
 
                       {/* Billed Hours */}
@@ -278,7 +267,22 @@ export function DepartmentAccordions({
 
                       {/* Calculated Gross */}
                       <td className="py-3 px-4 font-bold text-[#540225] text-sm">
-                        {fmtRate(row.calculatedGross, true)}
+                        {(() => {
+                          const split = formatSplitCashPayout(row.calculatedGross, currency, exchangeRate, roundingStep);
+                          const isUsd = currency === 'USD';
+                          return (
+                            <div className="flex flex-col">
+                              <span className="font-bold text-[#540225] text-sm whitespace-nowrap">
+                                {isUsd ? `${split.exactUSDFormatted} USD` : split.formattedDisplay}
+                              </span>
+                              {isUsd && (split.isSplit || split.isOnlyIQD) && (
+                                <span className="text-[10px] text-slate-500 font-medium">
+                                  ({split.formattedDisplay})
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Status */}
@@ -323,6 +327,7 @@ export function DepartmentAccordions({
           facultyRow={activeFacultyForLogs}
           currency={currency}
           exchangeRate={exchangeRate}
+          roundingStep={roundingStep}
         />
       </>
     );
@@ -403,18 +408,23 @@ export function DepartmentAccordions({
 
                   <span className="text-slate-500 font-medium">
                     Subtotal:{' '}
-                    <strong className="text-[#540225] font-bold text-sm">
-                      {fmtRate(dept.subtotalGross, true)}
-                    </strong>
+                    {(() => {
+                      const deptSplit = formatSplitCashPayout(dept.subtotalGross, currency, exchangeRate, roundingStep);
+                      const isUsd = currency === 'USD';
+                      return (
+                        <>
+                          <strong className="text-[#540225] font-bold text-sm">
+                            {isUsd ? `${deptSplit.exactUSDFormatted} USD` : deptSplit.formattedDisplay}
+                          </strong>
+                          {isUsd && (deptSplit.isSplit || deptSplit.isOnlyIQD) && (
+                            <span className="text-[11px] text-slate-500 font-normal ml-1">
+                              ({deptSplit.formattedDisplay})
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </span>
-
-                  <span className="text-slate-300">•</span>
-
-                  {/* Audit Status Badge */}
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#ffdea8] text-[#271900] text-[11px] font-bold border border-amber-200">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#7c5800]" />
-                    <span>{dept.hodSignedStatus}</span>
-                  </div>
                 </div>
               </div>
 
@@ -438,7 +448,6 @@ export function DepartmentAccordions({
                         </th>
                         <th className="py-3 px-6">Faculty Beneficiary</th>
                         <th className="py-3 px-4">Submitted By (HoD)</th>
-                        <th className="py-3 px-4">Approved By (Coordinator)</th>
                         <th className="py-3 px-4">Contract Type</th>
                         <th className="py-3 px-4">Approved Rate</th>
                         <th className="py-3 px-4">Billed Hours</th>
@@ -450,7 +459,7 @@ export function DepartmentAccordions({
                     <tbody className="divide-y divide-slate-100 text-xs">
                       {visibleRows.length === 0 ? (
                         <tr>
-                          <td colSpan={10} className="py-8 text-center text-slate-400">
+                          <td colSpan={9} className="py-8 text-center text-slate-400">
                             No matching faculty members in this department.
                           </td>
                         </tr>
@@ -504,14 +513,6 @@ export function DepartmentAccordions({
                               </div>
                             </td>
 
-                            {/* Approved By (Coordinator) */}
-                            <td className="py-3.5 px-4">
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 text-[11px] font-semibold border border-emerald-200">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                <span>{row.approvedByName || 'Coordinator'}</span>
-                              </span>
-                            </td>
-
                             {/* Contract Type */}
                             <td className="py-3.5 px-4">
                               <span
@@ -527,7 +528,7 @@ export function DepartmentAccordions({
 
                             {/* Approved Rate */}
                             <td className="py-3.5 px-4 text-slate-600 font-medium">
-                              {fmtRate(row.approvedRate)} / hr
+                              {fmtRate(row.approvedRate)}
                             </td>
 
                             {/* Billed Hours */}
@@ -537,7 +538,22 @@ export function DepartmentAccordions({
 
                             {/* Calculated Gross */}
                             <td className="py-3.5 px-4 font-bold text-[#0b1c30] group-hover:text-[#540225] text-sm">
-                              {fmtRate(row.calculatedGross, true)}
+                              {(() => {
+                                const split = formatSplitCashPayout(row.calculatedGross, currency, exchangeRate, roundingStep);
+                                const isUsd = currency === 'USD';
+                                return (
+                                  <div className="flex flex-col">
+                                    <span className="font-bold text-[#0b1c30] group-hover:text-[#540225] text-sm whitespace-nowrap">
+                                      {isUsd ? `${split.exactUSDFormatted} USD` : split.formattedDisplay}
+                                    </span>
+                                    {isUsd && (split.isSplit || split.isOnlyIQD) && (
+                                      <span className="text-[10px] text-slate-500 font-medium">
+                                        ({split.formattedDisplay})
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             {/* Status */}
@@ -586,6 +602,7 @@ export function DepartmentAccordions({
         facultyRow={activeFacultyForLogs}
         currency={currency}
         exchangeRate={exchangeRate}
+        roundingStep={roundingStep}
       />
     </>
   );

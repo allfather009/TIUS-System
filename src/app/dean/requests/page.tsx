@@ -15,7 +15,6 @@ import {
   Search,
   Building2,
   AlertCircle,
-  RefreshCw,
   GraduationCap,
   AlertTriangle,
   FileText,
@@ -26,8 +25,11 @@ import {
   Lock,
   Layers,
   Award,
+  Eye,
 } from 'lucide-react';
 import Link from 'next/link';
+import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
+import { getUniversityWeekBounds } from '@/lib/utils';
 
 interface DeanTimesheetRow {
   id: string;
@@ -39,6 +41,11 @@ interface DeanTimesheetRow {
   status: 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'PAID';
   course_code?: string | null;
   course_activity?: string | null;
+  course?: {
+    code: string;
+    title: string;
+    stage?: string;
+  } | null;
   session_type?: string | null;
   notes?: string | null;
   department?: string | null;
@@ -61,6 +68,9 @@ interface DeanTimesheetRow {
   previous_coordinator_rejected_at?: string | null;
   created_at?: string;
   approved_at?: string | null;
+  prior_approved_hours?: number;
+  dynamic_weekly_total?: number;
+  dynamic_exceeds_cap?: boolean;
   teacher?: {
     id: string;
     name: string;
@@ -81,6 +91,33 @@ interface DeanTimesheetRow {
     role?: string;
     academic_title?: string | null;
   } | null;
+}
+
+function checkDeanRowDynamicallyExceedsCap(
+  row: DeanTimesheetRow,
+  allRows: DeanTimesheetRow[]
+): boolean {
+  if (row.is_special_condition || row.dynamic_exceeds_cap) return true;
+  if (row.status !== 'PENDING_DEAN') return false;
+
+  const teacherId = row.teacher_id || row.teacher?.id;
+  if (!teacherId || !row.date) return false;
+
+  const teacherCap = row.teacher?.max_weekly_hours != null ? Number(row.teacher.max_weekly_hours) : 8.0;
+  const weekBounds = getUniversityWeekBounds(row.date);
+
+  const priorApproved = allRows
+    .filter((other) => {
+      if (other.id === row.id) return false;
+      const otherTeacherId = other.teacher_id || other.teacher?.id;
+      if (otherTeacherId !== teacherId) return false;
+      if (!['PENDING_COORDINATOR', 'APPROVED', 'PAID'].includes(other.status)) return false;
+      const otherDate = typeof other.date === 'string' ? other.date.split('T')[0] : '';
+      return otherDate >= weekBounds.startDate && otherDate <= weekBounds.endDate;
+    })
+    .reduce((sum, other) => sum + Number(other.hours || 0), 0);
+
+  return (priorApproved + Number(row.hours || 0)) > teacherCap;
 }
 
 export default function DeanApprovalsQueuePage() {
@@ -105,6 +142,9 @@ export default function DeanApprovalsQueuePage() {
   const [activeTab, setActiveTab] = useState<'PENDING' | 'ENDORSED' | 'REJECTED' | 'ALL'>('PENDING');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedWarningId, setExpandedWarningId] = useState<string | null>(null);
+
+  // Details Modal State
+  const [selectedDetailClaim, setSelectedDetailClaim] = useState<DeanTimesheetRow | null>(null);
 
   // Rejection Modal State
   const [rejectionModal, setRejectionModal] = useState<{
@@ -468,8 +508,8 @@ export default function DeanApprovalsQueuePage() {
           activeViewLabel={session.activeViewLabel}
         />
 
-        <main className="w-full flex-1 pt-20 pb-16 px-3 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto space-y-6">
+        <main className={`w-full flex-1 ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-16 px-3 sm:px-6 lg:px-8`}>
+          <div className="max-w-7xl mx-auto space-y-6 pt-2">
             {/* Page Header */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
@@ -523,15 +563,6 @@ export default function DeanApprovalsQueuePage() {
                     )}
                   </div>
                 ) : null}
-
-                <button
-                  onClick={() => loadRequests()}
-                  disabled={loading}
-                  className="p-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
-                  title="Refresh claims list"
-                >
-                  <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                </button>
               </div>
             </div>
 
@@ -728,7 +759,7 @@ export default function DeanApprovalsQueuePage() {
                       <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">HOURS &amp; SESSION</th>
                       <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">DEPARTMENT</th>
                       <th className="py-3.5 px-4 whitespace-nowrap min-w-[120px]">DATE</th>
-                      <th className="py-3.5 px-6 whitespace-nowrap min-w-[220px] text-right">ENDORSEMENT ACTION</th>
+                      <th className="py-3.5 px-6 whitespace-nowrap min-w-[270px] text-right">ENDORSEMENT ACTION</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
@@ -748,8 +779,9 @@ export default function DeanApprovalsQueuePage() {
                         const isPending = row.status === 'PENDING_DEAN';
                         const isDeanSelf = row.teacher?.role === 'DEAN';
                         const isResubmittedAfterCoord =
-                          row.was_rejected_by_coordinator === true ||
-                          Boolean(row.previous_coordinator_rejection_reason);
+                          isPending &&
+                          (row.was_rejected_by_coordinator === true ||
+                            Boolean(row.previous_coordinator_rejection_reason));
                         const isSelected = selectedRowIds.has(row.id);
                         const isWarningExpanded = expandedWarningId === row.id;
 
@@ -807,22 +839,60 @@ export default function DeanApprovalsQueuePage() {
 
                               {/* 2. Course & Stage */}
                               <td className="py-3.5 px-4">
-                                <div className="flex flex-col gap-1 max-w-[220px]">
-                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold border font-mono bg-slate-100 text-slate-800 border-slate-200 w-fit">
-                                    {row.course_code || 'GEN'}
-                                  </span>
-                                  <p className="text-slate-800 font-semibold text-xs leading-snug truncate" title={row.notes || row.course_activity || ''}>
-                                    {row.course_activity || row.notes || 'Instructional Course'}
-                                  </p>
-                                </div>
+                                {(() => {
+                                  const code = (row.course?.code || row.course_code || 'GEN').trim().toUpperCase();
+                                  let title = row.course?.title || '';
+                                  let stage = row.course?.stage || '';
+                                  const stageMatch = (row.course_activity || '').match(/\((Stage\s*\d+|Postgraduate[^)]*)\)/i);
+                                  if (stageMatch) stage = stageMatch[1];
+                                  if (!title && row.course_activity) {
+                                    let clean = row.course_activity
+                                      .replace(/\s*[•\-]\s*Cycle\s+[^\n]+/gi, '')
+                                      .replace(/\s*[•\-]\s*(?:Fall|Spring|Summer)\s+Semester\s+[^\n]+/gi, '')
+                                      .replace(/\s*[•\-]\s*Active\s+Cycle[^\n]*/gi, '')
+                                      .trim();
+                                    if (clean.includes(':')) {
+                                      title = clean.split(':')[1]?.trim() || '';
+                                    } else {
+                                      title = clean;
+                                    }
+                                    title = title.replace(/\s*\([^)]*\)\s*$/, '').trim();
+                                  }
+                                  if (!title || title === row.notes) title = 'Instructional Course';
+                                  const stageSuffix = stage ? ` (${stage})` : '';
+                                  const fullDisplay = `${code}: ${title}${stageSuffix}`;
+
+                                  return (
+                                    <div className="flex flex-col gap-1 max-w-[220px]">
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold border font-mono bg-slate-100 text-slate-800 border-slate-200 w-fit">
+                                        {code}
+                                      </span>
+                                      <p className="text-slate-800 font-semibold text-xs leading-snug truncate" title={fullDisplay}>
+                                        {title}{stageSuffix}
+                                      </p>
+                                    </div>
+                                  );
+                                })()}
                               </td>
 
                               {/* 3. Hours Breakdown */}
                               <td className="py-3.5 px-4">
-                                <div className="flex flex-col gap-0.5">
+                                <div className="flex flex-col gap-1">
                                   <span className="inline-block px-2.5 py-0.5 rounded-md bg-pink-50 text-[#540225] border border-pink-200 font-headline font-extrabold text-xs w-fit">
                                     {Number(row.hours).toFixed(1)} hrs total
                                   </span>
+                                  {(row.is_special_condition || row.dynamic_exceeds_cap || checkDeanRowDynamicallyExceedsCap(row, requests)) && (
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 font-bold text-[10px] shadow-2xs w-fit"
+                                      title={
+                                        row.special_condition_reason ||
+                                        'This request exceeds the weekly instructional cap and was authorized by the HoD under a special condition exception.'
+                                      }
+                                    >
+                                      <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                      <span>Special Exception</span>
+                                    </span>
+                                  )}
                                   <span className="text-[10px] text-slate-400 font-medium">
                                     {row.session_type || 'Extra Session'}
                                   </span>
@@ -854,15 +924,15 @@ export default function DeanApprovalsQueuePage() {
                               </td>
 
                               {/* 6. Status & Actions */}
-                              <td className="py-3.5 px-6 text-right">
-                                <div className="flex items-center justify-end gap-2 flex-wrap">
+                              <td className="py-3 px-6 text-right whitespace-nowrap">
+                                <div className="flex items-center justify-end gap-2 w-full">
                                   {isPending ? (
                                     <>
                                       <button
                                         type="button"
                                         onClick={() => handleEndorse(row.id)}
                                         disabled={actionLoadingId === row.id}
-                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all shadow-2xs cursor-pointer disabled:opacity-50"
+                                        className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all shadow-2xs cursor-pointer disabled:opacity-50 shrink-0"
                                       >
                                         <Check className="w-3.5 h-3.5" />
                                         <span>{actionLoadingId === row.id ? 'Endorsing...' : 'Endorse to Coordinator'}</span>
@@ -879,44 +949,55 @@ export default function DeanApprovalsQueuePage() {
                                           })
                                         }
                                         disabled={actionLoadingId === row.id}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs border border-rose-200 transition-all cursor-pointer disabled:opacity-50"
+                                        className="inline-flex items-center gap-1 px-2 h-7 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs border border-rose-200 transition-all cursor-pointer disabled:opacity-50 shrink-0"
                                       >
                                         <XCircle className="w-3.5 h-3.5" />
                                         <span>Reject</span>
                                       </button>
                                     </>
                                   ) : row.status === 'PENDING_COORDINATOR' ? (
-                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-900 border border-blue-200 text-[11px] font-bold">
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-blue-50 text-blue-900 border border-blue-200 text-[11px] font-bold shrink-0">
                                       <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
                                       Endorsed • Awaiting Coord.
                                     </span>
                                   ) : row.status === 'APPROVED' ? (
-                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold shrink-0">
                                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                                       Approved by Coordinator
                                     </span>
                                   ) : row.status === 'PAID' ? (
-                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold">
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-bold shrink-0">
                                       <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
                                       Paid / Finalized
                                     </span>
                                   ) : row.status === 'REJECTED' ? (
-                                    <div className="flex flex-col items-end gap-1">
-                                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-bold">
-                                        <XCircle className="w-3.5 h-3.5 text-rose-600" />
-                                        Rejected by {row.rejected_by_role === 'DEAN' ? 'Dean' : 'Coordinator'}
-                                      </span>
-                                      {row.rejection_reason && (
-                                        <span className="text-[10px] text-rose-600 max-w-[200px] truncate" title={row.rejection_reason}>
-                                          {row.rejection_reason}
-                                        </span>
-                                      )}
-                                    </div>
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-bold shrink-0">
+                                      <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                                      <span>Rejected by {row.rejected_by_role === 'DEAN' ? 'Dean' : 'Coordinator'}</span>
+                                    </span>
                                   ) : (
-                                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-semibold">
+                                    <span className="px-2 h-7 rounded bg-slate-100 text-slate-700 text-xs font-semibold shrink-0 inline-flex items-center">
                                       {row.status}
                                     </span>
                                   )}
+
+                                  {/* Compact View Details Button (pinned to far right) */}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const isSpecial = checkDeanRowDynamicallyExceedsCap(row, requests);
+                                      setSelectedDetailClaim({
+                                        ...row,
+                                        is_special_condition: Boolean(row.is_special_condition || isSpecial),
+                                        dynamic_exceeds_cap: isSpecial,
+                                      });
+                                    }}
+                                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-300 transition-all shadow-2xs cursor-pointer shrink-0"
+                                    title="View full claim details, hours breakdown & HoD notes"
+                                    aria-label="View Details"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                  </button>
                                 </div>
 
                                 {/* Warning Badge for Resubmission After Coordinator Rejection */}
@@ -1063,6 +1144,25 @@ export default function DeanApprovalsQueuePage() {
           </div>
         </div>
       )}
+
+      {/* Request Details Modal */}
+      <RequestDetailsModal
+        isOpen={Boolean(selectedDetailClaim)}
+        claim={selectedDetailClaim}
+        onClose={() => setSelectedDetailClaim(null)}
+        mode="dean"
+        existingRequests={requests}
+        onEndorse={handleEndorse}
+        onReject={(claim) => {
+          setRejectionModal({
+            isOpen: true,
+            row: claim as DeanTimesheetRow,
+            reason: '',
+            submitting: false,
+          });
+        }}
+        isActingLoading={Boolean(actionLoadingId)}
+      />
 
       {/* Toast Notification */}
       {toastMessage && (

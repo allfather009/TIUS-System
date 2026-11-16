@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { AcademicRate } from '@/types/database';
+import { getIqdPerUsd } from '@/lib/utils/currency';
 import { X, Check, DollarSign, AlertCircle } from 'lucide-react';
 
 interface EditRateModalProps {
@@ -26,7 +27,7 @@ export function EditRateModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const multiplier = exchangeRate / 100;
+  const multiplier = getIqdPerUsd(exchangeRate);
   const isIQD = baseCurrency === 'IQD';
 
   useEffect(() => {

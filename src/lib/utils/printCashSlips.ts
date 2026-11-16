@@ -1,11 +1,13 @@
 import { PayrollFacultyRow } from '@/types/payroll';
+import { getIqdPerUsd, formatSplitCashPayout } from '@/lib/utils/currency';
 
 export function printCashSlipsWindow(
   selectedRows: PayrollFacultyRow[],
   activeCycleLabel: string,
   batchReferenceId: string,
   currency: 'USD' | 'IQD' = 'USD',
-  exchangeRate: number = 150000
+  exchangeRate: number = 150000,
+  roundingStep: number = 250
 ) {
   const printWindow = window.open('', '_blank', 'width=900,height=700');
   if (!printWindow) {
@@ -21,26 +23,29 @@ export function printCashSlipsWindow(
 
   const slipsHtml = selectedRows
     .map((row) => {
-      const iqdAmount = row.calculatedGross * (exchangeRate / 100);
-      const formattedIqd = `IQD ${iqdAmount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-      const formattedUsd = `$${row.calculatedGross.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`;
+      const iqdPerUsd = getIqdPerUsd(exchangeRate);
+      const split = formatSplitCashPayout(row.calculatedGross, currency, exchangeRate, roundingStep);
       const formattedRate = exchangeRate.toLocaleString('en-US');
 
-      const rateIqd = row.approvedRate * (exchangeRate / 100);
+      const rateIqd = Math.round(row.approvedRate > 0 && row.approvedRate <= 500 ? row.approvedRate * iqdPerUsd : row.approvedRate);
+      const rateUsd = (row.approvedRate > 0 && row.approvedRate <= 500 ? row.approvedRate : (iqdPerUsd > 0 ? row.approvedRate / iqdPerUsd : 0)).toFixed(2);
       const rateStr =
         currency === 'IQD'
-          ? `(IQD ${rateIqd.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}/hr)`
-          : `($${row.approvedRate.toFixed(2)}/hr)`;
+          ? `(IQD ${rateIqd.toLocaleString('en-US')}/hr)`
+          : `($${rateUsd}/hr)`;
 
       const amountHtml =
         currency === 'USD'
           ? `
             <div class="amount-box">
               <div class="amount-row">
-                <span class="amount-label">TOTAL PAYMENT AMOUNT</span>
+                <div style="display: flex; flex-direction: column;">
+                  <span class="amount-label">TOTAL PAYMENT AMOUNT</span>
+                  <span style="font-size: 9px; color: #92400e; font-weight: 600;">Disbursal: $100 USD bills + IQD remainder</span>
+                </div>
                 <div class="amount-values">
-                  <span class="amount-usd">${formattedUsd}</span>
-                  <span class="amount-iqd">(${formattedIqd})</span>
+                  <span class="amount-usd">${split.exactUSDFormatted} USD</span>
+                  ${(split.isSplit || split.isOnlyIQD) ? `<span class="amount-iqd">(${split.formattedDisplay})</span>` : ''}
                 </div>
               </div>
               <div class="rate-note">* Rate: ${formattedRate} IQD / $100</div>
@@ -51,7 +56,7 @@ export function printCashSlipsWindow(
               <div class="amount-row">
                 <span class="amount-label">TOTAL PAYMENT AMOUNT</span>
                 <div class="amount-values">
-                  <span class="amount-iqd-only">${formattedIqd}</span>
+                  <span class="amount-iqd-only">${split.formattedDisplay}</span>
                 </div>
               </div>
             </div>
@@ -306,8 +311,6 @@ export function printCashSlipsWindow(
             font-size: 22px;
             font-weight: 900;
             color: #700c2f;
-          }
-            color: #540225;
           }
           .rate-note {
             font-size: 9.5px;

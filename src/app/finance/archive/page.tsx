@@ -51,6 +51,7 @@ export default function PaymentArchivePage() {
   // Currency State
   const [currency, setCurrency] = useState<'USD' | 'IQD'>('IQD');
   const [exchangeRate, setExchangeRate] = useState<number>(150000);
+  const [iqdRoundingStep, setIqdRoundingStep] = useState<number>(250);
 
   // Modals state
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
@@ -95,6 +96,7 @@ export default function PaymentArchivePage() {
       // Update currency states from DB settings
       setCurrency(loadedSystemSettings.base_currency);
       setExchangeRate(loadedSystemSettings.exchange_rate);
+      setIqdRoundingStep(loadedSystemSettings.iqd_cash_rounding_step ?? 250);
     } catch (err) {
       console.error('Error loading payment archive data:', err);
     }
@@ -142,7 +144,7 @@ export default function PaymentArchivePage() {
 
   // Handle Export CSV
   const handleExportCSV = () => {
-    exportPayrollToCSV(summary.departments, `TIU_Payment_Archive_${selectedMonth}.csv`);
+    exportPayrollToCSV(summary.departments, currency, exchangeRate, iqdRoundingStep, `TIU_Payment_Archive_${selectedMonth}.csv`);
     showToast(
       'Payment Archive Export Downloaded',
       `TIU_Payment_Archive_${selectedMonth}.csv generated with settled payment audit records.`
@@ -187,7 +189,8 @@ export default function PaymentArchivePage() {
         selectedMonth === 'all' ? 'Historical Payment Archive' : selectedMonth,
         summary.batchReferenceId,
         currency,
-        exchangeRate
+        exchangeRate,
+        iqdRoundingStep
       );
       setIsCashSlipsModalOpen(true);
       showToast(
@@ -204,7 +207,7 @@ export default function PaymentArchivePage() {
 
   // Active label for header
   const cycleHeaderLabel = useMemo(() => {
-    if (selectedMonth === 'all') return 'All Historical Cycles';
+    if (selectedMonth === 'all') return 'All Archived Cycles';
     const found = availableCycles.find((c) => c.value === selectedMonth);
     return found ? found.label : selectedMonth;
   }, [selectedMonth, availableCycles]);
@@ -245,6 +248,8 @@ export default function PaymentArchivePage() {
               summary={summary} 
               currency={currency}
               exchangeRate={exchangeRate}
+              roundingStep={iqdRoundingStep}
+              isArchive={true}
             />
 
             {/* View Controls & Filter Bar: Month Selector dropdown filters historical cycles */}
@@ -272,6 +277,7 @@ export default function PaymentArchivePage() {
               onToggleAllRows={handleToggleAllRows}
               currency={currency}
               exchangeRate={exchangeRate}
+              roundingStep={iqdRoundingStep}
             />
           </div>
         </main>
@@ -290,6 +296,7 @@ export default function PaymentArchivePage() {
             emptyHint="Select faculty rows using the checkboxes above to re-print archived cash voucher slips."
             currency={currency}
             exchangeRate={exchangeRate}
+            roundingStep={iqdRoundingStep}
           />
         )}
       </div>
@@ -302,6 +309,8 @@ export default function PaymentArchivePage() {
         onExportCSV={handleExportCSV}
         currency={currency}
         exchangeRate={exchangeRate}
+        roundingStep={iqdRoundingStep}
+        isCycleLocked={true}
       />
 
       {/* Cycle Configuration Modal */}
@@ -321,13 +330,15 @@ export default function PaymentArchivePage() {
         batchReferenceId={summary.batchReferenceId}
         currency={currency}
         exchangeRate={exchangeRate}
+        roundingStep={iqdRoundingStep}
         onPrintWindow={() =>
           printCashSlipsWindow(
             selectedRows,
             `Payment Archive: ${cycleHeaderLabel}`,
             summary.batchReferenceId,
             currency,
-            exchangeRate
+            exchangeRate,
+            iqdRoundingStep
           )
         }
       />

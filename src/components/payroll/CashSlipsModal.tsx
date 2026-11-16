@@ -3,6 +3,7 @@
 import React from 'react';
 import { X, Printer, CheckCircle2, Banknote, Calendar, Clock, User, Building, FileText } from 'lucide-react';
 import { PayrollFacultyRow } from '@/types/payroll';
+import { getIqdPerUsd, formatCurrencyAmount, formatSplitCashPayout } from '@/lib/utils/currency';
 
 interface CashSlipsModalProps {
   isOpen: boolean;
@@ -13,6 +14,7 @@ interface CashSlipsModalProps {
   onPrintWindow: () => void;
   currency?: 'USD' | 'IQD';
   exchangeRate?: number;
+  roundingStep?: number;
 }
 
 export function CashSlipsModal({
@@ -22,18 +24,16 @@ export function CashSlipsModal({
   onPrintWindow,
   currency = 'USD',
   exchangeRate = 150000,
+  roundingStep = 250,
 }: CashSlipsModalProps) {
   if (!isOpen) return null;
 
   const totalAmount = selectedRows.reduce((acc, r) => acc + r.calculatedGross, 0);
   const totalHours = selectedRows.reduce((acc, r) => acc + r.billedHours, 0);
+  const totalSplit = formatSplitCashPayout(totalAmount, currency, exchangeRate, roundingStep);
 
   const fmtTotalRate = (amount: number) => {
-    if (currency === 'IQD') {
-      const converted = amount * (exchangeRate / 100);
-      return `IQD ${converted.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-    }
-    return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD`;
+    return formatCurrencyAmount(amount, currency, exchangeRate, { showCurrencySuffix: true });
   };
 
   return (
@@ -81,8 +81,13 @@ export function CashSlipsModal({
               <p className="text-xs text-slate-500">
                 {selectedRows.length} Faculty Selected • {totalHours.toFixed(1)} hrs • Total:{' '}
                 <strong className="text-[#540225] font-bold">
-                  {fmtTotalRate(totalAmount)}
+                  {currency === 'USD' ? `${totalSplit.exactUSDFormatted} USD` : totalSplit.formattedDisplay}
                 </strong>
+                {currency === 'USD' && (totalSplit.isSplit || totalSplit.isOnlyIQD) && (
+                  <span className="text-slate-500 font-medium ml-1">
+                    ({totalSplit.formattedDisplay})
+                  </span>
+                )}
               </p>
             </div>
           </div>
@@ -118,16 +123,16 @@ export function CashSlipsModal({
 
           <div className="flex flex-col items-center gap-6">
             {selectedRows.map((row) => {
-              const iqdAmount = row.calculatedGross * (exchangeRate / 100);
-              const formattedIqd = `IQD ${iqdAmount.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-              const formattedUsd = `$${row.calculatedGross.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`;
+              const iqdPerUsd = getIqdPerUsd(exchangeRate);
+              const split = formatSplitCashPayout(row.calculatedGross, currency, exchangeRate, roundingStep);
               const formattedRate = exchangeRate.toLocaleString('en-US');
 
-              const rateIqd = row.approvedRate * (exchangeRate / 100);
+              const rateIqd = Math.round(row.approvedRate);
+              const rateUsd = (iqdPerUsd > 0 ? row.approvedRate / iqdPerUsd : 0).toFixed(2);
               const rateStr =
                 currency === 'IQD'
-                  ? `(IQD ${rateIqd.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}/hr)`
-                  : `($${row.approvedRate.toFixed(2)}/hr)`;
+                  ? `(IQD ${rateIqd.toLocaleString('en-US')}/hr)`
+                  : `($${rateUsd}/hr)`;
 
               const printDate = new Date().toLocaleDateString(undefined, {
                 year: 'numeric',
@@ -186,16 +191,23 @@ export function CashSlipsModal({
                     {/* 2. Total Payment Amount Box (Blue Box - placed directly underneath Name box) */}
                     {currency === 'USD' ? (
                       <div className="p-2.5 sm:p-3 px-4 rounded-xl bg-amber-50/90 border-2 border-amber-200/90 flex items-center justify-between shadow-2xs">
-                        <span className="text-xs sm:text-sm font-extrabold text-amber-950 uppercase tracking-wider">
-                          TOTAL PAYMENT AMOUNT
-                        </span>
+                        <div className="flex flex-col text-left">
+                          <span className="text-xs sm:text-sm font-extrabold text-amber-950 uppercase tracking-wider">
+                            TOTAL PAYMENT AMOUNT
+                          </span>
+                          <span className="text-[10px] text-amber-800/80 font-medium">
+                            Disbursal: $100 USD bills + IQD remainder
+                          </span>
+                        </div>
                         <div className="flex items-baseline gap-2.5">
                           <span className="font-headline font-extrabold text-xl sm:text-2xl text-[#700c2f]">
-                            {formattedUsd}
+                            {split.exactUSDFormatted} USD
                           </span>
-                          <span className="text-xs sm:text-sm font-bold text-amber-900/80">
-                            ({formattedIqd})
-                          </span>
+                          {(split.isSplit || split.isOnlyIQD) && (
+                            <span className="text-xs sm:text-sm font-bold text-amber-900/80">
+                              ({split.formattedDisplay})
+                            </span>
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -204,7 +216,7 @@ export function CashSlipsModal({
                           TOTAL PAYMENT AMOUNT
                         </span>
                         <span className="font-headline font-extrabold text-xl sm:text-2xl text-[#700c2f]">
-                          {formattedIqd}
+                          {split.formattedDisplay}
                         </span>
                       </div>
                     )}

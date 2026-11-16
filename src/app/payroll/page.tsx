@@ -33,6 +33,7 @@ import {
   checkCanManageCycles,
 } from '@/lib/services/systemSettingsService';
 import { printCashSlipsWindow } from '@/lib/utils/printCashSlips';
+import { formatCurrencyAmount } from '@/lib/utils/currency';
 import { createClient } from '@/lib/supabase/client';
 import { useSession } from '@/lib/context/SessionContext';
 import { PayrollDisbursalSummary, EMPTY_PAYROLL_DATA } from '@/types/payroll';
@@ -53,6 +54,7 @@ export default function PayrollPage() {
   // Currency state
   const [currency, setCurrency] = useState<'USD' | 'IQD'>('IQD');
   const [exchangeRate, setExchangeRate] = useState<number>(150000);
+  const [iqdRoundingStep, setIqdRoundingStep] = useState<number>(250);
   const [financeCanEditExchange, setFinanceCanEditExchange] = useState(true);
 
   // Row selection state for cash disbursal
@@ -146,7 +148,7 @@ export default function PayrollPage() {
   const loadData = async (monthVal = selectedMonth) => {
     if (currentRole && !canViewFinancePortal) return;
     try {
-    const opts = {
+      const opts = {
         status: 'APPROVED' as const,
         month: monthVal !== 'all' ? monthVal : undefined,
       };
@@ -161,6 +163,7 @@ export default function PayrollPage() {
       setSettings(loadedSettings);
       setCurrency(loadedSystemSettings.base_currency);
       setExchangeRate(loadedSystemSettings.exchange_rate);
+      setIqdRoundingStep(loadedSystemSettings.iqd_cash_rounding_step ?? 250);
       setFinanceCanEditExchange(canEditCurrency);
       setAvailableCycles(
         loadedCycles.map((c) =>
@@ -282,7 +285,7 @@ export default function PayrollPage() {
   // Handle Export CSV
   const handleExportCSV = () => {
     if (!canExportPayroll) return;
-    exportPayrollToCSV(effectiveDepartments);
+    exportPayrollToCSV(effectiveDepartments, currency, exchangeRate, iqdRoundingStep);
     showToast(
       'Payroll Export Downloaded',
       'TIU_Payroll_Cash_Disbursal.csv generated with timestamp audit columns.'
@@ -302,8 +305,7 @@ export default function PayrollPage() {
     setSummary(refreshedSummary);
     showToast(
       'Cycle Settings Saved',
-      `Active payroll cycle updated: ${refreshedSummary.activeCycleLabel}${
-        updated.is_locked ? ' • SYSTEM LOCKED' : ''
+      `Active payroll cycle updated: ${refreshedSummary.activeCycleLabel}${updated.is_locked ? ' • SYSTEM LOCKED' : ''
       }`
     );
   };
@@ -345,16 +347,15 @@ export default function PayrollPage() {
         summary.activeCycleLabel || 'Active Cycle',
         summary.batchReferenceId,
         currency,
-        exchangeRate
+        exchangeRate,
+        iqdRoundingStep
       );
 
       // 4. Open preview modal
       setIsCashSlipsModalOpen(true);
 
       const totalPaid = selectedRows.reduce((acc, r) => acc + r.calculatedGross, 0);
-      const amountStr = currency === 'IQD' 
-        ? `IQD ${(totalPaid * (exchangeRate / 100)).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
-        : `$${totalPaid.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD`;
+      const amountStr = formatCurrencyAmount(totalPaid, currency, exchangeRate, { showCurrencySuffix: true });
 
       showToast(
         'Cash Slips Generated & Marked Paid',
@@ -396,6 +397,8 @@ export default function PayrollPage() {
           onExportCSV={handleExportCSV}
           currency={currency}
           exchangeRate={exchangeRate}
+          roundingStep={iqdRoundingStep}
+          isCycleLocked={settings.is_locked}
         />
       </div>
     );
@@ -435,7 +438,12 @@ export default function PayrollPage() {
             />
 
             {/* Summary Metric Cards (4 Columns) */}
-            <PayrollMetricCards summary={effectiveSummary} currency={currency} exchangeRate={exchangeRate} />
+            <PayrollMetricCards
+              summary={effectiveSummary}
+              currency={currency}
+              exchangeRate={exchangeRate}
+              roundingStep={iqdRoundingStep}
+            />
 
             {/* View Controls & Filter Bar with historical cycle support */}
             <PayrollViewControls
@@ -462,6 +470,7 @@ export default function PayrollPage() {
               onToggleAllRows={handleToggleAllRows}
               currency={currency}
               exchangeRate={exchangeRate}
+              roundingStep={iqdRoundingStep}
             />
           </div>
         </main>
@@ -475,6 +484,7 @@ export default function PayrollPage() {
             isProcessing={isProcessingPayout}
             currency={currency}
             exchangeRate={exchangeRate}
+            roundingStep={iqdRoundingStep}
           />
         )}
       </div>
@@ -487,6 +497,8 @@ export default function PayrollPage() {
         onExportCSV={handleExportCSV}
         currency={currency}
         exchangeRate={exchangeRate}
+        roundingStep={iqdRoundingStep}
+        isCycleLocked={settings.is_locked}
       />
 
       {/* Cycle Configuration & System Lock Modal */}
@@ -506,13 +518,15 @@ export default function PayrollPage() {
         batchReferenceId={summary.batchReferenceId}
         currency={currency}
         exchangeRate={exchangeRate}
+        roundingStep={iqdRoundingStep}
         onPrintWindow={() =>
           printCashSlipsWindow(
             selectedRows,
             summary.activeCycleLabel || 'Active Cycle',
             summary.batchReferenceId,
             currency,
-            exchangeRate
+            exchangeRate,
+            iqdRoundingStep
           )
         }
       />

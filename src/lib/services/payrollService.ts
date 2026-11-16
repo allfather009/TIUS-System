@@ -7,7 +7,9 @@ import {
   EMPTY_PAYROLL_DATA,
 } from '@/types/payroll';
 import { getPayrollSettings, formatCycleDates } from './payrollSettingsService';
-import { getRateForTitle } from './rateService';
+import { getSystemSettings } from './systemSettingsService';
+import { getRateForTitle, getRateIqdForTitle } from './rateService';
+import { formatSplitCashPayout, getIqdPerUsd } from '@/lib/utils/currency';
 
 export interface GetPayrollOptions {
   status?: 'APPROVED' | 'PAID' | ('APPROVED' | 'PAID')[];
@@ -34,7 +36,11 @@ export async function getPayrollDisbursalSummary(
         ? { overrideCycleName: optionsOrCycleName }
         : optionsOrCycleName || {};
 
-    const settings = await getPayrollSettings();
+    const [settings, sysSettings] = await Promise.all([
+      getPayrollSettings(),
+      getSystemSettings(),
+    ]);
+    const iqdPerUsd = getIqdPerUsd(sysSettings.exchange_rate);
     const activeCycleLabel = formatCycleDates(settings.start_date, settings.end_date);
     const displayCycleName = options.overrideCycleName || activeCycleLabel;
     const supabase = createClient();
@@ -80,13 +86,13 @@ export async function getPayrollDisbursalSummary(
         .in('status', safeStatus)
         .order('created_at', { ascending: false })
         .order('date', { ascending: false }),
-      supabase.from('academic_rates').select('title, hourly_rate, is_active'),
+      supabase.from('academic_rates').select('title, hourly_rate, hourly_rate_iqd, is_active'),
       supabase.from('departments').select('id, name, code'),
     ]);
 
     const rawTimesheets = timesheetsRes.data || [];
     const error = timesheetsRes.error;
-    const dbRates = (academicRatesRes.data || []) as { title: string; hourly_rate: number; is_active?: boolean }[];
+    const dbRates = (academicRatesRes.data || []) as { title: string; hourly_rate: number; hourly_rate_iqd?: number; is_active?: boolean }[];
     const dbDepartments = (departmentsRes.data || []) as { id: string; name: string; code?: string }[];
 
     // Resilient Date / Cycle Filtering:
@@ -188,25 +194,35 @@ export async function getPayrollDisbursalSummary(
         const deptName = matchedDept ? matchedDept.name : (ts.department || teacher.department?.name || (typeof teacher.department === 'string' ? teacher.department : '') || 'General Academic Department');
         const hours = Number(ts.hours) || 0;
         
-        // Dynamically pull the actual hourly_rate associated with the staff member's academic title/role from the database
-        let rate = Number(teacher.hourly_rate);
+        // Dynamically pull the canonical hourly rate in IQD associated with staff title/role
         const matchedRate = dbRates.find(
           (r) =>
             r.title &&
             teacher.academic_title &&
             r.title.toLowerCase().trim() === teacher.academic_title.toLowerCase().trim()
         );
-        if (matchedRate && Number(matchedRate.hourly_rate) > 0) {
+        let rate = 0;
+        if (matchedRate && matchedRate.hourly_rate_iqd != null && Number(matchedRate.hourly_rate_iqd) > 0) {
+          rate = Number(matchedRate.hourly_rate_iqd);
+        } else if (matchedRate && Number(matchedRate.hourly_rate) > 1000) {
           rate = Number(matchedRate.hourly_rate);
-        } else if (!rate || isNaN(rate) || rate <= 0) {
-          rate = getRateForTitle(teacher.academic_title || teacher.role, dbRates as any);
+        } else if (teacher.hourly_rate && Number(teacher.hourly_rate) > 1000) {
+          rate = Number(teacher.hourly_rate);
+        } else {
+          rate = getRateIqdForTitle(teacher.academic_title || teacher.role, dbRates as any);
         }
 
         // Historical Rate Locking: Prefer immutable snapshot locked_rate_iqd if present
-        const effectiveTsRate =
+        let effectiveTsRate =
           ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
             ? Number(ts.locked_rate_iqd)
+            : (ts as any).locked_hourly_rate != null && Number((ts as any).locked_hourly_rate) > 0
+            ? Number((ts as any).locked_hourly_rate)
             : rate;
+
+        if (effectiveTsRate > 0 && effectiveTsRate <= 1000) {
+          effectiveTsRate = Math.round(effectiveTsRate * iqdPerUsd);
+        }
 
         const isFT = teacher.employment_type === 'FULL_TIME';
 
@@ -441,22 +457,43 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
       }
     }
 
-    const options: HistoricalCycleOption[] = [
-      {
-        label: activeCycleLabel,
-        value: 'active',
-        startDate: settings.start_date,
-        endDate: settings.end_date,
-        count: activeCount,
-      },
-      {
-        label: 'All Active Approved',
+    const options: HistoricalCycleOption[] = [];
+
+    if (status === 'PAID') {
+      options.push({
+        label: 'All Archived Cycles',
         value: 'all',
         startDate: '',
         endDate: '',
         count: totalCount,
-      },
-    ];
+      });
+      if (activeCount > 0 || settings.start_date) {
+        options.push({
+          label: `${activeCycleLabel} (Settled)`,
+          value: 'active',
+          startDate: settings.start_date,
+          endDate: settings.end_date,
+          count: activeCount,
+        });
+      }
+    } else {
+      options.push(
+        {
+          label: activeCycleLabel,
+          value: 'active',
+          startDate: settings.start_date,
+          endDate: settings.end_date,
+          count: activeCount,
+        },
+        {
+          label: 'All Active Approved',
+          value: 'all',
+          startDate: '',
+          endDate: '',
+          count: totalCount,
+        }
+      );
+    }
 
     const monthNames = [
       'January', 'February', 'March', 'April', 'May', 'June',
@@ -575,7 +612,24 @@ export async function markTimesheetsPaid(
   }
 }
 
-export function exportPayrollToCSV(departments: DepartmentPayrollGroup[], filename = 'TIU_Payroll_Cash_Disbursal.csv') {
+export function exportPayrollToCSV(
+  departments: DepartmentPayrollGroup[],
+  currency: 'USD' | 'IQD' = 'USD',
+  exchangeRate: number = 152000,
+  roundingStepOrFilename: number | string = 250,
+  maybeFilename = 'TIU_Payroll_Cash_Disbursal.csv'
+) {
+  let roundingStep = 250;
+  let filename = maybeFilename;
+  if (typeof roundingStepOrFilename === 'string') {
+    filename = roundingStepOrFilename;
+  } else if (typeof roundingStepOrFilename === 'number') {
+    roundingStep = roundingStepOrFilename;
+  }
+
+  const iqdPerUsd = getIqdPerUsd(exchangeRate);
+  const isUsd = currency === 'USD';
+
   const headers = [
     'FACULTY BENEFICIARY',
     'EMAIL',
@@ -583,9 +637,10 @@ export function exportPayrollToCSV(departments: DepartmentPayrollGroup[], filena
     'SUBMITTED BY (HOD)',
     'APPROVED BY (COORDINATOR)',
     'CONTRACT TYPE',
-    'APPROVED RATE (USD/HR)',
+    isUsd ? 'APPROVED RATE (USD/HR)' : 'APPROVED RATE (IQD/HR)',
     'BILLED HOURS (HRS)',
-    'CALCULATED GROSS (USD)',
+    isUsd ? 'CALCULATED GROSS (USD)' : 'CALCULATED GROSS (IQD)',
+    ...(isUsd ? ['SPLIT CASH DISBURSAL ($100 BILLS + IQD)'] : []),
     'TOTAL SESSIONS',
     'STATUS',
   ];
@@ -594,21 +649,33 @@ export function exportPayrollToCSV(departments: DepartmentPayrollGroup[], filena
 
   for (const dept of departments) {
     for (const row of dept.rows) {
-      rows.push(
-        [
-          `"${row.name}"`,
-          `"${row.email}"`,
-          `"${dept.name}"`,
-          `"${row.submittedByName || 'Head of Department'}"`,
-          `"${row.approvedByName || 'Academic Coordinator'}"`,
-          `"${row.contractType}"`,
-          `"${row.approvedRate.toFixed(2)}"`,
-          `"${row.billedHours.toFixed(1)}"`,
-          `"${row.calculatedGross.toFixed(2)}"`,
-          `"${row.timesheetEntries?.length || row.timesheetIds.length}"`,
-          `"${row.status}"`,
-        ].join(',')
-      );
+      const displayRate = isUsd
+        ? (iqdPerUsd > 0 ? (row.approvedRate / iqdPerUsd).toFixed(2) : '0.00')
+        : Math.round(row.approvedRate).toString();
+      const displayGross = isUsd
+        ? (iqdPerUsd > 0 ? (row.calculatedGross / iqdPerUsd).toFixed(2) : '0.00')
+        : Math.round(row.calculatedGross).toString();
+
+      const split = isUsd
+        ? formatSplitCashPayout(row.calculatedGross, 'USD', exchangeRate, roundingStep)
+        : null;
+
+      const rowValues = [
+        `"${row.name}"`,
+        `"${row.email}"`,
+        `"${dept.name}"`,
+        `"${row.submittedByName || 'Head of Department'}"`,
+        `"${row.approvedByName || 'Academic Coordinator'}"`,
+        `"${row.contractType}"`,
+        `"${displayRate}"`,
+        `"${row.billedHours.toFixed(1)}"`,
+        `"${displayGross}"`,
+        ...(isUsd ? [`"${split?.formattedDisplay || ''}"`] : []),
+        `"${row.timesheetEntries?.length || row.timesheetIds.length}"`,
+        `"${row.status}"`,
+      ];
+
+      rows.push(rowValues.join(','));
     }
   }
 

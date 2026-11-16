@@ -217,7 +217,7 @@ export default function HodPage() {
         let facultyQuery = supabase
           .from('users')
           .select('*, department:departments(*)')
-          .in('role', ['TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'])
+          .in('role', ['TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN', 'HOD'])
           .eq('is_active', true);
 
         if (targetDeptIds.length > 0) {
@@ -331,6 +331,7 @@ export default function HodPage() {
     date: string;
     hours: number;
     course_code?: string;
+    course_activity?: string;
     session_type?: string;
     notes?: string;
     hod_id: string;
@@ -420,8 +421,8 @@ export default function HodPage() {
         />
 
         {/* Page Main Content */}
-        <main className="w-full pt-20 pb-20 px-3 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto space-y-6">
+        <main className={`w-full ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-20 px-3 sm:px-6 lg:px-8`}>
+          <div className="max-w-7xl mx-auto space-y-6 pt-2">
             {/* Top Header Banner */}
             <HodHeader
               department={activeDepartmentObj}
@@ -509,6 +510,7 @@ export default function HodPage() {
               users={scopedFaculty}
               departments={allDepartments}
               isReadOnly={true}
+              mode="hod"
               title={`Faculty Directory — ${activeDepartmentObj.name}`}
             />
           </div>

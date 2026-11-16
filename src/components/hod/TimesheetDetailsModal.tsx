@@ -18,6 +18,7 @@ import {
   Send,
   UserCheck,
   AlertCircle,
+  AlertTriangle,
 } from 'lucide-react';
 import { Timesheet } from '@/types/database';
 
@@ -181,6 +182,35 @@ export function TimesheetDetailsModal({
               </span>
             </div>
           </div>
+
+          {/* Special Condition Exception Warning */}
+          {timesheet.is_special_condition && (
+            <div className="p-3.5 rounded-2xl bg-amber-50/90 border-2 border-amber-300 text-xs space-y-1.5 shadow-2xs">
+              <div className="flex items-center gap-2 text-amber-950 font-bold">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="text-xs uppercase tracking-wide">
+                  ⚠️ Special Exception &bull; Weekly Cap Override
+                </span>
+              </div>
+              <p className="text-amber-900 leading-relaxed font-medium">
+                This claim exceeds the faculty member&apos;s standard weekly instructional cap (
+                <strong>
+                  {teacher?.max_weekly_hours != null ? `${teacher.max_weekly_hours} hrs/week` : '8.0 hrs/week'}
+                </strong>
+                ) and requires special administrative authorization.
+              </p>
+              {timesheet.special_condition_reason && (
+                <div className="pt-1.5 border-t border-amber-200/80">
+                  <span className="text-[10px] uppercase font-bold text-amber-800 tracking-wider block mb-0.5">
+                    HoD Justification Reason:
+                  </span>
+                  <div className="p-2 rounded-xl bg-white/80 border border-amber-200 text-amber-950 font-medium italic">
+                    &ldquo;{timesheet.special_condition_reason}&rdquo;
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Stage 1 Dean Endorsement Indicator if completed */}
           {(timesheet.dean_approved_at || timesheet.dean_approved_by) && timesheet.status !== 'REJECTED' && (

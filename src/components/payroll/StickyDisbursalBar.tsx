@@ -3,6 +3,7 @@
 import React from 'react';
 import { Banknote, Printer, CheckCircle2 } from 'lucide-react';
 import { PayrollDisbursalSummary, PayrollFacultyRow } from '@/types/payroll';
+import { formatCurrencyAmount, formatSplitCashPayout } from '@/lib/utils/currency';
 
 interface StickyDisbursalBarProps {
   summary: PayrollDisbursalSummary;
@@ -16,6 +17,7 @@ interface StickyDisbursalBarProps {
   grossLabel?: string;
   currency?: 'USD' | 'IQD';
   exchangeRate?: number;
+  roundingStep?: number;
 }
 
 export function StickyDisbursalBar({
@@ -30,21 +32,13 @@ export function StickyDisbursalBar({
   grossLabel = 'TOTAL DISBURSAL GROSS',
   currency = 'USD',
   exchangeRate = 150000,
+  roundingStep = 250,
 }: StickyDisbursalBarProps) {
   const selectedCount = selectedRows.length;
   const selectedHours = selectedRows.reduce((acc, r) => acc + r.billedHours, 0);
   const selectedGross = selectedRows.reduce((acc, r) => acc + r.calculatedGross, 0);
 
-  const fmtRate = (amount: number, isGross = false) => {
-    if (currency === 'IQD') {
-      const converted = amount * (exchangeRate / 100);
-      return `IQD ${converted.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-    }
-    return `$${amount.toLocaleString('en-US', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })}`;
-  };
+  const split = formatSplitCashPayout(selectedGross, currency, exchangeRate, roundingStep);
 
   return (
     <div className="sticky bottom-4 z-30 mt-8">
@@ -97,9 +91,14 @@ export function StickyDisbursalBar({
               <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
                 {selectedCount > 0 ? 'SELECTED CASH PAYOUT' : grossLabel}
               </span>
-              <span className="font-headline text-2xl sm:text-3xl font-extrabold text-[#0b1c30] tracking-tight">
-                {fmtRate(selectedGross, true)}
+              <span className="font-headline text-2xl sm:text-3xl font-extrabold text-[#0b1c30] tracking-tight block">
+                {currency === 'USD' ? `${split.exactUSDFormatted} USD` : split.formattedDisplay}
               </span>
+              {currency === 'USD' && (split.isSplit || split.isOnlyIQD) && (
+                <span className="text-[11px] text-slate-500 font-medium block">
+                  ({split.formattedDisplay})
+                </span>
+              )}
             </div>
 
             <button

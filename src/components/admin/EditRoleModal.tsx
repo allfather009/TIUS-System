@@ -8,6 +8,7 @@ import {
   getRateForTitle,
   DEFAULT_ACADEMIC_RATES,
 } from '@/lib/services/rateService';
+import { getIqdPerUsd } from '@/lib/utils/currency';
 import { getSystemSettings } from '@/lib/services/systemSettingsService';
 import { getHierarchyData } from '@/lib/services/hierarchyService';
 import {
@@ -107,12 +108,18 @@ export function EditRoleModal({
     }
   }, [isOpen, user?.id, user?.role, user?.managed_faculty_id]);
 
-  const fmtRate = (usdRate: number) => {
-    if (!sysSettings) return `$${usdRate.toFixed(2)}`;
+  const fmtRate = (val: AcademicRate | number) => {
+    if (!sysSettings) return typeof val === 'object' ? `$${val.hourly_rate.toFixed(2)}` : `$${Number(val).toFixed(2)}`;
+    const iqdPerUsd = getIqdPerUsd(sysSettings.exchange_rate);
+    const iqd = typeof val === 'object'
+      ? (val.hourly_rate_iqd != null ? Number(val.hourly_rate_iqd) : Math.round(Number(val.hourly_rate) * iqdPerUsd))
+      : (val > 1000 ? val : Math.round(val * iqdPerUsd));
+
     if (sysSettings.base_currency === 'IQD') {
-      return `IQD ${(usdRate * (sysSettings.exchange_rate / 100)).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+      return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
     }
-    return `$${usdRate.toFixed(2)}`;
+    const usd = iqdPerUsd > 0 ? iqd / iqdPerUsd : 0;
+    return `$${usd.toFixed(2)}`;
   };
 
   const [prevUserId, setPrevUserId] = useState<string | null>(null);
@@ -238,8 +245,8 @@ export function EditRoleModal({
       .forEach((r) => {
         list.push({
           value: r.title,
-          label: `${r.title} — ${fmtRate(Number(r.hourly_rate))}/hr${r.is_active === false ? ' (Deactivated)' : ''}`,
-          badge: fmtRate(Number(r.hourly_rate)),
+          label: `${r.title} — ${fmtRate(r)}/hr${r.is_active === false ? ' (Deactivated)' : ''}`,
+          badge: fmtRate(r),
         });
       });
 

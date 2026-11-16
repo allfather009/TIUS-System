@@ -269,9 +269,18 @@ export default function AdminSettingsPage() {
   const handleSaveCurrency = async () => {
     if (!settings) return;
     setIsSavingCurrency(true);
-    const success = await updateSystemSettings({ base_currency: currency, exchange_rate: exchangeRate });
+    const success = await updateSystemSettings({
+      base_currency: currency,
+      exchange_rate: exchangeRate,
+      iqd_cash_rounding_step: 250,
+    });
     if (success) {
-      setSettings({ ...settings, base_currency: currency, exchange_rate: exchangeRate });
+      setSettings({
+        ...settings,
+        base_currency: currency,
+        exchange_rate: exchangeRate,
+        iqd_cash_rounding_step: 250,
+      });
       setCurrencySaved(true);
       setTimeout(() => setCurrencySaved(false), 3000);
       showToast('Success', 'Currency settings saved successfully.');
@@ -554,7 +563,8 @@ export default function AdminSettingsPage() {
   };
 
   const currencyDirty = settings
-    ? settings.base_currency !== currency || settings.exchange_rate !== exchangeRate
+    ? settings.base_currency !== currency ||
+      settings.exchange_rate !== exchangeRate
     : false;
 
   // Categorized permissions

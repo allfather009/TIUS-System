@@ -256,6 +256,7 @@ export async function createTimesheet(data: {
   date: string;
   hours: number;
   course_code?: string;
+  course_activity?: string;
   session_type?: string;
   notes?: string;
   hod_id?: string;
@@ -323,7 +324,10 @@ export async function createTimesheet(data: {
       console.error('[HOD Service] Weekly cap validation error:', capErr);
     }
 
-    const courseActivity = data.notes || `${data.course_code || 'GEN'} - ${data.session_type || 'Instructional Extra Session'}`;
+    let courseActivity = (data.course_activity || '').trim();
+    if (!courseActivity) {
+      courseActivity = `${data.course_code || 'GEN'} - ${data.session_type || 'Instructional Extra Session'}`;
+    }
     const submitterId = data.submitted_by_id || data.hod_id || data.teacher_id;
 
     const targetDeptId = data.department_id || null;

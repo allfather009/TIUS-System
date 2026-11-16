@@ -1,20 +1,24 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Tishk International University (TIUS) - Extra Hours & Payroll Portal
 
 ## Getting Started
 
-First, run the development server:
+### 1. Running the Development Server
 
-```bash
+#### Option A: Windows PowerShell (Direct Fix)
+If PowerShell displays `npm.ps1 cannot be loaded because running scripts is disabled`:
+```powershell
+npm.cmd run dev
+```
+*(or run `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned` once in PowerShell to enable standard `npm run dev`)*.
+
+#### Option B: Windows Command Prompt (cmd)
+```cmd
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The portal will be live at:
+- **Local:** [http://localhost:3000](http://localhost:3000)
+- **Network:** Available on your local subnet.
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 

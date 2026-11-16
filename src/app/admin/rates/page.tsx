@@ -14,6 +14,7 @@ import {
 } from '@/lib/services/rateService';
 import { getSystemSettings } from '@/lib/services/systemSettingsService';
 import { getUsers } from '@/lib/services/userService';
+import { getIqdPerUsd } from '@/lib/utils/currency';
 import { AcademicRate, UserRole, SystemSettings, UniversityUser } from '@/types/database';
 import { useSession } from '@/lib/context/SessionContext';
 import {
@@ -136,22 +137,27 @@ export default function AdminRatesPage() {
     return rates.filter((r) => r.title.toLowerCase().includes(q));
   }, [rates, search]);
 
+  const getRateIqd = (r: AcademicRate): number => {
+    if (r.hourly_rate_iqd !== undefined && r.hourly_rate_iqd !== null && Number(r.hourly_rate_iqd) > 0) {
+      return Number(r.hourly_rate_iqd);
+    }
+    if (Number(r.hourly_rate) > 1000) {
+      return Number(r.hourly_rate);
+    }
+    const iqdPerUsd = getIqdPerUsd(exchangeRate);
+    return Math.round(Number(r.hourly_rate) * iqdPerUsd);
+  };
+
   // Currency formatting helpers
   const fmtRate = (val: AcademicRate | number) => {
-    if (typeof val === 'object' && val !== null) {
-      if (baseCurrency === 'IQD') {
-        const iqd = val.hourly_rate_iqd !== undefined && val.hourly_rate_iqd !== null
-          ? Number(val.hourly_rate_iqd)
-          : val.hourly_rate * (exchangeRate / 100);
-        return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
-      }
-      return `$${val.hourly_rate.toFixed(2)}`;
-    }
+    const iqdPerUsd = getIqdPerUsd(exchangeRate);
+    const iqd = typeof val === 'object' && val !== null ? getRateIqd(val) : val;
+
     if (baseCurrency === 'IQD') {
-      const iqd = val * (exchangeRate / 100);
       return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
     }
-    return `$${val.toFixed(2)}`;
+    const usd = iqdPerUsd > 0 ? iqd / iqdPerUsd : 0;
+    return `$${usd.toFixed(2)}`;
   };
 
   const currencyLabel = baseCurrency === 'IQD' ? 'IQD' : '$ USD';
@@ -162,10 +168,10 @@ export default function AdminRatesPage() {
     if (rates.length === 0) {
       return { totalTiers: 0, maxRate: 0, minRate: 0, avgRate: 0 };
     }
-    const rateValues = rates.map((r) => Number(r.hourly_rate));
-    const maxRate = Math.max(...rateValues);
-    const minRate = Math.min(...rateValues);
-    const sum = rateValues.reduce((a, b) => a + b, 0);
+    const rateIqdValues = rates.map((r) => getRateIqd(r));
+    const maxRate = Math.max(...rateIqdValues);
+    const minRate = Math.min(...rateIqdValues);
+    const sum = rateIqdValues.reduce((a, b) => a + b, 0);
     const avgRate = sum / rates.length;
 
     return {
@@ -174,7 +180,7 @@ export default function AdminRatesPage() {
       minRate,
       avgRate,
     };
-  }, [rates]);
+  }, [rates, exchangeRate]);
 
   // Check users currently using the title marked for deletion
   const usersWithTitleToDelete = useMemo(() => {
@@ -688,7 +694,7 @@ export default function AdminRatesPage() {
                 ) : (
                   <>
                     Are you sure you want to permanently delete{' '}
-                    <strong>{rateToDelete.title}</strong> ({fmtRate(rateToDelete.hourly_rate)}/hr)? This action cannot be undone.
+                    <strong>{rateToDelete.title}</strong> ({fmtRate(rateToDelete)}/hr)? This action cannot be undone.
                   </>
                 )}
               </p>

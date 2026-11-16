@@ -17,8 +17,9 @@ import {
 import { UniversityUser, Timesheet } from '@/types/database';
 import { createClient } from '@/lib/supabase/client';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
-import { getUniversityWeekBounds, isUniversityWeekend, getDefaultWorkingDate } from '@/lib/utils';
-import { isDateInLockedPayrollCycle } from '@/lib/services/payrollSettingsService';
+import { getUniversityWeekBounds, isUniversityWeekend, getDefaultWorkingDate, getActiveTIUPayrollCycle } from '@/lib/utils';
+import { isDateInLockedPayrollCycle, getPayrollSettings } from '@/lib/services/payrollSettingsService';
+import { DatePicker } from '@/components/ui/DatePicker';
 
 interface ScopedCourse {
   id: string;
@@ -43,6 +44,7 @@ interface LogExtraHoursModalProps {
     date: string;
     hours: number;
     course_code?: string;
+    course_activity?: string;
     session_type?: string;
     notes?: string;
     hod_id: string;
@@ -96,7 +98,63 @@ export function LogExtraHoursModal({
   const [courseCode, setCourseCode] = useState<string>('');
   const [courseName, setCourseName] = useState<string>('');
   const [stage, setStage] = useState<string>('Stage 3');
-  const [semester, setSemester] = useState<string>('Fall Semester 2026-2027');
+
+  // Active cycle metadata
+  const [activeCycleInfo, setActiveCycleInfo] = useState<{
+    startDate: string;
+    endDate: string;
+    label: string;
+  }>(() => {
+    const cycle = getActiveTIUPayrollCycle();
+    return {
+      startDate: cycle.startDate,
+      endDate: cycle.endDate,
+      label: cycle.label,
+    };
+  });
+
+  // Fetch active cycle settings
+  useEffect(() => {
+    let isCancelled = false;
+    getPayrollSettings()
+      .then((settings) => {
+        if (!isCancelled && settings?.start_date && settings?.end_date) {
+          setActiveCycleInfo({
+            startDate: settings.start_date,
+            endDate: settings.end_date,
+            label: settings.cycle_name || `${settings.start_date} – ${settings.end_date}`,
+          });
+        }
+      })
+      .catch(() => {
+        // Fallback already initialized via getActiveTIUPayrollCycle
+      });
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
+
+  // Formatted Active Cycle string: [Start Date] – [End Date]
+  const formattedCycleRange = useMemo(() => {
+    const monthNames = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    try {
+      const [sY, sM, sD] = activeCycleInfo.startDate.split('-').map(Number);
+      const [eY, eM, eD] = activeCycleInfo.endDate.split('-').map(Number);
+      const sMonth = monthNames[sM - 1] || 'Nov';
+      const eMonth = monthNames[eM - 1] || 'Nov';
+      const sDay = String(sD).padStart(2, '0');
+      const eDay = String(eD).padStart(2, '0');
+      if (sY === eY) {
+        return `${sMonth} ${sDay}, ${sY} – ${eMonth} ${eDay}, ${sY}`;
+      }
+      return `${sMonth} ${sDay}, ${sY} – ${eMonth} ${eDay}, ${eY}`;
+    } catch {
+      return `${activeCycleInfo.startDate} – ${activeCycleInfo.endDate}`;
+    }
+  }, [activeCycleInfo]);
 
   // Hour Types: Theoretical & Practical
   const [theoreticalHours, setTheoreticalHours] = useState<string>('2.0');
@@ -386,10 +444,16 @@ export function LogExtraHoursModal({
     ];
 
     deptTeachers.forEach((t) => {
+      let badge = t.employment_type === 'FULL_TIME' ? 'Full-Time' : 'Part-Time';
+      if (t.role === 'COORDINATOR') badge = 'Coordinator';
+      else if (t.role === 'DEAN') badge = 'Dean';
+      else if (t.role === 'VICE_DEAN') badge = 'Vice Dean';
+      else if (t.role === 'HOD') badge = 'HoD';
+
       list.push({
         value: t.id,
         label: `${t.name} — ${t.academic_title || t.role || 'Lecturer'}`,
-        badge: t.employment_type === 'FULL_TIME' ? 'Full-Time' : 'Part-Time',
+        badge,
         description: t.email || undefined,
       });
     });
@@ -412,12 +476,6 @@ export function LogExtraHoursModal({
     { value: 'Stage 4', label: 'Stage 4 (Fourth Year)' },
     { value: 'Stage 5', label: 'Stage 5 (Fifth Year / Graduation)' },
     { value: 'Postgraduate', label: 'Postgraduate / Master’s' },
-  ];
-
-  const semesterOptions: CustomSelectOption[] = [
-    { value: 'Fall Semester 2026-2027', label: 'Fall Semester 2026-2027 (Active Cycle)' },
-    { value: 'Spring Semester 2026-2027', label: 'Spring Semester 2026-2027' },
-    { value: 'Summer Intensive 2026', label: 'Summer Intensive Term' },
   ];
 
   // Submit Handler
@@ -462,8 +520,10 @@ export function LogExtraHoursModal({
         ? `Theoretical Session (${theoVal}h)`
         : `Practical / Lab Session (${pracVal}h)`;
 
-    const courseActivityString = `${courseCode.trim().toUpperCase()}: ${finalCourseName} (${stage}) • ${semester}`;
-    const justificationNotes = activityDescription.trim() || courseActivityString;
+    // Clean official Course Activity without redundant Cycle string suffix
+    const cleanCourseActivity = `${courseCode.trim().toUpperCase()}: ${finalCourseName} (${stage})`;
+    // Notes strictly contains the HoD's optional activity description
+    const optionalNotes = activityDescription.trim();
 
     setIsSubmitting(true);
     try {
@@ -474,8 +534,9 @@ export function LogExtraHoursModal({
         date,
         hours: totalExtraHours,
         course_code: courseCode.trim().toUpperCase(),
+        course_activity: cleanCourseActivity,
         session_type: sessionTypeString,
-        notes: justificationNotes,
+        notes: optionalNotes,
         department: activeDept,
         department_id: activeDepartmentId || undefined,
         is_special_condition: exceedsCap && requestSpecialException,
@@ -539,6 +600,23 @@ export function LogExtraHoursModal({
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {/* 2. Scrollable Body */}
           <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3.5">
+            {/* Read-Only Active Cycle Status Banner */}
+            <div className="p-3 bg-[#700c2f]/5 border border-[#700c2f]/20 rounded-xl flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-[#700c2f]/10 flex items-center justify-center shrink-0">
+                  <Calendar className="w-3.5 h-3.5 text-[#700c2f]" />
+                </div>
+                <div className="truncate">
+                  <span className="text-slate-600 font-medium">Submitting for Active Payroll Cycle: </span>
+                  <span className="font-bold text-[#700c2f]">{formattedCycleRange}</span>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#700c2f]/10 text-[#700c2f] shrink-0 uppercase tracking-wider">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#700c2f] animate-pulse" />
+                Active Cycle
+              </span>
+            </div>
+
             {/* Previous Rejection Feedback Banner */}
             {initialData && rejectionFeedback && (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-amber-900 text-xs">
@@ -635,19 +713,19 @@ export function LogExtraHoursModal({
                   }`}
                 >
                   <Users className="w-3 h-3" />
-                  <span>Department Faculty</span>
+                  <span>Department Member</span>
                 </button>
               </div>
             </div>
 
-            {/* Department Faculty Dropdown (Only when Department Faculty is selected) */}
+            {/* Department Member Dropdown (Only when Department Member is selected) */}
             {targetMode === 'teacher' && (
               <div className="pt-0.5">
                 <CustomSelect
                   value={selectedTeacherId}
                   onChange={setSelectedTeacherId}
                   options={facultyOptions}
-                  placeholder="Select Department Faculty Member..."
+                  placeholder="Select Department Member..."
                   searchPlaceholder="Search faculty by name..."
                   searchable={facultyOptions.length > 4}
                   triggerClassName="!border-slate-300 !rounded-lg !min-h-[40px] !h-10 bg-white hover:border-slate-400 text-xs"
@@ -656,14 +734,14 @@ export function LogExtraHoursModal({
             )}
           </div>
 
-          {/* 2. Flatten Course, Stage, Semester & Date Fields in 2-Column Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Course Code */}
+          {/* 2. Flatten Course, Stage & Date Fields */}
+          <div className="space-y-3.5">
+            {/* Course Code & Title */}
             <div className="space-y-1">
               <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   <BookOpen className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Course Code</span>
+                  <span>Course Code &amp; Title</span>
                   <span className="text-red-500">*</span>
                 </div>
                 {isLoadingCourses && (
@@ -690,63 +768,47 @@ export function LogExtraHoursModal({
               />
             </div>
 
-            {/* Stage / Year */}
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                <GraduationCap className="w-3.5 h-3.5 text-slate-500" />
-                <span>Stage / Year</span>
-                <span className="text-red-500">*</span>
-              </label>
-              <CustomSelect
-                value={stage}
-                onChange={setStage}
-                options={stageOptions}
-                placeholder="Select Stage..."
-                triggerClassName="!border-slate-300 !rounded-lg !min-h-[40px] !h-10 bg-white hover:border-slate-400 text-xs"
-              />
-            </div>
-
-            {/* Academic Semester / Cycle */}
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-slate-500" />
-                <span>Academic Semester / Cycle</span>
-                <span className="text-red-500">*</span>
-              </label>
-              <CustomSelect
-                value={semester}
-                onChange={setSemester}
-                options={semesterOptions}
-                placeholder="Select Semester..."
-                triggerClassName="!border-slate-300 !rounded-lg !min-h-[40px] !h-10 bg-white hover:border-slate-400 text-xs"
-              />
-            </div>
-
-            {/* Date Completed */}
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Date Completed</span>
+            {/* 2-Column Row for Stage / Year & Date Completed */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* Stage / Year */}
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                  <GraduationCap className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Stage / Year</span>
                   <span className="text-red-500">*</span>
-                </div>
-                {isWeekend && (
-                  <span className="text-[10px] font-bold text-red-600 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded uppercase tracking-wide">
-                    Weekend Selected
-                  </span>
-                )}
-              </label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-                className={`w-full h-10 px-3 rounded-lg bg-white border text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 transition-all cursor-pointer ${
-                  isWeekend
-                    ? 'border-red-400 ring-2 ring-red-400/20 focus:ring-red-500 focus:border-red-500 text-red-900 bg-red-50/20'
-                    : 'border-slate-300 focus:ring-[#700c2f] focus:border-[#700c2f] hover:border-slate-400'
-                }`}
-              />
+                </label>
+                <CustomSelect
+                  value={stage}
+                  onChange={setStage}
+                  options={stageOptions}
+                  placeholder="Select Stage..."
+                  triggerClassName="!border-slate-300 !rounded-lg !min-h-[40px] !h-10 bg-white hover:border-slate-400 text-xs"
+                />
+              </div>
+
+              {/* Date Completed with Modern DatePicker Popover */}
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Date Completed</span>
+                    <span className="text-red-500">*</span>
+                  </div>
+                  {isWeekend && (
+                    <span className="text-[10px] font-bold text-red-600 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded uppercase tracking-wide">
+                      Weekend Selected
+                    </span>
+                  )}
+                </label>
+                <DatePicker
+                  value={date}
+                  onChange={setDate}
+                  maxDate={new Date()}
+                  disabled={(d) => d > new Date()}
+                  isWeekend={isWeekend}
+                  align="right"
+                />
+              </div>
             </div>
           </div>
 

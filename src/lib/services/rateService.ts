@@ -3,13 +3,13 @@ import { AcademicRate } from '@/types/database';
 import { recordAuditLog, resolveClientActor } from './auditService';
 
 export const DEFAULT_ACADEMIC_RATES: AcademicRate[] = [
-  { id: 'a1111111-1111-1111-1111-111111111111', title: 'Professor', hourly_rate: 20.0, hourly_rate_iqd: 30000, is_active: true },
-  { id: 'a3333333-3333-3333-3333-333333333333', title: 'Assistant Professor', hourly_rate: 13.333333, hourly_rate_iqd: 20000, is_active: true },
-  { id: 'a5555555-5555-5555-5555-555555555555', title: 'Lecturer', hourly_rate: 11.333333, hourly_rate_iqd: 17000, is_active: true },
-  { id: 'a6666666-6666-6666-6666-666666666666', title: 'Assistant Lecturer', hourly_rate: 10.0, hourly_rate_iqd: 15000, is_active: true },
-  { id: 'a2222222-2222-2222-2222-222222222222', title: 'Associate Professor', hourly_rate: 8.333333, hourly_rate_iqd: 12500, is_active: true },
-  { id: 'a7777777-7777-7777-7777-777777777777', title: 'Teaching Assistant / Lab Lead', hourly_rate: 7.0, hourly_rate_iqd: 10500, is_active: true },
-  { id: 'a4444444-4444-4444-4444-444444444444', title: 'Senior Clinical Lecturer', hourly_rate: 6.666667, hourly_rate_iqd: 10000, is_active: true },
+  { id: 'a1111111-1111-1111-1111-111111111111', title: 'Professor', hourly_rate: 19.736842, hourly_rate_iqd: 30000, is_active: true },
+  { id: 'a3333333-3333-3333-3333-333333333333', title: 'Assistant Professor', hourly_rate: 13.815789, hourly_rate_iqd: 21000, is_active: true },
+  { id: 'a5555555-5555-5555-5555-555555555555', title: 'Lecturer', hourly_rate: 14.473684, hourly_rate_iqd: 22000, is_active: true },
+  { id: 'a6666666-6666-6666-6666-666666666666', title: 'Assistant Lecturer', hourly_rate: 9.868421, hourly_rate_iqd: 15000, is_active: true },
+  { id: 'a2222222-2222-2222-2222-222222222222', title: 'Associate Professor', hourly_rate: 8.223684, hourly_rate_iqd: 12500, is_active: true },
+  { id: 'a7777777-7777-7777-7777-777777777777', title: 'Teaching Assistant / Lab Lead', hourly_rate: 6.907895, hourly_rate_iqd: 10500, is_active: true },
+  { id: 'a4444444-4444-4444-4444-444444444444', title: 'Senior Clinical Lecturer', hourly_rate: 6.578947, hourly_rate_iqd: 10000, is_active: true },
 ];
 
 const LOCAL_STORAGE_RATES_KEY = 'tius_academic_rates_cache_v2';
@@ -250,20 +250,51 @@ export async function deleteAcademicRate(
 }
 
 export function getRateForTitle(title: string, rates: AcademicRate[]): number {
-  if (!title) return 45.0;
+  if (!title) return 13.82;
   const match = rates.find(
     (r) => r.title.toLowerCase().trim() === title.toLowerCase().trim()
   );
   if (match) return match.hourly_rate;
 
   const t = title.toLowerCase();
-  if (t.includes('professor') && !t.includes('assistant') && !t.includes('associate')) return 20.0;
-  if (t.includes('assistant professor')) return 13.333333;
-  if (t.includes('lecturer') && !t.includes('assistant') && !t.includes('clinical')) return 11.333333;
-  if (t.includes('assistant lecturer')) return 10.0;
-  if (t.includes('associate')) return 8.333333;
-  if (t.includes('teaching assistant') || t.includes('research assistant') || t.includes('demonstrator') || t.includes('lab lead')) return 7.0;
-  if (t.includes('clinical')) return 6.666667;
+  if (t.includes('professor') && !t.includes('assistant') && !t.includes('associate')) return 19.74;
+  if (t.includes('assistant professor')) return 13.82;
+  if (t.includes('lecturer') && !t.includes('assistant') && !t.includes('clinical')) return 14.47;
+  if (t.includes('assistant lecturer')) return 9.87;
+  if (t.includes('associate')) return 8.22;
+  if (t.includes('teaching assistant') || t.includes('research assistant') || t.includes('demonstrator') || t.includes('lab lead')) return 6.91;
+  if (t.includes('clinical')) return 6.58;
 
-  return 13.333333;
+  return 13.82;
+}
+
+export function getRateIqdForTitle(title: string, rates?: AcademicRate[]): number {
+  if (!title) return 20000;
+  if (rates && rates.length > 0) {
+    const match = rates.find(
+      (r) => r.title && r.title.toLowerCase().trim() === title.toLowerCase().trim()
+    );
+    if (match) {
+      if (match.hourly_rate_iqd != null && Number(match.hourly_rate_iqd) > 0) {
+        return Number(match.hourly_rate_iqd);
+      }
+      if (Number(match.hourly_rate) > 1000) {
+        return Number(match.hourly_rate);
+      }
+      if (Number(match.hourly_rate) > 0) {
+        return Math.round(Number(match.hourly_rate) * 1520);
+      }
+    }
+  }
+
+  const t = title.toLowerCase();
+  if (t.includes('professor') && !t.includes('assistant') && !t.includes('associate')) return 30000;
+  if (t.includes('assistant professor')) return 21000;
+  if (t.includes('lecturer') && !t.includes('assistant') && !t.includes('clinical')) return 22000;
+  if (t.includes('assistant lecturer')) return 15000;
+  if (t.includes('associate')) return 12500;
+  if (t.includes('teaching assistant') || t.includes('research assistant') || t.includes('demonstrator') || t.includes('lab lead')) return 10500;
+  if (t.includes('clinical')) return 10000;
+
+  return 20000;
 }

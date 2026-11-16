@@ -6,6 +6,7 @@ import { UniversityUser } from '@/types/database';
 import { useSession } from '@/lib/context/SessionContext';
 import { createClient } from '@/lib/supabase/client';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
+import { DatePicker } from '@/components/ui/DatePicker';
 import { isUniversityWeekend, getDefaultWorkingDate } from '@/lib/utils';
 
 interface ScopedCourse {
@@ -351,17 +352,12 @@ export function RequestExtraHoursModal({
                   </span>
                 )}
               </label>
-              <input
-                type="date"
+              <DatePicker
                 value={date}
-                max={today}
-                onChange={(e) => setDate(e.target.value)}
-                required
-                className={`w-full h-11 px-3.5 rounded-xl border text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 transition-all cursor-pointer ${
-                  isWeekend
-                    ? 'border-red-400 bg-red-50/30 text-red-900 focus:ring-red-400/30'
-                    : 'bg-slate-50 border-slate-200 focus:ring-[#721c3b]/30 focus:bg-white'
-                }`}
+                onChange={setDate}
+                maxDate={new Date()}
+                disabled={(d) => d > new Date()}
+                isWeekend={isWeekend}
               />
             </div>
 

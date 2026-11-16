@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { X, Calendar, Clock, BookOpen, Check } from 'lucide-react';
 import { Timesheet } from '@/types/database';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
+import { DatePicker } from '@/components/ui/DatePicker';
 
 const sessionTypeOptions: CustomSelectOption[] = [
   { value: 'Instructional Lab Session', label: 'Instructional Lab Session' },
@@ -98,12 +99,11 @@ export function EditTimesheetModal({
                 <Calendar className="w-3.5 h-3.5 text-slate-500" />
                 Date
               </label>
-              <input
-                type="date"
+              <DatePicker
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-                className="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800"
+                onChange={setDate}
+                maxDate={new Date()}
+                disabled={(d) => d > new Date()}
               />
             </div>
 
