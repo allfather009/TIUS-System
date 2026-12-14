@@ -41,6 +41,7 @@ import {
 import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModal';
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
 import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
+import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 import { getUniversityWeekBounds } from '@/lib/utils';
 
 interface CoordinatorRequest {
@@ -50,7 +51,9 @@ interface CoordinatorRequest {
   hod_id?: string | null;
   date: string;
   hours: number;
-  status: 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'APPROVED' | 'REJECTED' | 'REJECTED_BY_DEAN' | 'PAID';
+  status: 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'APPROVED' | 'REJECTED' | 'REJECTED_BY_DEAN' | 'PAID' | 'EXPIRED';
+  expiration_reason?: string | null;
+  expired_at?: string | null;
   course_code?: string | null;
   course_activity?: string | null;
   course?: {
@@ -68,11 +71,13 @@ interface CoordinatorRequest {
   rejected_by_role?: 'DEAN' | 'COORDINATOR' | null;
   dean_approved_by?: string | null;
   dean_approved_at?: string | null;
+  dean_endorsement_note?: string | null;
   dean_approver?: {
     id: string;
     name: string;
     email: string;
     role?: string;
+    roles?: string[];
     academic_title?: string | null;
   } | null;
   was_rejected_by_coordinator?: boolean | null;
@@ -88,6 +93,8 @@ interface CoordinatorRequest {
     name: string;
     email: string;
     role: string;
+    roles?: string[];
+    managed_faculty_id?: string | null;
     academic_title?: string | null;
     max_weekly_hours?: number | null;
     department?: {
@@ -101,6 +108,8 @@ interface CoordinatorRequest {
     name: string;
     email: string;
     role?: string;
+    roles?: string[];
+    managed_faculty_id?: string | null;
     academic_title?: string | null;
   } | null;
 }
@@ -565,7 +574,9 @@ export default function CoordinatorPortalPage() {
   // Helper: Detect if HoD submitted request for themselves
   const isHodSelfRequest = (req: CoordinatorRequest) => {
     const isSameId = Boolean(req.submitted_by_id && req.teacher_id && req.submitted_by_id === req.teacher_id);
-    const isHodRole = req.teacher?.role === 'HOD';
+    const isHodRole =
+      req.teacher?.role === 'HOD' ||
+      (Array.isArray((req.teacher as any)?.roles) && (req.teacher as any).roles.includes('HOD'));
     return isSameId || (isHodRole && req.submitted_by_id === req.teacher_id);
   };
 
@@ -1156,12 +1167,12 @@ export default function CoordinatorPortalPage() {
                                     </button>
                                   </div>
                                 )
-                              ) : req.status === 'APPROVED' ? (
+                              ) : req.status === 'APPROVED' || req.status === 'PAID' ? (
                                 <div className="flex items-center justify-end gap-2 w-full">
                                   <div className="flex flex-col items-end gap-0.5">
                                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
                                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                      Approved
+                                      {req.status === 'PAID' ? 'Paid / Finalized' : 'Approved'}
                                     </span>
                                     {req.approved_at && (
                                       <span className="text-[10px] text-slate-400 font-mono">
@@ -1182,6 +1193,22 @@ export default function CoordinatorPortalPage() {
                                         dynamic_exceeds_cap: isSpecial,
                                       });
                                     }}
+                                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 transition-all shadow-2xs hover:border-slate-300 cursor-pointer shrink-0"
+                                    title="View full claim details"
+                                    aria-label="View Details"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-slate-500" />
+                                  </button>
+                                </div>
+                              ) : req.status === 'EXPIRED' ? (
+                                <div className="flex items-center justify-end gap-2 w-full">
+                                  <ExpiredStatusBadge
+                                    compact
+                                    title={req.expiration_reason || undefined}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedDetailClaim({ ...req })}
                                     className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 transition-all shadow-2xs hover:border-slate-300 cursor-pointer shrink-0"
                                     title="View full claim details"
                                     aria-label="View Details"

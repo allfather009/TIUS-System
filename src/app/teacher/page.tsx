@@ -140,7 +140,6 @@ export default function TeacherPortalPage() {
       <Sidebar
         activeItem="teacher"
         activeRole={session.role || session.user?.role || 'TEACHER'}
-        onDownloadSlip={() => setIsSlipModalOpen(true)}
         onOpenCurrencySettings={canViewCurrency ? () => setIsCurrencyModalOpen(true) : undefined}
         onOpenCycleSettings={canManageCycles ? () => setIsCycleModalOpen(true) : undefined}
       />
@@ -180,6 +179,7 @@ export default function TeacherPortalPage() {
               semester="Academic Year 2026–2027"
               selectedMonth={data.activeCycleName || 'Active Cycle'}
               weeklyCap={data.teacher.max_weekly_hours != null ? Number(data.teacher.max_weekly_hours) : data.weeklyCapHours || 8.0}
+              onDownloadSlip={() => setIsSlipModalOpen(true)}
             />
 
             {/* Top Metric Cards (3 Columns: Approved Hours, Pending Hours, Total Requests) */}
@@ -193,8 +193,8 @@ export default function TeacherPortalPage() {
               }}
             />
 
-            {/* Detailed Extra Hours Log (Data Table: Course, Breakdown, Dept, HoD, Date, Status) */}
-            <TeacherLogsTable logs={data.logs} />
+            {/* Detailed Extra Hours Log (Data Table: Course, Breakdown, HoD, Date, Status, Action) */}
+            <TeacherLogsTable logs={data.logs} teacher={data.teacher} />
           </div>
         </main>
       </div>

@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { ShieldAlert } from 'lucide-react';
+import { getDefaultPortalForRoles, getEffectiveRoles } from '@/lib/utils/roles';
 
 function LoginContent() {
   const searchParams = useSearchParams();
@@ -98,21 +99,46 @@ function LoginContent() {
         return;
       }
 
+      const [{ data: dhRows }, { data: facRow }] = await Promise.all([
+        supabase.from('department_heads').select('department_id').eq('user_id', userRecord.id),
+        supabase.from('faculties').select('id').eq('dean_user_id', userRecord.id).maybeSingle(),
+      ]);
+
+      const managedDeptIds = Array.from(
+        new Set([
+          ...(userRecord.managed_department_ids || []),
+          ...(dhRows || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
+        ])
+      );
+      const managedFacultyId = userRecord.managed_faculty_id || (facRow as any)?.id || null;
+      const effectiveRoles = getEffectiveRoles({
+        role: userRecord.role,
+        roles: userRecord.roles,
+        managed_faculty_id: managedFacultyId,
+        managed_department_ids: managedDeptIds,
+      });
+
       const userPerms = userRecord.custom_permissions || {};
       const sessionData = JSON.stringify({
         id: userRecord.id,
         name: userRecord.name,
         email: userRecord.email,
         role: userRecord.role,
+        roles: effectiveRoles,
         roleTitle: userRecord.academic_title || userRecord.role,
         avatarUrl: userRecord.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(userRecord.name)}&background=e5eeff&color=0b1c30&bold=true`,
         staffId: userRecord.staff_id || '',
         departmentName: (userRecord.department as any)?.name || '',
+        department_id: userRecord.department_id || null,
+        managed_department_ids: managedDeptIds,
+        managed_faculty_id: managedFacultyId,
+        department_ids: userRecord.department_ids || [],
+        departments: userRecord.departments || [],
         custom_permissions: userPerms,
         isSimulation: false,
       });
 
-      document.cookie = `tius_session=${encodeURIComponent(sessionData)}; path=/; max-age=604800`;
+      document.cookie = `tius_session=${encodeURIComponent(sessionData)}; path=/; max-age=604800; SameSite=Lax`;
       try {
         localStorage.setItem('tius_session_role', userRecord.role);
         localStorage.setItem('tius_session_email', userRecord.email);
@@ -121,19 +147,7 @@ function LoginContent() {
         // ignore
       }
 
-      if (userRecord.role === 'SUPER_ADMIN') {
-        window.location.href = '/admin/roles';
-      } else if (userRecord.role === 'IT_ADMIN') {
-        window.location.href = '/admin/roles';
-      } else if (userRecord.role === 'COORDINATOR') {
-        window.location.href = '/coordinator';
-      } else if (userRecord.role === 'HOD') {
-        window.location.href = '/hod';
-      } else if (userRecord.role === 'ACCOUNTANT') {
-        window.location.href = '/finance';
-      } else {
-        window.location.href = '/teacher';
-      }
+      window.location.href = getDefaultPortalForRoles(effectiveRoles);
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Authentication failed.');
       setLoading(false);

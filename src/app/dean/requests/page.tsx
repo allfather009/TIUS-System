@@ -29,7 +29,9 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
+import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 import { getUniversityWeekBounds } from '@/lib/utils';
+import { isDeanUser } from '@/lib/utils/roles';
 
 interface DeanTimesheetRow {
   id: string;
@@ -38,7 +40,9 @@ interface DeanTimesheetRow {
   hod_id?: string | null;
   date: string;
   hours: number;
-  status: 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'PAID';
+  status: 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'PAID' | 'EXPIRED';
+  expiration_reason?: string | null;
+  expired_at?: string | null;
   course_code?: string | null;
   course_activity?: string | null;
   course?: {
@@ -123,13 +127,26 @@ function checkDeanRowDynamicallyExceedsCap(
 export default function DeanApprovalsQueuePage() {
   const session = useSession();
   const currentRole = session.user?.role || session.role || 'TEACHER';
-  const isSuper = session.isSuperAdmin || currentRole === 'SUPER_ADMIN' || currentRole === 'IT_ADMIN';
+  const isSuper =
+    session.isSuperAdmin ||
+    currentRole === 'SUPER_ADMIN' ||
+    currentRole === 'IT_ADMIN' ||
+    (session.hasRole?.('SUPER_ADMIN') ?? false) ||
+    (session.hasRole?.('IT_ADMIN') ?? false);
+  const isDeanAuthority =
+    isDeanUser(session.user) ||
+    currentRole === 'DEAN' ||
+    (session.hasRole?.('DEAN') ?? false);
+  const isCoordinatorAuthority =
+    currentRole === 'COORDINATOR' ||
+    (session.hasRole?.('COORDINATOR') ?? false);
 
   // Faculties & System Settings State
   const [faculties, setFaculties] = useState<Faculty[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [systemSettings, setSystemSettings] = useState<SystemSettings | null>(null);
   const [selectedFacultyId, setSelectedFacultyId] = useState<string>('');
+  const [hierarchyLoaded, setHierarchyLoaded] = useState(false);
   
   // Requests Data State
   const [requests, setRequests] = useState<DeanTimesheetRow[]>([]);
@@ -184,12 +201,17 @@ export default function DeanApprovalsQueuePage() {
         setSystemSettings(sys);
 
         // Determine default faculty:
-        // Priority 1: User's managed_faculty_id
+        // Priority 1: User's managed_faculty_id or faculties.dean_user_id match
+        const directDeanFaculty = (hierarchy.faculties || []).find(
+          (f) => f.id === session.user?.managed_faculty_id || (session.user?.id && f.dean_user_id === session.user.id)
+        );
         if (session.user?.managed_faculty_id) {
           setSelectedFacultyId(session.user.managed_faculty_id);
+        } else if (directDeanFaculty) {
+          setSelectedFacultyId(directDeanFaculty.id);
         } else if (hierarchy.faculties && hierarchy.faculties.length > 0) {
           // Priority 2: If Coordinator with Acting Dean coverage, pick first covered faculty
-          if (currentRole === 'COORDINATOR' && sys?.acting_dean_coverage_enabled && Array.isArray(sys.acting_dean_covered_faculty_ids) && sys.acting_dean_covered_faculty_ids.length > 0) {
+          if (isCoordinatorAuthority && sys?.acting_dean_coverage_enabled && Array.isArray(sys.acting_dean_covered_faculty_ids) && sys.acting_dean_covered_faculty_ids.length > 0) {
             setSelectedFacultyId(sys.acting_dean_covered_faculty_ids[0]);
           } else {
             setSelectedFacultyId(hierarchy.faculties[0].id);
@@ -197,26 +219,28 @@ export default function DeanApprovalsQueuePage() {
         }
       } catch (err) {
         console.error('[Dean Approvals] Error initializing:', err);
+      } finally {
+        setHierarchyLoaded(true);
       }
     }
     init();
-  }, [session.user?.managed_faculty_id, currentRole]);
+  }, [session.user?.id, session.user?.managed_faculty_id, isCoordinatorAuthority]);
 
   // Determine authorized faculties for current user
   const authorizedFaculties = useMemo(() => {
     if (isSuper) return faculties;
-    if (currentRole === 'DEAN') {
+    if (isDeanAuthority) {
       const managedId = session.user?.managed_faculty_id;
       return faculties.filter((f) => f.id === managedId || f.dean_user_id === session.user?.id);
     }
-    if (currentRole === 'COORDINATOR') {
+    if (isCoordinatorAuthority) {
       if (systemSettings?.acting_dean_coverage_enabled && Array.isArray(systemSettings?.acting_dean_covered_faculty_ids)) {
         return faculties.filter((f) => systemSettings.acting_dean_covered_faculty_ids!.includes(f.id));
       }
       return [];
     }
     return [];
-  }, [faculties, isSuper, currentRole, session.user, systemSettings]);
+  }, [faculties, isSuper, isDeanAuthority, isCoordinatorAuthority, session.user, systemSettings]);
 
   const activeFaculty = useMemo(() => {
     return faculties.find((f) => f.id === selectedFacultyId) || null;
@@ -224,13 +248,19 @@ export default function DeanApprovalsQueuePage() {
 
   // Is Coordinator acting as Dean for this faculty?
   const isActingCoverageActive = useMemo(() => {
-    if (currentRole !== 'COORDINATOR') return false;
+    if (!isCoordinatorAuthority) return false;
     return (
       systemSettings?.acting_dean_coverage_enabled === true &&
       Array.isArray(systemSettings?.acting_dean_covered_faculty_ids) &&
       systemSettings.acting_dean_covered_faculty_ids.includes(selectedFacultyId)
     );
-  }, [currentRole, systemSettings, selectedFacultyId]);
+  }, [isCoordinatorAuthority, systemSettings, selectedFacultyId]);
+
+  useEffect(() => {
+    if (hierarchyLoaded && !selectedFacultyId) {
+      setLoading(false);
+    }
+  }, [hierarchyLoaded, selectedFacultyId]);
 
   // 2. Fetch requests for selected faculty
   const loadRequests = useCallback(async (silent = false) => {
@@ -462,10 +492,10 @@ export default function DeanApprovalsQueuePage() {
   // Permission Check
   const hasAccess =
     isSuper ||
-    (currentRole === 'DEAN' && authorizedFaculties.length > 0) ||
-    (currentRole === 'COORDINATOR' && isActingCoverageActive);
+    (isDeanAuthority && authorizedFaculties.length > 0) ||
+    (isCoordinatorAuthority && isActingCoverageActive);
 
-  if (!hasAccess && !loading) {
+  if (hierarchyLoaded && !hasAccess && !loading) {
     return (
       <div className="min-h-screen bg-[#f8f9ff]">
         <Sidebar activeRole={currentRole} />
@@ -777,7 +807,10 @@ export default function DeanApprovalsQueuePage() {
                     ) : (
                       filteredRequests.map((row) => {
                         const isPending = row.status === 'PENDING_DEAN';
-                        const isDeanSelf = row.teacher?.role === 'DEAN';
+                        const isDeanSelf =
+                          row.teacher?.role === 'DEAN' ||
+                          (Array.isArray((row.teacher as any)?.roles) &&
+                            (row.teacher as any).roles.includes('DEAN'));
                         const isResubmittedAfterCoord =
                           isPending &&
                           (row.was_rejected_by_coordinator === true ||
@@ -975,6 +1008,11 @@ export default function DeanApprovalsQueuePage() {
                                       <XCircle className="w-3.5 h-3.5 text-rose-600" />
                                       <span>Rejected by {row.rejected_by_role === 'DEAN' ? 'Dean' : 'Coordinator'}</span>
                                     </span>
+                                  ) : row.status === 'EXPIRED' ? (
+                                    <ExpiredStatusBadge
+                                      compact
+                                      title={row.expiration_reason || undefined}
+                                    />
                                   ) : (
                                     <span className="px-2 h-7 rounded bg-slate-100 text-slate-700 text-xs font-semibold shrink-0 inline-flex items-center">
                                       {row.status}

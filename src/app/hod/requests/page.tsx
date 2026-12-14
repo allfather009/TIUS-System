@@ -126,7 +126,18 @@ export default function HodSubmissionsLogPage() {
           }
           if (!activeEmail) {
             const storedEmail = localStorage.getItem('tius_session_email');
-            if (storedEmail) activeEmail = storedEmail;
+            if (storedEmail) {
+              activeEmail = storedEmail;
+            } else {
+              const cookieMatch = document.cookie.match(/tius_session=([^;]+)/);
+              if (cookieMatch) {
+                try {
+                  const decoded = cookieMatch[1].includes('%') ? decodeURIComponent(cookieMatch[1]) : cookieMatch[1];
+                  const parsed = JSON.parse(decoded);
+                  if (parsed?.email) activeEmail = parsed.email;
+                } catch {}
+              }
+            }
           }
         }
 
@@ -139,32 +150,37 @@ export default function HodSubmissionsLogPage() {
         if (activeEmail) {
           hodQuery = hodQuery.ilike('email', activeEmail);
         } else {
-          hodQuery = hodQuery.eq('role', 'HOD').limit(1);
+          hodQuery = hodQuery.or('role.eq.HOD,roles.cs.{HOD}').limit(1);
         }
         const { data: hodData, error: profileErr } = await hodQuery;
         const hodProfile = Array.isArray(hodData) ? hodData[0] : hodData;
 
         let targetDeptIds: string[] = [];
         if (!profileErr && hodProfile) {
-          if (!ignore) setHodUser(hodProfile as UniversityUser);
-
-          if (hodProfile.managed_department_ids && Array.isArray(hodProfile.managed_department_ids) && hodProfile.managed_department_ids.length > 0) {
-            targetDeptIds = hodProfile.managed_department_ids;
-          } else if (hodProfile.department_ids && Array.isArray(hodProfile.department_ids) && hodProfile.department_ids.length > 0) {
-            targetDeptIds = hodProfile.department_ids;
-          } else if (hodProfile.department_id) {
-            targetDeptIds = [hodProfile.department_id];
+          const deptIdSet = new Set<string>();
+          if (hodProfile.managed_department_ids && Array.isArray(hodProfile.managed_department_ids)) {
+            hodProfile.managed_department_ids.filter(Boolean).forEach((id: string) => deptIdSet.add(id));
           }
-
-          if (targetDeptIds.length === 0 && hodProfile.id) {
+          if (hodProfile.id) {
             const { data: dhRows } = await supabase
               .from('department_heads')
               .select('department_id')
               .eq('user_id', hodProfile.id);
             if (dhRows && dhRows.length > 0) {
-              targetDeptIds = dhRows.map((d: { department_id: string }) => d.department_id);
+              dhRows.forEach((d: { department_id: string }) => d.department_id && deptIdSet.add(d.department_id));
             }
           }
+          if (deptIdSet.size === 0 && hodProfile.department_ids && Array.isArray(hodProfile.department_ids)) {
+            hodProfile.department_ids.filter(Boolean).forEach((id: string) => deptIdSet.add(id));
+          }
+          if (deptIdSet.size === 0 && hodProfile.department_id) {
+            deptIdSet.add(hodProfile.department_id);
+          }
+
+          targetDeptIds = Array.from(deptIdSet);
+          hodProfile.managed_department_ids = targetDeptIds;
+
+          if (!ignore) setHodUser(hodProfile as UniversityUser);
 
           const resolvedDepts = allDeptsList.filter((d) => targetDeptIds.includes(d.id));
           if (!ignore) {
@@ -227,7 +243,7 @@ export default function HodSubmissionsLogPage() {
       if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [session.user?.id, session.user?.email]);
 
   // Filter scoped data based on selected department tab
   const activeDepartmentObj = useMemo(() => {
@@ -309,11 +325,14 @@ export default function HodSubmissionsLogPage() {
 
       if (res.success && res.timesheet) {
         setTimesheets((prev) =>
-          prev.map((item) => (item.id === data.resubmitTimesheetId ? { ...item, ...res.timesheet, status: 'PENDING', rejection_reason: null } : item))
+          prev.map((item) => (item.id === data.resubmitTimesheetId ? { ...item, ...res.timesheet, rejection_reason: null } : item))
         );
+        const routingHint = res.timesheet.dean_endorsement_note
+          ? ` (${res.timesheet.dean_endorsement_note})`
+          : '';
         showToast(
           'Claim Resubmitted for Review',
-          'The revised claim has been returned for institutional review and endorsement.'
+          `The revised claim has been returned for institutional review and endorsement.${routingHint}`
         );
         setResubmittingTimesheet(null);
       } else {
@@ -335,14 +354,28 @@ export default function HodSubmissionsLogPage() {
       const enrichedTimesheet: Timesheet = {
         ...res.timesheet,
         teacher: teacherObj || null,
-        submitted_by: { id: hodUser.id, name: hodUser.name, email: hodUser.email },
+        submitted_by: {
+          id: hodUser.id,
+          name: hodUser.name,
+          email: hodUser.email,
+          role: hodUser.role,
+          roles: hodUser.roles,
+        },
         created_at: res.timesheet?.created_at || new Date().toISOString(),
       };
 
-      setTimesheets((prev) => [enrichedTimesheet, ...prev]);
+      setTimesheets((prev) => [
+        enrichedTimesheet,
+        ...prev.filter((item) => item.id !== enrichedTimesheet.id),
+      ]);
+      const routingHint = res.timesheet.dean_endorsement_note
+        ? ` (${res.timesheet.dean_endorsement_note})`
+        : res.timesheet.status === 'PENDING_DEAN'
+        ? ' Routed to Faculty Dean for Stage 1 endorsement.'
+        : '';
       showToast(
         'Request Submitted for Review',
-        `Successfully submitted extra hours request for ${teacherObj?.name || 'Faculty Member'}.`
+        `Successfully submitted extra hours request for ${teacherObj?.name || 'Faculty Member'}.${routingHint}`
       );
     } else {
       showToast('Submission Blocked', res.error || 'Failed to submit extra hours request.');
@@ -379,7 +412,7 @@ export default function HodSubmissionsLogPage() {
       {/* Persistent Sidebar */}
       <Sidebar
         activeItem="hod-requests"
-        activeRole="HOD"
+        activeRole={session.user?.role || session.role || 'HOD'}
         pendingRequestsCount={counts.pending}
         onOpenCurrencySettings={canViewCurrency ? () => setIsCurrencyModalOpen(true) : undefined}
         onOpenCycleSettings={canManageCycles ? () => setIsCycleModalOpen(true) : undefined}
@@ -392,7 +425,7 @@ export default function HodSubmissionsLogPage() {
           breadcrumbCategory="TIU Academic Portal"
           breadcrumbPage="Submissions Outbox"
           searchPlaceholder="⌘K Search requests..."
-          activeViewLabel="Head of Department"
+          activeViewLabel={session.activeViewLabel || 'Head of Department'}
           customPermissions={userPerms}
         />
 
@@ -508,6 +541,7 @@ export default function HodSubmissionsLogPage() {
         hodId={hodUser.id}
         departmentName={activeDepartmentObj.name}
         departments={managedDepartments.map((d) => d.name)}
+        departmentObjects={managedDepartments}
         activeDepartmentId={selectedDeptId !== 'ALL' ? selectedDeptId : managedDepartments[0]?.id}
         onSubmit={handleLogExtraHours}
       />

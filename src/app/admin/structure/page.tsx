@@ -5,11 +5,11 @@ import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import { useSession } from '@/lib/context/SessionContext';
 import { createClient } from '@/lib/supabase/client';
-import { 
-  getHierarchyData, 
-  createFaculty, 
-  createDepartment, 
-  createStage, 
+import {
+  getHierarchyData,
+  createFaculty,
+  createDepartment,
+  createStage,
   createCourse,
   deleteFaculty,
   deleteDepartment,
@@ -19,12 +19,20 @@ import {
   updateDepartment,
   updateDepartmentFaculty,
   updateStage,
-  updateCourse
+  updateCourse,
+  assignFacultyDean
 } from '@/lib/services/hierarchyService';
 import { getUsers, updateUserRole } from '@/lib/services/userService';
 import { Faculty, Department, Stage, Course, UniversityUser, UserRole } from '@/types/database';
-import { 
-  Folder, FolderOpen, BookOpen, Layers, 
+import {
+  getEffectiveRoles,
+  isDeanUser,
+  isHodUser,
+  resolveCanonicalPrimaryRole,
+  formatRolesSummaryLabel,
+} from '@/lib/utils/roles';
+import {
+  Folder, FolderOpen, BookOpen, Layers,
   Plus, ChevronRight, ChevronDown, Building2, Book, GraduationCap, Lock, ShieldAlert, KeyRound, ArrowLeft, Trash2, MoreVertical, Edit2, AlertCircle, UserCheck, UserX, UserMinus, ShieldCheck, X, AlertTriangle
 } from 'lucide-react';
 import Link from 'next/link';
@@ -45,14 +53,14 @@ export default function AcademicStructurePage() {
   const isCoordinator = activeRole === 'COORDINATOR' || user?.role === 'COORDINATOR';
 
   // Determine user permissions & assigned department IDs
-  const isGlobalAdminOrCoordinator = 
-    isSuper || 
-    isItAdmin || 
+  const isGlobalAdminOrCoordinator =
+    isSuper ||
+    isItAdmin ||
     isCoordinator;
 
-  const isHod = !isGlobalAdminOrCoordinator && (activeRole === 'HOD' || user?.role === 'HOD');
-  const isAuthorized = 
-    isSuper || 
+  const isHod = !isGlobalAdminOrCoordinator && (isHodUser(user) || activeRole === 'HOD');
+  const isAuthorized =
+    isSuper ||
     (hasPermission?.('can_manage_structure') ?? false);
 
   const [faculties, setFaculties] = useState<Faculty[]>([]);
@@ -61,24 +69,29 @@ export default function AcademicStructurePage() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [users, setUsers] = useState<UniversityUser[]>([]);
   const [userAssignedDeptIds, setUserAssignedDeptIds] = useState<string[]>([]);
-  
+
   const [loading, setLoading] = useState(true);
-  
+
   const [expandedFaculties, setExpandedFaculties] = useState<Record<string, boolean>>({});
   const [expandedDepts, setExpandedDepts] = useState<Record<string, boolean>>({});
   const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
-  
-  const [toastMessage, setToastMessage] = useState<{title: string, desc: string} | null>(null);
+
+  const [toastMessage, setToastMessage] = useState<{ title: string, desc: string } | null>(null);
 
   // Modals
-  const [addingTo, setAddingTo] = useState<{type: 'faculty' | 'department' | 'stage' | 'course', parentId?: string} | null>(null);
-  const [editingItem, setEditingItem] = useState<{type: 'faculty' | 'department' | 'stage' | 'course', id: string, item: any} | null>(null);
-  const [deleteConfirmation, setDeleteConfirmation] = useState<{isOpen: boolean, type: 'faculty' | 'department' | 'stage' | 'course' | null, id: string, name: string}>({ isOpen: false, type: null, id: '', name: '' });
-  
+  const [addingTo, setAddingTo] = useState<{ type: 'faculty' | 'department' | 'stage' | 'course', parentId?: string } | null>(null);
+  const [editingItem, setEditingItem] = useState<{ type: 'faculty' | 'department' | 'stage' | 'course', id: string, item: any } | null>(null);
+  const [deleteConfirmation, setDeleteConfirmation] = useState<{ isOpen: boolean, type: 'faculty' | 'department' | 'stage' | 'course' | null, id: string, name: string }>({ isOpen: false, type: null, id: '', name: '' });
+
   // Assign HoD Modal
   const [assigningHodDept, setAssigningHodDept] = useState<Department | null>(null);
   const [selectedHodUserId, setSelectedHodUserId] = useState<string>('');
   const [isSavingHod, setIsSavingHod] = useState(false);
+
+  // Assign Faculty Dean Modal
+  const [assigningDeanFaculty, setAssigningDeanFaculty] = useState<Faculty | null>(null);
+  const [selectedDeanUserId, setSelectedDeanUserId] = useState<string>('');
+  const [isSavingDean, setIsSavingDean] = useState(false);
 
   // Department Jurisdiction Modal State
   const [jurisdictionDept, setJurisdictionDept] = useState<Department | null>(null);
@@ -257,7 +270,7 @@ export default function AcademicStructurePage() {
         ].filter(Boolean);
 
         namesToMatch.forEach(name => {
-          const matchedDept = data.departments.find(d => 
+          const matchedDept = data.departments.find(d =>
             d.name.toLowerCase() === String(name).toLowerCase() ||
             (d.code && d.code.toLowerCase() === String(name).toLowerCase())
           );
@@ -289,17 +302,24 @@ export default function AcademicStructurePage() {
 
     return allFaculties
       .map(faculty => {
+        const isDeanOfFaculty =
+          Boolean(user?.id) &&
+          (faculty.dean_user_id === user?.id || user?.managed_faculty_id === faculty.id) &&
+          isDeanUser(user);
+        if (isDeanOfFaculty) {
+          return faculty;
+        }
         // Filter child departments to only those belonging to this HoD
-        const hodDepartments = faculty.departments?.filter(dept => 
-          userAssignedDeptIds.includes(dept.id) || 
-          dept.hod_id === user?.id || 
+        const hodDepartments = faculty.departments?.filter(dept =>
+          userAssignedDeptIds.includes(dept.id) ||
+          dept.hod_id === user?.id ||
           (Array.isArray(user?.departments) && user.departments.includes(dept.name)) ||
           userDeptJurisdictions.includes((dept.id || '').toLowerCase()) ||
           userDeptJurisdictions.includes((dept.name || '').toLowerCase())
         );
         return { ...faculty, departments: hodDepartments };
       })
-      // Keep only faculties that have at least one department for this HoD
+      // Keep only faculties that have at least one department for this HoD / Dean
       .filter(faculty => faculty.departments && faculty.departments.length > 0);
   }, [isGlobalAdminOrCoordinator, allFaculties, userAssignedDeptIds, user, userDeptJurisdictions]);
 
@@ -342,12 +362,49 @@ export default function AcademicStructurePage() {
 
   const getDepartmentHods = (deptId: string): UniversityUser[] => {
     return users.filter((u) => {
-      if (u.role !== 'HOD') return false;
+      if (!isHodUser(u)) return false;
       if (Array.isArray(u.managed_department_ids) && u.managed_department_ids.length > 0) {
         return u.managed_department_ids.includes(deptId);
       }
       return u.department_id === deptId;
     });
+  };
+
+  const getFacultyDean = (faculty: Faculty): UniversityUser | undefined => {
+    if (faculty.dean_user_id) {
+      const matched = users.find((u) => u.id === faculty.dean_user_id);
+      if (matched) return matched;
+    }
+    return users.find((u) => isDeanUser(u) && u.managed_faculty_id === faculty.id);
+  };
+
+  const handleOpenAssignDean = (faculty: Faculty) => {
+    setAssigningDeanFaculty(faculty);
+    const dean = getFacultyDean(faculty);
+    setSelectedDeanUserId(dean?.id || faculty.dean_user_id || '');
+  };
+
+  const handleSaveDeanAssignment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assigningDeanFaculty) return;
+    setIsSavingDean(true);
+    try {
+      await assignFacultyDean(assigningDeanFaculty.id, selectedDeanUserId || null);
+      const chosenUser = users.find((u) => u.id === selectedDeanUserId);
+      showToast(
+        'Faculty Dean Updated',
+        selectedDeanUserId
+          ? `${chosenUser?.name || 'Selected faculty'} is now assigned as Dean of ${assigningDeanFaculty.name}${chosenUser && isHodUser(chosenUser) ? ' (Dual Dean + HoD role preserved)' : ''}.`
+          : `Dean unassigned from ${assigningDeanFaculty.name}.`
+      );
+      setAssigningDeanFaculty(null);
+      await loadData();
+    } catch (err: any) {
+      console.error('[Academic Structure] Error assigning Dean:', err);
+      alert('Error assigning Faculty Dean: ' + (err.message || 'Unknown error'));
+    } finally {
+      setIsSavingDean(false);
+    }
   };
 
   const handleOpenAssignHod = (dept: Department) => {
@@ -450,7 +507,7 @@ export default function AcademicStructurePage() {
       alert('Only Administrators and Coordinators can delete faculties or departments.');
       return;
     }
-    
+
     try {
       if (type === 'faculty') {
         await deleteFaculty(id);
@@ -481,14 +538,13 @@ export default function AcademicStructurePage() {
     if (!selectedUser) return;
 
     // Calculate departments the selected user currently manages
-    const currentManaged =
-      selectedUser.role === 'HOD'
-        ? Array.isArray(selectedUser.managed_department_ids) && selectedUser.managed_department_ids.length > 0
-          ? selectedUser.managed_department_ids
-          : selectedUser.department_id
+    const currentManaged = isHodUser(selectedUser)
+      ? Array.isArray(selectedUser.managed_department_ids) && selectedUser.managed_department_ids.length > 0
+        ? selectedUser.managed_department_ids
+        : selectedUser.department_id
           ? [selectedUser.department_id]
           : []
-        : [];
+      : [];
 
     const isAlreadyAssigned = currentManaged.includes(assigningHodDept.id);
 
@@ -506,23 +562,36 @@ export default function AcademicStructurePage() {
         .map((id) => departments.find((d) => d.id === id)?.name)
         .filter((n): n is string => Boolean(n));
 
-      // 1. Update the chosen user to role HOD with newManagedIds
+      const preserveDean = isDeanUser(selectedUser);
+      const preservedFacultyId = preserveDean
+        ? selectedUser.managed_faculty_id ||
+        faculties.find((f) => f.dean_user_id === selectedUser.id)?.id ||
+        undefined
+        : undefined;
+      const nextRoles: UserRole[] = preserveDean ? ['DEAN', 'HOD'] : ['HOD'];
+      const nextPrimaryRole: UserRole = resolveCanonicalPrimaryRole(nextRoles);
+
+      // 1. Update chosen user while preserving any active Dean + Faculty governance role
       const res = await updateUserRole(
         selectedUser.id,
-        'HOD',
+        nextPrimaryRole,
         primaryDeptId,
         selectedUser.academic_title,
         selectedUser.hourly_rate,
         newManagedIds,
         newDeptNames,
-        newManagedIds
+        newManagedIds,
+        selectedUser.max_weekly_hours,
+        undefined,
+        preservedFacultyId,
+        nextRoles
       );
 
       if (!res.success) {
         throw new Error(res.error || 'Failed to update user role');
       }
 
-      // 2. If other HoDs currently manage this department, remove it from their managed list
+      // 2. If other HoDs currently manage this department, remove it from their managed list (without stripping Dean!)
       const prevHods = getDepartmentHods(assigningHodDept.id);
       for (const prevHod of prevHods) {
         if (prevHod.id !== selectedUser.id) {
@@ -530,24 +599,42 @@ export default function AcademicStructurePage() {
           const prevNames = prevManaged
             .map((id) => departments.find((d) => d.id === id)?.name)
             .filter((n): n is string => Boolean(n));
-          const nextRole: UserRole = prevManaged.length > 0 ? 'HOD' : 'TEACHER';
+          const prevHasDean = isDeanUser(prevHod);
+          const prevFacultyId = prevHasDean
+            ? prevHod.managed_faculty_id ||
+            faculties.find((f) => f.dean_user_id === prevHod.id)?.id ||
+            undefined
+            : undefined;
+          const prevNextRoles: UserRole[] =
+            prevManaged.length > 0
+              ? prevHasDean
+                ? ['DEAN', 'HOD']
+                : ['HOD']
+              : prevHasDean
+                ? ['DEAN']
+                : ['TEACHER'];
+          const prevPrimaryRole = resolveCanonicalPrimaryRole(prevNextRoles);
 
           await updateUserRole(
             prevHod.id,
-            nextRole,
-            prevManaged[0] || null,
+            prevPrimaryRole,
+            prevManaged[0] || prevHod.department_id || null,
             prevHod.academic_title,
             prevHod.hourly_rate,
-            prevManaged,
+            prevManaged.length > 0 ? prevManaged : (prevHod.department_id ? [prevHod.department_id] : []),
             prevNames,
-            prevManaged
+            prevManaged,
+            prevHod.max_weekly_hours,
+            undefined,
+            prevFacultyId,
+            prevNextRoles
           );
         }
       }
 
       showToast(
         'HoD Assigned',
-        `${selectedUser.name} is now Head of Department for ${assigningHodDept.name}. Total managed: ${newManagedIds.length}/2.`
+        `${selectedUser.name} is now Head of Department for ${assigningHodDept.name}${preserveDean ? ' (Dual Dean + HoD)' : ''}. Total managed: ${newManagedIds.length}/2.`
       );
       setAssigningHodDept(null);
       await loadData();
@@ -575,17 +662,35 @@ export default function AcademicStructurePage() {
       const updatedNames = updatedManaged
         .map((id) => departments.find((d) => d.id === id)?.name)
         .filter((n): n is string => Boolean(n));
-      const nextRole: UserRole = updatedManaged.length > 0 ? 'HOD' : 'TEACHER';
+      const preserveDean = isDeanUser(hodToUnassign);
+      const preservedFacultyId = preserveDean
+        ? hodToUnassign.managed_faculty_id ||
+        faculties.find((f) => f.dean_user_id === hodToUnassign.id)?.id ||
+        undefined
+        : undefined;
+      const nextRoles: UserRole[] =
+        updatedManaged.length > 0
+          ? preserveDean
+            ? ['DEAN', 'HOD']
+            : ['HOD']
+          : preserveDean
+            ? ['DEAN']
+            : ['TEACHER'];
+      const nextPrimaryRole = resolveCanonicalPrimaryRole(nextRoles);
 
       await updateUserRole(
         hodToUnassign.id,
-        nextRole,
-        updatedManaged[0] || null,
+        nextPrimaryRole,
+        updatedManaged[0] || hodToUnassign.department_id || null,
         hodToUnassign.academic_title,
         hodToUnassign.hourly_rate,
-        updatedManaged,
+        updatedManaged.length > 0 ? updatedManaged : (hodToUnassign.department_id ? [hodToUnassign.department_id] : []),
         updatedNames,
-        updatedManaged
+        updatedManaged,
+        hodToUnassign.max_weekly_hours,
+        undefined,
+        preservedFacultyId,
+        nextRoles
       );
 
       showToast(
@@ -731,7 +836,7 @@ export default function AcademicStructurePage() {
                     return (
                       <div key={faculty.id} className="border border-slate-100 rounded-lg">
                         {/* Faculty Row */}
-                        <div 
+                        <div
                           className="flex items-center justify-between p-3 bg-white hover:bg-slate-50 transition-colors cursor-pointer select-none"
                           onClick={() => toggleFaculty(faculty.id)}
                         >
@@ -745,11 +850,24 @@ export default function AcademicStructurePage() {
                               {faculty.code && <div className="text-[10px] font-mono text-slate-400">{faculty.code}</div>}
                             </div>
                           </div>
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2.5 flex-wrap justify-end">
+                            {(() => {
+                              const facDean = getFacultyDean(faculty);
+                              if (!facDean) return null;
+                              return (
+                                <span
+                                  className="text-[11px] font-semibold text-purple-700 bg-purple-50 border border-purple-200 px-2.5 py-0.5 rounded-full flex items-center gap-1"
+                                  title={`Faculty Dean: ${facDean.name} (${formatRolesSummaryLabel(facDean)})`}
+                                >
+                                  <GraduationCap className="w-3.5 h-3.5 text-purple-600" />
+                                  <span>Dean: {facDean.name}</span>
+                                </span>
+                              );
+                            })()}
                             <span className="text-xs font-semibold text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">
                               {facultyDepts.length} {facultyDepts.length === 1 ? 'Dept' : 'Depts'}
                             </span>
-                            
+
                             {/* UI Restriction for HoD: Hide root faculty-level delete/edit actions in the ... menu */}
                             {isGlobalAdminOrCoordinator && (
                               <div onClick={(e) => e.stopPropagation()}>
@@ -757,7 +875,10 @@ export default function AcademicStructurePage() {
                                   <DropdownMenuTrigger className="p-1.5 rounded-md hover:bg-slate-100 text-slate-500 transition-colors focus:outline-none">
                                     <MoreVertical className="w-4 h-4" />
                                   </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="end" className="w-44 font-semibold text-slate-700">
+                                  <DropdownMenuContent align="end" className="w-48 font-semibold text-slate-700">
+                                    <DropdownMenuItem onClick={(e) => { e.stopPropagation(); handleOpenAssignDean(faculty); }}>
+                                      <GraduationCap className="w-3.5 h-3.5 text-purple-600 mr-2" /> Assign Faculty Dean
+                                    </DropdownMenuItem>
                                     <DropdownMenuItem onClick={(e) => { e.stopPropagation(); setAddingTo({ type: 'department', parentId: faculty.id }); setFormData({ name: '', code: '', level: 1, credits: 3 }); }}>
                                       <Plus className="w-3.5 h-3.5 text-indigo-500 mr-2" /> Add Department
                                     </DropdownMenuItem>
@@ -786,7 +907,7 @@ export default function AcademicStructurePage() {
 
                               return (
                                 <div key={dept.id} className="border border-slate-100 rounded-lg bg-white">
-                                  <div 
+                                  <div
                                     className="flex items-center justify-between p-2.5 hover:bg-slate-50 transition-colors cursor-pointer select-none"
                                     onClick={() => toggleDept(dept.id)}
                                   >
@@ -877,7 +998,7 @@ export default function AcademicStructurePage() {
 
                                         return (
                                           <div key={stage.id} className="border border-slate-100 rounded-md bg-white shadow-xs">
-                                            <div 
+                                            <div
                                               className="flex items-center justify-between p-2 hover:bg-slate-50 transition-colors cursor-pointer select-none"
                                               onClick={() => toggleStage(stage.id)}
                                             >
@@ -895,7 +1016,7 @@ export default function AcademicStructurePage() {
                                                 <span className="text-[9px] font-bold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded">
                                                   {stageCourses.length} {stageCourses.length === 1 ? 'Course' : 'Courses'}
                                                 </span>
-                                                
+
                                                 {/* Stage Context Menu: Both Super Admin and HoDs can Add Course, Edit Stage, Delete Stage */}
                                                 <div onClick={(e) => e.stopPropagation()}>
                                                   <DropdownMenu>
@@ -1056,7 +1177,7 @@ export default function AcademicStructurePage() {
                     type="text"
                     required
                     value={formData.name}
-                    onChange={(e) => setFormData({...formData, name: e.target.value})}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
                     placeholder={`E.g. ${addingTo.type === 'stage' ? 'Year 1' : 'Computer Engineering'}`}
                   />
@@ -1070,7 +1191,7 @@ export default function AcademicStructurePage() {
                     <input
                       type="text"
                       value={formData.code}
-                      onChange={(e) => setFormData({...formData, code: e.target.value})}
+                      onChange={(e) => setFormData({ ...formData, code: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none font-mono"
                       placeholder="E.g. CE-101"
                       required={addingTo.type === 'course'}
@@ -1088,7 +1209,7 @@ export default function AcademicStructurePage() {
                       min="1"
                       required
                       value={formData.level}
-                      onChange={(e) => setFormData({...formData, level: parseInt(e.target.value)})}
+                      onChange={(e) => setFormData({ ...formData, level: parseInt(e.target.value) })}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
                     />
                   </div>
@@ -1104,7 +1225,7 @@ export default function AcademicStructurePage() {
                       step="0.1"
                       required
                       value={formData.credits}
-                      onChange={(e) => setFormData({...formData, credits: parseFloat(e.target.value)})}
+                      onChange={(e) => setFormData({ ...formData, credits: parseFloat(e.target.value) })}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
                     />
                   </div>
@@ -1158,7 +1279,7 @@ export default function AcademicStructurePage() {
                     type="text"
                     required
                     value={formData.name}
-                    onChange={(e) => setFormData({...formData, name: e.target.value})}
+                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
                   />
                 </div>
@@ -1171,7 +1292,7 @@ export default function AcademicStructurePage() {
                     <input
                       type="text"
                       value={formData.code}
-                      onChange={(e) => setFormData({...formData, code: e.target.value})}
+                      onChange={(e) => setFormData({ ...formData, code: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none font-mono"
                       required={editingItem.type === 'course'}
                     />
@@ -1188,7 +1309,7 @@ export default function AcademicStructurePage() {
                       min="1"
                       required
                       value={formData.level}
-                      onChange={(e) => setFormData({...formData, level: parseInt(e.target.value)})}
+                      onChange={(e) => setFormData({ ...formData, level: parseInt(e.target.value) })}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
                     />
                   </div>
@@ -1204,7 +1325,7 @@ export default function AcademicStructurePage() {
                       step="0.1"
                       required
                       value={formData.credits}
-                      onChange={(e) => setFormData({...formData, credits: parseFloat(e.target.value)})}
+                      onChange={(e) => setFormData({ ...formData, credits: parseFloat(e.target.value) })}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-[#540225] focus:ring-1 focus:ring-[#540225] outline-none"
                     />
                   </div>
@@ -1260,136 +1381,139 @@ export default function AcademicStructurePage() {
 
             <form onSubmit={handleSaveHodAssignment} className="flex-1 flex flex-col min-h-0 overflow-hidden">
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Current Assigned HoD Section */}
-              {(() => {
-                const currentHods = getDepartmentHods(assigningHodDept.id);
-                if (currentHods.length > 0) {
-                  return (
-                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-                      <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">
-                        Currently Assigned HoD
-                      </div>
-                      <div className="space-y-2">
-                        {currentHods.map((hod) => (
-                          <div key={hod.id} className="flex items-center justify-between bg-white p-2.5 px-3 rounded-xl border border-slate-100">
-                            <div>
-                              <div className="text-xs font-bold text-slate-800">{hod.name}</div>
-                              <div className="text-[11px] text-slate-400 font-mono">{hod.email}</div>
-                              <div className="text-[10px] text-indigo-600 font-semibold mt-0.5">
-                                Manages {(hod.managed_department_ids || [assigningHodDept.id]).length} of 2 allowed depts
+                {/* Current Assigned HoD Section */}
+                {(() => {
+                  const currentHods = getDepartmentHods(assigningHodDept.id);
+                  if (currentHods.length > 0) {
+                    return (
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2">
+                          Currently Assigned HoD
+                        </div>
+                        <div className="space-y-2">
+                          {currentHods.map((hod) => (
+                            <div key={hod.id} className="flex items-center justify-between bg-white p-2.5 px-3 rounded-xl border border-slate-100">
+                              <div>
+                                <div className="text-xs font-bold text-slate-800">{hod.name}</div>
+                                <div className="text-[11px] text-slate-400 font-mono">{hod.email}</div>
+                                <div className="text-[10px] text-indigo-600 font-semibold mt-0.5">
+                                  Manages {(hod.managed_department_ids || [assigningHodDept.id]).length} of 2 allowed depts
+                                </div>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => handleUnassignHod(hod)}
+                                disabled={isSavingHod}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-red-600 hover:bg-red-50 text-[11px] font-bold transition-colors cursor-pointer border border-red-200"
+                              >
+                                <UserMinus className="w-3.5 h-3.5" />
+                                <span>Unassign</span>
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleUnassignHod(hod)}
-                              disabled={isSavingHod}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-red-600 hover:bg-red-50 text-[11px] font-bold transition-colors cursor-pointer border border-red-200"
-                            >
-                              <UserMinus className="w-3.5 h-3.5" />
-                              <span>Unassign</span>
-                            </button>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
+                    );
+                  }
+                  return (
+                    <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 text-xs text-amber-800 flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>No Head of Department is currently assigned to this department.</span>
                     </div>
                   );
-                }
-                return (
-                  <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 text-xs text-amber-800 flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>No Head of Department is currently assigned to this department.</span>
-                  </div>
-                );
-              })()}
+                })()}
 
-              {/* Select Faculty Member to Assign */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Select Faculty Member to Assign as HoD
-                </label>
-                <select
-                  value={selectedHodUserId}
-                  onChange={(e) => setSelectedHodUserId(e.target.value)}
-                  required
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 outline-none bg-white font-medium text-slate-800"
-                >
-                  <option value="">-- Choose a faculty member --</option>
-                  {users.map((u) => {
-                    const managed =
-                      u.role === 'HOD'
-                        ? (u.managed_department_ids || (u.department_id ? [u.department_id] : []))
+                {/* Select Faculty Member to Assign */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                    Select Faculty Member to Assign as HoD
+                  </label>
+                  <select
+                    value={selectedHodUserId}
+                    onChange={(e) => setSelectedHodUserId(e.target.value)}
+                    required
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 outline-none bg-white font-medium text-slate-800"
+                  >
+                    <option value="">-- Choose a faculty member --</option>
+                    {users.map((u) => {
+                      const managed = isHodUser(u)
+                        ? (u.managed_department_ids && u.managed_department_ids.length > 0
+                          ? u.managed_department_ids
+                          : u.department_id
+                            ? [u.department_id]
+                            : [])
                         : [];
-                    const managedCount = managed.length;
-                    const isCurrentForDept = managed.includes(assigningHodDept.id);
-                    return (
-                      <option key={u.id} value={u.id}>
-                        {u.name} ({u.role}{managedCount > 0 ? ` • ${managedCount}/2 depts` : ''}) {isCurrentForDept ? '— Current' : ''}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
+                      const managedCount = managed.length;
+                      const isCurrentForDept = managed.includes(assigningHodDept.id);
+                      const roleSummary = formatRolesSummaryLabel(u);
+                      return (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({roleSummary}{managedCount > 0 ? ` • ${managedCount}/2 depts` : ''}) {isCurrentForDept ? '— Current' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
 
-              {/* 2-Department Rule Enforcement & Status Preview */}
-              {(() => {
-                const selectedUser = users.find((u) => u.id === selectedHodUserId);
-                if (!selectedUser) return null;
+                {/* 2-Department Rule Enforcement & Status Preview */}
+                {(() => {
+                  const selectedUser = users.find((u) => u.id === selectedHodUserId);
+                  if (!selectedUser) return null;
 
-                const currentManaged =
-                  selectedUser.role === 'HOD'
+                  const currentManaged = isHodUser(selectedUser)
                     ? Array.isArray(selectedUser.managed_department_ids) && selectedUser.managed_department_ids.length > 0
                       ? selectedUser.managed_department_ids
                       : selectedUser.department_id
-                      ? [selectedUser.department_id]
-                      : []
+                        ? [selectedUser.department_id]
+                        : []
                     : [];
 
-                const isAlreadyManaging = currentManaged.includes(assigningHodDept.id);
-                const exceeds = !isAlreadyManaging && currentManaged.length >= 2;
+                  const isAlreadyManaging = currentManaged.includes(assigningHodDept.id);
+                  const exceeds = !isAlreadyManaging && currentManaged.length >= 2;
 
-                if (exceeds) {
-                  const managedNames = currentManaged
-                    .map((id) => departments.find((d) => d.id === id)?.name || id)
-                    .join(' and ');
+                  if (exceeds) {
+                    const managedNames = currentManaged
+                      .map((id) => departments.find((d) => d.id === id)?.name || id)
+                      .join(' and ');
+                    return (
+                      <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 flex items-start gap-3">
+                        <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-bold text-red-800 text-xs">
+                            2-Department Assignment Limit Exceeded
+                          </div>
+                          <div className="text-xs text-red-700 mt-1 leading-relaxed">
+                            <strong>{selectedUser.name}</strong> is already assigned to 2 departments ({managedNames}).
+                            Institutional policy strictly enforces a maximum of 2 departments per Head of Department.
+                            You must unassign them from another department before assigning this one.
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (isAlreadyManaging) {
+                    return (
+                      <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-800 font-semibold">
+                        <UserCheck className="w-4 h-4 text-emerald-600" />
+                        <span>{selectedUser.name} is already assigned to this department.</span>
+                      </div>
+                    );
+                  }
+
+                  const postAssignmentCount = currentManaged.length + 1;
                   return (
-                    <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 flex items-start gap-3">
-                      <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                    <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex items-start gap-2.5 text-xs text-indigo-900">
+                      <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
                       <div>
-                        <div className="font-bold text-red-800 text-xs">
-                          2-Department Assignment Limit Exceeded
-                        </div>
-                        <div className="text-xs text-red-700 mt-1 leading-relaxed">
-                          <strong>{selectedUser.name}</strong> is already assigned to 2 departments ({managedNames}).
-                          Institutional policy strictly enforces a maximum of 2 departments per Head of Department. 
-                          You must unassign them from another department before assigning this one.
+                        <div className="font-bold">Permitted Assignment (Limit: Max 2 Departments)</div>
+                        <div className="text-[11px] text-indigo-800 mt-0.5">
+                          After saving, {selectedUser.name} will manage <strong>{postAssignmentCount} of 2</strong> allowable departments.
                         </div>
                       </div>
                     </div>
                   );
-                }
-
-                if (isAlreadyManaging) {
-                  return (
-                    <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-800 font-semibold">
-                      <UserCheck className="w-4 h-4 text-emerald-600" />
-                      <span>{selectedUser.name} is already assigned to this department.</span>
-                    </div>
-                  );
-                }
-
-                const postAssignmentCount = currentManaged.length + 1;
-                return (
-                  <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex items-start gap-2.5 text-xs text-indigo-900">
-                    <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="font-bold">Permitted Assignment (Limit: Max 2 Departments)</div>
-                      <div className="text-[11px] text-indigo-800 mt-0.5">
-                        After saving, {selectedUser.name} will manage <strong>{postAssignmentCount} of 2</strong> allowable departments.
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+                })()}
 
               </div>
 
@@ -1404,12 +1528,12 @@ export default function AcademicStructurePage() {
                 {(() => {
                   const selectedUser = users.find((u) => u.id === selectedHodUserId);
                   const currentManaged =
-                    selectedUser?.role === 'HOD'
+                    selectedUser && isHodUser(selectedUser)
                       ? Array.isArray(selectedUser.managed_department_ids) && selectedUser.managed_department_ids.length > 0
                         ? selectedUser.managed_department_ids
                         : selectedUser.department_id
-                        ? [selectedUser.department_id]
-                        : []
+                          ? [selectedUser.department_id]
+                          : []
                       : [];
                   const isAlreadyManaging = currentManaged.includes(assigningHodDept.id);
                   const exceeds = !isAlreadyManaging && currentManaged.length >= 2;
@@ -1447,7 +1571,7 @@ export default function AcademicStructurePage() {
             </div>
             <h3 className="font-headline font-bold text-xl text-slate-900 mb-2">Delete {deleteConfirmation.type}?</h3>
             <p className="text-sm text-slate-600 mb-6">
-              Are you sure you want to delete <span className="font-bold text-slate-800">"{deleteConfirmation.name}"</span>? 
+              Are you sure you want to delete <span className="font-bold text-slate-800">"{deleteConfirmation.name}"</span>?
               This action cannot be undone. It may fail if this {deleteConfirmation.type} has nested children attached to it.
             </p>
             <div className="flex justify-center gap-3">
@@ -1550,6 +1674,79 @@ export default function AcademicStructurePage() {
                   className="px-5 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50"
                 >
                   {isSavingJurisdiction ? 'Saving...' : 'Save Jurisdiction'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Assign Faculty Dean Modal */}
+      {assigningDeanFaculty && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[88vh] flex flex-col overflow-hidden my-auto border border-slate-200">
+            <div className="shrink-0 p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center border border-purple-200">
+                  <GraduationCap className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">
+                    Assign Faculty Dean
+                  </h3>
+                  <p className="text-xs text-slate-500 font-medium">
+                    {assigningDeanFaculty.name} {assigningDeanFaculty.code ? `(${assigningDeanFaculty.code})` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssigningDeanFaculty(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/50 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDeanAssignment} className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                    Select Faculty Member to Lead {assigningDeanFaculty.name}
+                  </label>
+                  <select
+                    value={selectedDeanUserId}
+                    onChange={(e) => setSelectedDeanUserId(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-purple-600 focus:ring-1 focus:ring-purple-600 outline-none bg-white font-medium text-slate-800"
+                  >
+                    <option value="">-- Unassigned (No Dean) --</option>
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} ({formatRolesSummaryLabel(u)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="p-3.5 rounded-xl bg-purple-50/70 border border-purple-200 text-xs text-purple-900 leading-relaxed">
+                  <strong>Dual-Role Compatible:</strong> Assigning an active Head of Department (HoD) as Faculty Dean preserves their existing HoD departments and enables smart Stage 1 approval routing.
+                </div>
+              </div>
+
+              <div className="shrink-0 p-4 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setAssigningDeanFaculty(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingDean}
+                  className="px-5 py-2.5 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 disabled:opacity-50 rounded-xl shadow-md transition-all cursor-pointer flex items-center gap-1.5"
+                >
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  <span>{isSavingDean ? 'Saving...' : 'Save Faculty Dean'}</span>
                 </button>
               </div>
             </form>

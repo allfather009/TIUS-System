@@ -197,7 +197,8 @@ export default function SuperAdminRolesPage() {
     departmentNames?: string[] | null,
     managedDepartmentIds?: string[] | null,
     maxWeeklyHours?: number | null,
-    managedFacultyId?: string | null
+    managedFacultyId?: string | null,
+    roles?: UserRole[] | null
   ) => {
     const res = await updateUserRole(
       userId,
@@ -215,16 +216,19 @@ export default function SuperAdminRolesPage() {
         role: session.role || session.user?.role || 'SUPER_ADMIN',
         email: session.user?.email || null,
       },
-      managedFacultyId
+      managedFacultyId,
+      roles
     );
     if (res.success && res.user) {
       setUsers((prev) =>
         prev.map((u) => (u.id === userId ? { ...u, ...res.user } : u))
       );
       loadDirectoryUsers();
+      const assignedLabel =
+        roles && roles.length > 1 ? roles.join(' + ') : newRole;
       showToast(
         'Staff Role Updated',
-        `${res.user.name} is now assigned as ${newRole}${
+        `${res.user.name} is now assigned as ${assignedLabel}${
           academicTitle ? ` (${academicTitle})` : ''
         }${
           departmentNames && departmentNames.length > 0

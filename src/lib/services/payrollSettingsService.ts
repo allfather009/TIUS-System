@@ -1,45 +1,82 @@
 import { createClient } from '@/lib/supabase/client';
-import { PayrollSettings } from '@/types/database';
+import { BillingCycle, PayrollSettings } from '@/types/database';
 import {
-  getTIUPayrollCycleForMonth,
+  formatTIUCycleDateRange,
   getActiveTIUPayrollCycle,
-  getActiveTIUYearMonth,
-  getTIUPayrollCyclePresets,
-  TIUPayrollPresetBox,
+  getBaghdadDateStr,
 } from '@/lib/utils';
+
+/** @deprecated Manual cycle closure is replaced by automatic date-driven cycles; removed in M2. */
+export interface BillingCycleClosePreview {
+  activeCycle: BillingCycle;
+  pendingCount: number;
+  pendingDeanCount: number;
+  pendingCoordinatorCount: number;
+  pendingOtherCount: number;
+  pendingHours: number;
+  nextCycle: {
+    cycle_name: string;
+    start_date: string;
+    end_date: string;
+  };
+}
+
+/** @deprecated Manual cycle closure is replaced by automatic date-driven cycles; removed in M2. */
+export interface BillingCycleCloseResult {
+  closing_cycle_id: string;
+  closing_cycle_name: string;
+  closing_start_date: string;
+  closing_end_date: string;
+  expired_count: number;
+  expired_dean_count: number;
+  expired_coordinator_count: number;
+  expired_other_pending_count: number;
+  expired_ids: string[];
+  expiration_reason: string;
+  next_cycle_id: string;
+  next_cycle_name: string;
+  next_start_date: string;
+  next_end_date: string;
+  closed_at: string;
+  settings?: PayrollSettings;
+}
 
 const STORAGE_SETTINGS_KEY = 'tius_payroll_settings_v1';
 export const SETTINGS_SINGLETON_ID = '00000000-0000-0000-0000-000000000001';
 
 /**
- * Helper to format day with ordinal suffix (e.g., 1st, 2nd, 3rd, 20th, 25th).
+ * @deprecated Legacy ordinal formatter retained until M2 cleans up CycleSettingsModal.
  */
 export function getDayOrdinal(day: number): string {
   const d = Math.abs(Math.round(day));
   const rem100 = d % 100;
   if (rem100 >= 11 && rem100 <= 13) return `${d}th`;
   switch (d % 10) {
-    case 1: return `${d}st`;
-    case 2: return `${d}nd`;
-    case 3: return `${d}rd`;
-    default: return `${d}th`;
+    case 1:
+      return `${d}st`;
+    case 2:
+      return `${d}nd`;
+    case 3:
+      return `${d}rd`;
+    default:
+      return `${d}th`;
   }
 }
 
 /**
- * Computes automatic university cycle dates following the official TIU calendar rule:
- * Automatically advances the active payroll cycle on the first Sunday after each month's last Thursday.
+ * @deprecated Use `getActiveTIUPayrollCycle` from `@/lib/utils` directly.
+ * Computes automatic university cycle dates following the official TIU calendar rule (Asia/Baghdad).
  */
 export function computeAutoCycleDates(
   _rolloverDay?: number,
-  referenceDate: Date = new Date()
+  referenceDate?: Date | string
 ): {
   startDate: string;
   endDate: string;
   label: string;
   weeksCount?: number;
 } {
-  const cycle = getActiveTIUPayrollCycle(referenceDate);
+  const cycle = getActiveTIUPayrollCycle(getBaghdadDateStr(referenceDate));
   return {
     startDate: cycle.startDate,
     endDate: cycle.endDate,
@@ -49,9 +86,9 @@ export function computeAutoCycleDates(
 }
 
 /**
- * Backwards compatible alias for automatic cycle dates.
+ * @deprecated Use `getActiveTIUPayrollCycle` from `@/lib/utils` directly.
  */
-export function compute25thCycleDates(referenceDate: Date = new Date()): {
+export function compute25thCycleDates(referenceDate?: Date | string): {
   startDate: string;
   endDate: string;
   label: string;
@@ -60,37 +97,69 @@ export function compute25thCycleDates(referenceDate: Date = new Date()): {
 }
 
 /**
- * Format cycle dates into human-friendly string (e.g., "Nov 1 - Nov 26")
+ * @deprecated Use `formatTIUCycleLabel` / `formatTIUCycleDateRange` from `@/lib/utils`.
+ * Format cycle dates into human-friendly string (e.g., "Active Cycle: Nov 29 - Dec 31")
  */
 export function formatCycleDates(startDateStr: string, endDateStr: string): string {
   if (!startDateStr || !endDateStr) return 'Active Cycle';
+  const range = formatTIUCycleDateRange(startDateStr, endDateStr);
+  return range ? `Active Cycle: ${range}` : `Active Cycle: ${startDateStr} - ${endDateStr}`;
+}
 
-  const monthNames = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-
-  try {
-    const [sY, sM, sD] = startDateStr.split('-').map(Number);
-    const [eY, eM, eD] = endDateStr.split('-').map(Number);
-
-    const startMonth = monthNames[sM - 1] || 'Nov';
-    const endMonth = monthNames[eM - 1] || 'Nov';
-
-    return `Active Cycle: ${startMonth} ${sD} - ${endMonth} ${eD}`;
-  } catch {
-    return `Active Cycle: ${startDateStr} - ${endDateStr}`;
+function toNormalizedDateOnly(value?: string | null): string {
+  if (!value || typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (!isNaN(parsed.getTime())) {
+    return getBaghdadDateStr(parsed);
   }
+  return '';
+}
+
+type RawPayrollSettingsInput = Omit<Partial<PayrollSettings>, 'active_cycle'> & {
+  active_cycle?: BillingCycle | BillingCycle[] | null;
+};
+
+function normalizeToAutomaticCycle(raw?: RawPayrollSettingsInput | null): PayrollSettings {
+  const cycle = getActiveTIUPayrollCycle(getBaghdadDateStr());
+  const rawStart = toNormalizedDateOnly(raw?.start_date);
+  const rolledOver = Boolean(rawStart && rawStart !== cycle.startDate);
+  const effectiveIsLocked = rolledOver ? false : Boolean(raw?.is_locked ?? false);
+
+  const rawActiveCycle = Array.isArray(raw?.active_cycle)
+    ? (raw?.active_cycle[0] ?? null)
+    : (raw?.active_cycle || null);
+  const activeCycleMatches = Boolean(
+    rawActiveCycle &&
+      toNormalizedDateOnly(rawActiveCycle.start_date) === cycle.startDate &&
+      toNormalizedDateOnly(rawActiveCycle.end_date) === cycle.endDate
+  );
+
+  return {
+    id: String(raw?.id || SETTINGS_SINGLETON_ID),
+    auto_lock: true,
+    auto_cycle_day: Number(raw?.auto_cycle_day) || 26,
+    start_date: cycle.startDate,
+    end_date: cycle.endDate,
+    is_locked: effectiveIsLocked,
+    cycle_name: cycle.label,
+    active_cycle_id:
+      !rolledOver && activeCycleMatches && rawActiveCycle?.id ? String(rawActiveCycle.id) : null,
+    active_cycle: !rolledOver && activeCycleMatches ? rawActiveCycle : null,
+    updated_at: raw?.updated_at ? String(raw.updated_at) : undefined,
+  };
 }
 
 /**
- * Returns default fallback settings aligned with official TIU payroll cycle rule for today's active cycle.
+ * Returns default fallback settings aligned with official TIU payroll cycle rule in Asia/Baghdad.
  */
 export function getDefaultPayrollSettings(): PayrollSettings {
-  const cycle = getActiveTIUPayrollCycle(new Date());
+  const cycle = getActiveTIUPayrollCycle(getBaghdadDateStr());
   return {
     id: SETTINGS_SINGLETON_ID,
-    auto_lock: false,
+    auto_lock: true,
     auto_cycle_day: 26,
     start_date: cycle.startDate,
     end_date: cycle.endDate,
@@ -100,220 +169,172 @@ export function getDefaultPayrollSettings(): PayrollSettings {
 }
 
 /**
- * Fetch payroll settings from Supabase payroll_settings table.
- * Falls back cleanly to localStorage / defaults if table is empty or inaccessible.
+ * Fetch payroll settings synced with the automatic date-driven active cycle.
+ * In browser environments, fetches GET /api/payroll-settings (no-store) so server-side
+ * cycle rollover & automatic pending-claim expiration run consistently.
+ * localStorage never overrides cycle dates or auto_lock, and stale is_locked from a prior cycle is reset.
  */
 export async function getPayrollSettings(): Promise<PayrollSettings> {
   const defaults = getDefaultPayrollSettings();
 
+  if (typeof window !== 'undefined') {
+    try {
+      const res = await fetch('/api/payroll-settings', { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && json?.data) {
+          const normalized = normalizeToAutomaticCycle(json.data as Partial<PayrollSettings>);
+          try {
+            localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(normalized));
+          } catch {
+            // Ignore localStorage quota/privacy errors
+          }
+          return normalized;
+        }
+      }
+    } catch (err) {
+      console.warn('[Payroll Settings] API fetch notice, falling back:', err);
+    }
+  }
+
   try {
     const supabase = createClient();
-    const { data, error } = await supabase
+    const selectCols =
+      'id, auto_lock, auto_cycle_day, start_date, end_date, is_locked, cycle_name, active_cycle_id, updated_at, active_cycle:billing_cycles(*)';
+    const { data: singletonData, error: singletonError } = await supabase
       .from('payroll_settings')
-      .select('id, auto_lock, auto_cycle_day, start_date, end_date, is_locked, cycle_name, updated_at')
-      .order('updated_at', { ascending: false })
-      .limit(1)
+      .select(selectCols)
+      .eq('id', SETTINGS_SINGLETON_ID)
       .maybeSingle();
 
+    let data = !singletonError ? singletonData : null;
+    let error = singletonError;
+
+    if (!data && !error) {
+      const fallbackRes = await supabase
+        .from('payroll_settings')
+        .select(selectCols)
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      data = fallbackRes.data;
+      error = fallbackRes.error;
+    }
+
     if (!error && data) {
-      const isAuto = Boolean(data.auto_lock);
-      const autoDay = Number(data.auto_cycle_day) || defaults.auto_cycle_day || 26;
-      let finalStartDate = String(data.start_date || defaults.start_date);
-      let finalEndDate = String(data.end_date || defaults.end_date);
-
-      // If auto_lock is enabled, dynamically align with TIU official rolling cycle schedule
-      if (isAuto) {
-        const autoDates = computeAutoCycleDates(autoDay, new Date());
-        finalStartDate = autoDates.startDate;
-        finalEndDate = autoDates.endDate;
-      }
-
-      const settings: PayrollSettings = {
-        id: String(data.id || defaults.id),
-        auto_lock: isAuto,
-        auto_cycle_day: autoDay,
-        start_date: finalStartDate,
-        end_date: finalEndDate,
-        is_locked: Boolean(data.is_locked),
-        cycle_name: formatCycleDates(finalStartDate, finalEndDate),
-        updated_at: data.updated_at ? String(data.updated_at) : new Date().toISOString(),
-      };
-
+      const normalized = normalizeToAutomaticCycle(data as unknown as RawPayrollSettingsInput);
       if (typeof window !== 'undefined') {
-        localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+        try {
+          localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(normalized));
+        } catch {
+          // Ignore localStorage errors
+        }
       }
-      return settings;
+      return normalized;
     }
   } catch (err) {
     console.warn('[Payroll Settings] Supabase query notice:', err);
   }
 
-  // Check localStorage cache
   if (typeof window !== 'undefined') {
     try {
       const stored = localStorage.getItem(STORAGE_SETTINGS_KEY);
       if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed?.start_date && parsed?.end_date) {
-          const autoDay = Number(parsed.auto_cycle_day) || 26;
-          if (parsed.auto_lock) {
-            const autoDates = computeAutoCycleDates(autoDay, new Date());
-            parsed.start_date = autoDates.startDate;
-            parsed.end_date = autoDates.endDate;
-            parsed.cycle_name = autoDates.label;
-          }
-          parsed.auto_cycle_day = autoDay;
-          return parsed as PayrollSettings;
-        }
+        const parsed = JSON.parse(stored) as Partial<PayrollSettings>;
+        const normalized = normalizeToAutomaticCycle(parsed);
+        localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(normalized));
+        return normalized;
       }
-    } catch {}
+    } catch {
+      // Ignore malformed cache
+    }
   }
 
   return defaults;
 }
 
 /**
- * Update payroll settings in Supabase and sync local state.
+ * Updates ONLY the emergency freeze toggle (`is_locked`) via POST /api/payroll-settings.
+ * Never sends manual dates, auto_lock, or auto_cycle_day overrides, and never falls back to direct DB writes.
  */
 export async function updatePayrollSettings(
   updates: Partial<PayrollSettings>
 ): Promise<{ success: boolean; data?: PayrollSettings; error?: string }> {
-  const current = await getPayrollSettings();
-  const now = new Date().toISOString();
-
-  const isAuto = updates.auto_lock !== undefined ? updates.auto_lock : current.auto_lock;
-  const autoDay = updates.auto_cycle_day !== undefined ? updates.auto_cycle_day : (current.auto_cycle_day ?? 26);
-  let nextStartDate = updates.start_date ?? current.start_date;
-  let nextEndDate = updates.end_date ?? current.end_date;
-
-  if (isAuto) {
-    const auto = computeAutoCycleDates(autoDay, new Date());
-    nextStartDate = auto.startDate;
-    nextEndDate = auto.endDate;
-  }
-
-  const cycleLabel = formatCycleDates(nextStartDate, nextEndDate);
-
-  const updatedRecord: PayrollSettings = {
-    ...current,
-    ...updates,
-    auto_lock: isAuto,
-    auto_cycle_day: autoDay,
-    start_date: nextStartDate,
-    end_date: nextEndDate,
-    cycle_name: cycleLabel,
-    updated_at: now,
-  };
-
-  // Sync localStorage immediately
-  if (typeof window !== 'undefined') {
-    localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(updatedRecord));
-
-    // Try posting to admin server endpoint first to bypass client RLS seamlessly
-    try {
-      const res = await fetch('/api/payroll-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedRecord),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data) {
-          localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(json.data));
-          return { success: true, data: json.data };
-        }
-      }
-    } catch (apiErr) {
-      console.warn('[Payroll Settings] Admin endpoint fetch error, falling back:', apiErr);
-    }
+  if (typeof window === 'undefined') {
+    return {
+      success: false,
+      error: 'Payroll settings updates must be submitted through POST /api/payroll-settings.',
+    };
   }
 
   try {
-    const supabase = createClient();
-
-    // Check if row exists in table
-    const { data: existingRows } = await supabase
-      .from('payroll_settings')
-      .select('id')
-      .limit(1);
-
-    let opError = null;
-
-    if (existingRows && existingRows.length > 0) {
-      const targetId = existingRows[0].id;
-      const { error } = await supabase
-        .from('payroll_settings')
-        .update({
-          auto_lock: updatedRecord.auto_lock,
-          auto_cycle_day: updatedRecord.auto_cycle_day,
-          start_date: updatedRecord.start_date,
-          end_date: updatedRecord.end_date,
-          is_locked: updatedRecord.is_locked,
-          cycle_name: updatedRecord.cycle_name,
-          updated_at: now,
-        })
-        .eq('id', targetId);
-      opError = error;
+    let nextLocked: boolean;
+    if (typeof updates.is_locked === 'boolean') {
+      nextLocked = updates.is_locked;
     } else {
-      const { error } = await supabase
-        .from('payroll_settings')
-        .insert({
-          id: updatedRecord.id,
-          auto_lock: updatedRecord.auto_lock,
-          auto_cycle_day: updatedRecord.auto_cycle_day,
-          start_date: updatedRecord.start_date,
-          end_date: updatedRecord.end_date,
-          is_locked: updatedRecord.is_locked,
-          cycle_name: updatedRecord.cycle_name,
-          updated_at: now,
-        });
-      opError = error;
+      const current = await getPayrollSettings();
+      nextLocked = current.is_locked;
     }
 
-    if (opError) {
-      console.warn('[Payroll Settings] Supabase write notice (cached locally):', opError.message);
-      return { success: true, data: updatedRecord, error: opError.message };
+    const res = await fetch('/api/payroll-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_locked: nextLocked }),
+    });
+
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success || !json?.data) {
+      return {
+        success: false,
+        error: json?.error || `Failed to update payroll settings (HTTP ${res.status}).`,
+      };
     }
 
-    return { success: true, data: updatedRecord };
+    const normalized = normalizeToAutomaticCycle(json.data as Partial<PayrollSettings>);
+    try {
+      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(normalized));
+    } catch {
+      // Ignore localStorage errors
+    }
+
+    return { success: true, data: normalized };
   } catch (err: unknown) {
-    console.error('[Payroll Settings] Exception updating settings:', err);
     return {
-      success: true,
-      data: updatedRecord,
-      error: err instanceof Error ? err.message : 'Unknown write error',
+      success: false,
+      error: err instanceof Error ? err.message : 'Unable to reach payroll settings endpoint.',
     };
   }
 }
 
 /**
- * Checks if a timesheet date falls within a locked payroll cycle.
+ * Checks if a timesheet date falls within the locked current active payroll cycle.
  */
 export async function isDateInLockedPayrollCycle(
   dateStr: string
 ): Promise<{ isLocked: boolean; cycleLabel: string }> {
   try {
+    const trimmed = typeof dateStr === 'string' ? dateStr.trim() : '';
+    if (!trimmed) {
+      return { isLocked: false, cycleLabel: '' };
+    }
+
+    const isIsoDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+    if (!isIsoDateOnly && isNaN(new Date(trimmed).getTime())) {
+      return { isLocked: false, cycleLabel: '' };
+    }
+
     const settings = await getPayrollSettings();
     if (!settings.is_locked) {
       return { isLocked: false, cycleLabel: '' };
     }
 
-    const cleanDate = dateStr.includes('T') ? dateStr.split('T')[0] : dateStr;
-    const cleanStart = settings.start_date
-      ? settings.start_date.includes('T')
-        ? settings.start_date.split('T')[0]
-        : settings.start_date
-      : '';
-    const cleanEnd = settings.end_date
-      ? settings.end_date.includes('T')
-        ? settings.end_date.split('T')[0]
-        : settings.end_date
-      : '';
+    const activeCycle = getActiveTIUPayrollCycle(getBaghdadDateStr());
+    const cleanDate = getBaghdadDateStr(trimmed);
 
-    if (cleanStart && cleanEnd && cleanDate >= cleanStart && cleanDate <= cleanEnd) {
+    if (cleanDate >= activeCycle.startDate && cleanDate <= activeCycle.endDate) {
       return {
         isLocked: true,
-        cycleLabel: formatCycleDates(settings.start_date, settings.end_date),
+        cycleLabel: activeCycle.label,
       };
     }
   } catch (err) {
@@ -321,4 +342,31 @@ export async function isDateInLockedPayrollCycle(
   }
 
   return { isLocked: false, cycleLabel: '' };
+}
+
+/**
+ * @deprecated Manual cycle closure has been replaced by automatic date-driven billing cycles; removed in M2.
+ */
+export async function getBillingCycleClosePreview(
+  _cycleId?: string
+): Promise<{ success: boolean; data?: BillingCycleClosePreview; error?: string }> {
+  return {
+    success: false,
+    error: 'Manual cycle closure has been replaced by automatic date-driven billing cycles.',
+  };
+}
+
+/**
+ * @deprecated Manual cycle closure has been replaced by automatic date-driven billing cycles; removed in M2.
+ */
+export async function closeActiveBillingCycle(_payload?: {
+  cycleId?: string;
+  nextStartDate?: string;
+  nextEndDate?: string;
+  nextCycleName?: string;
+}): Promise<{ success: boolean; data?: BillingCycleCloseResult; error?: string }> {
+  return {
+    success: false,
+    error: 'Manual cycle closure has been replaced by automatic date-driven billing cycles.',
+  };
 }

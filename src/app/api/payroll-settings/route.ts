@@ -1,233 +1,493 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { PayrollSettings } from '@/types/database';
+import { PayrollSettings, UserRole } from '@/types/database';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
-import { formatCycleDates, computeAutoCycleDates } from '@/lib/services/payrollSettingsService';
+import { ensureActiveCycleAndExpirePending } from '@/lib/services/serverBillingCycleService';
+import { getEffectiveRoles, hasAnyRole } from '@/lib/utils/roles';
 
 export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
-function resolveCaller(req: Request) {
+const NO_CACHE_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+  Pragma: 'no-cache',
+  Expires: '0',
+};
+
+const LOCK_MANAGER_ROLES: readonly UserRole[] = [
+  'ACCOUNTANT',
+  'COORDINATOR',
+  'SUPER_ADMIN',
+  'IT_ADMIN',
+];
+
+interface ResolvedCaller {
+  hasExplicitSession: boolean;
+  id: string | null;
+  role: string | null;
+  roles: string[];
+  name: string | null;
+  email: string | null;
+  custom_permissions: Record<string, boolean> | null;
+  isSimulated: boolean;
+  hasMalformedCookie: boolean;
+  realSessionId: string | null;
+}
+
+function readCookieValue(cookieHeader: string, key: string): string | null {
+  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${key}=([^;]+)`));
+  return match ? match[1] : null;
+}
+
+function safeDecodeCookieValue(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+function parseJsonCookie(raw: string): Record<string, unknown> | null {
+  const candidates: string[] = [raw];
+  const decoded = safeDecodeCookieValue(raw);
+  if (decoded !== null && decoded !== raw) {
+    candidates.push(decoded);
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+function extractRolesFromCookie(parsed: Record<string, unknown>): string[] {
+  if (Array.isArray(parsed.roles)) {
+    return parsed.roles.filter((r): r is string => typeof r === 'string' && r.trim().length > 0);
+  }
+  if (typeof parsed.role === 'string' && parsed.role.trim().length > 0) {
+    return [parsed.role];
+  }
+  return [];
+}
+
+function resolveCaller(req: Request): ResolvedCaller {
   const cookieHeader = req.headers.get('cookie') || '';
-  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
-  if (simMatch) {
-    try {
-      const raw = simMatch[1];
-      const decoded = raw.includes('%') ? decodeURIComponent(raw.replace(/\+/g, ' ')) : raw.replace(/\+/g, ' ');
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name ? parsed.name.replace(/\+/g, ' ') : 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
+
+  const sessionRaw = readCookieValue(cookieHeader, 'tius_session');
+  const parsedSession = sessionRaw !== null ? parseJsonCookie(sessionRaw) : null;
+  const rawSessionId = parsedSession?.id;
+  const realSessionId =
+    typeof rawSessionId === 'string' && rawSessionId.trim().length > 0
+      ? rawSessionId.trim()
+      : null;
+  const hasMalformedSessionCookie = sessionRaw !== null && (!parsedSession || !realSessionId);
+
+  const simUserRaw = readCookieValue(cookieHeader, 'tius_simulated_user');
+  if (simUserRaw !== null) {
+    const parsedSim = parseJsonCookie(simUserRaw);
+    if (!parsedSim) {
+      return {
+        hasExplicitSession: false,
+        id: null,
+        role: null,
+        roles: [],
+        name: null,
+        email: null,
+        custom_permissions: null,
+        isSimulated: true,
+        hasMalformedCookie: true,
+        realSessionId,
+      };
+    }
+
+    const rawSimId = parsedSim.id;
+    const simUserId =
+      typeof rawSimId === 'string' && rawSimId.trim().length > 0 ? rawSimId.trim() : null;
+
+    return {
+      hasExplicitSession: true,
+      id: simUserId || realSessionId,
+      role: typeof parsedSim.role === 'string' ? parsedSim.role : null,
+      roles: extractRolesFromCookie(parsedSim),
+      name: typeof parsedSim.name === 'string' ? parsedSim.name : null,
+      email: typeof parsedSim.email === 'string' ? parsedSim.email : null,
+      custom_permissions:
+        parsedSim.custom_permissions &&
+        typeof parsedSim.custom_permissions === 'object' &&
+        !Array.isArray(parsedSim.custom_permissions)
+          ? (parsedSim.custom_permissions as Record<string, boolean>)
+          : null,
+      isSimulated: true,
+      hasMalformedCookie: hasMalformedSessionCookie,
+      realSessionId,
+    };
   }
 
-  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
-  if (realMatch) {
-    try {
-      const raw = realMatch[1];
-      const decoded = raw.includes('%') ? decodeURIComponent(raw.replace(/\+/g, ' ')) : raw.replace(/\+/g, ' ');
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name ? parsed.name.replace(/\+/g, ' ') : 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
+  const simRoleRaw = readCookieValue(cookieHeader, 'simulated_role');
+  const simUserIdRaw = readCookieValue(cookieHeader, 'simulated_user_id');
+  if (simRoleRaw !== null || simUserIdRaw !== null) {
+    const decodedRole = simRoleRaw !== null ? safeDecodeCookieValue(simRoleRaw) : null;
+    const decodedId = simUserIdRaw !== null ? safeDecodeCookieValue(simUserIdRaw) : null;
+    const malformed =
+      (simRoleRaw !== null && decodedRole === null) ||
+      (simUserIdRaw !== null && decodedId === null);
+
+    if (malformed) {
+      return {
+        hasExplicitSession: false,
+        id: null,
+        role: null,
+        roles: [],
+        name: null,
+        email: null,
+        custom_permissions: null,
+        isSimulated: true,
+        hasMalformedCookie: true,
+        realSessionId,
+      };
+    }
+
+    const trimmedId = decodedId && decodedId.trim().length > 0 ? decodedId.trim() : null;
+
+    return {
+      hasExplicitSession: true,
+      id: trimmedId || realSessionId || null,
+      role: decodedRole,
+      roles: decodedRole ? [decodedRole] : [],
+      name: null,
+      email: null,
+      custom_permissions: null,
+      isSimulated: true,
+      hasMalformedCookie: hasMalformedSessionCookie,
+      realSessionId,
+    };
   }
 
-  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
+  if (sessionRaw !== null) {
+    if (!parsedSession || !realSessionId) {
+      return {
+        hasExplicitSession: false,
+        id: null,
+        role: null,
+        roles: [],
+        name: null,
+        email: null,
+        custom_permissions: null,
+        isSimulated: false,
+        hasMalformedCookie: true,
+        realSessionId: null,
+      };
+    }
+
+    return {
+      hasExplicitSession: true,
+      id: realSessionId,
+      role: typeof parsedSession.role === 'string' ? parsedSession.role : null,
+      roles: extractRolesFromCookie(parsedSession),
+      name: typeof parsedSession.name === 'string' ? parsedSession.name : null,
+      email: typeof parsedSession.email === 'string' ? parsedSession.email : null,
+      custom_permissions:
+        parsedSession.custom_permissions &&
+        typeof parsedSession.custom_permissions === 'object' &&
+        !Array.isArray(parsedSession.custom_permissions)
+          ? (parsedSession.custom_permissions as Record<string, boolean>)
+          : null,
+      isSimulated: Boolean(parsedSession.isSimulation),
+      hasMalformedCookie: false,
+      realSessionId,
+    };
+  }
+
+  return {
+    hasExplicitSession: false,
+    id: null,
+    role: null,
+    roles: [],
+    name: null,
+    email: null,
+    custom_permissions: null,
+    isSimulated: false,
+    hasMalformedCookie: false,
+    realSessionId: null,
+  };
 }
 
 export async function GET() {
   try {
     const admin = createAdminClient();
-    const { data, error } = await admin
-      .from('payroll_settings')
-      .select('*')
-      .order('updated_at', { ascending: false })
-      .limit(1);
+    const synced = await ensureActiveCycleAndExpirePending(admin);
 
-    if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
-    }
-
-    const record = data?.[0] || null;
-    if (record && record.auto_lock) {
-      const autoDates = computeAutoCycleDates(record.auto_cycle_day, new Date());
-      if (record.start_date !== autoDates.startDate || record.end_date !== autoDates.endDate) {
-        await admin
-          .from('payroll_settings')
-          .update({
-            start_date: autoDates.startDate,
-            end_date: autoDates.endDate,
-            cycle_name: autoDates.label,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', record.id);
-
-        record.start_date = autoDates.startDate;
-        record.end_date = autoDates.endDate;
-        record.cycle_name = autoDates.label;
-      }
-    }
-
-    return NextResponse.json({ success: true, data: record });
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          ...synced.settings,
+          auto_lock: true,
+          active_cycle: synced.activeCycleRow,
+        },
+      },
+      { headers: NO_CACHE_HEADERS }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: msg },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 }
 
 export async function POST(req: Request) {
   try {
-    const body: Partial<PayrollSettings> = await req.json();
     const caller = resolveCaller(req);
+    if (!caller.hasExplicitSession || caller.hasMalformedCookie) {
+      return NextResponse.json(
+        { success: false, error: 'Authentication required' },
+        { status: 401, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    if (caller.isSimulated && !caller.realSessionId) {
+      return NextResponse.json(
+        { success: false, error: 'Authentication required' },
+        { status: 401, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json(
+        { success: false, error: 'Invalid request body' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return NextResponse.json(
+        { success: false, error: 'Invalid request body' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const body = rawBody as Partial<PayrollSettings>;
+    if (body.is_locked !== undefined && typeof body.is_locked !== 'boolean') {
+      return NextResponse.json(
+        { success: false, error: 'Invalid request body: is_locked must be a boolean' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const admin = createAdminClient();
 
-    // 1. Fetch previous cycle record before applying updates
-    const { data: existingRows } = await admin
-      .from('payroll_settings')
-      .select('*')
-      .order('updated_at', { ascending: false })
-      .limit(1);
-
-    const oldRecord = existingRows && existingRows.length > 0 ? existingRows[0] : null;
-    const now = new Date().toISOString();
-    let resultData: PayrollSettings | null = null;
-
-    const isAuto = body.auto_lock !== undefined ? body.auto_lock : (oldRecord ? oldRecord.auto_lock : false);
-    let nextStartDate = body.start_date !== undefined ? body.start_date : oldRecord?.start_date;
-    let nextEndDate = body.end_date !== undefined ? body.end_date : oldRecord?.end_date;
-    let nextCycleName = body.cycle_name !== undefined ? body.cycle_name : oldRecord?.cycle_name;
-
-    if (isAuto) {
-      const autoDates = computeAutoCycleDates(undefined, new Date());
-      nextStartDate = autoDates.startDate;
-      nextEndDate = autoDates.endDate;
-      nextCycleName = autoDates.label;
+    if (!caller.id) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Only authorized Finance Officers or System Administrators can lock or unlock the active billing cycle.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
     }
 
-    if (oldRecord) {
-      const targetId = oldRecord.id;
-      const { data, error } = await admin
-        .from('payroll_settings')
-        .update({
-          auto_lock: isAuto,
-          auto_cycle_day: body.auto_cycle_day !== undefined ? body.auto_cycle_day : oldRecord.auto_cycle_day ?? 26,
-          start_date: nextStartDate,
-          end_date: nextEndDate,
-          is_locked: body.is_locked !== undefined ? body.is_locked : oldRecord.is_locked,
-          cycle_name: nextCycleName,
-          updated_at: now,
-        })
-        .eq('id', targetId)
-        .select()
-        .single();
-
-      if (error) {
-        return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    // Strictly verify the real tius_session belongs to an active SUPER_ADMIN for all simulated requests
+    if (caller.isSimulated) {
+      if (!caller.realSessionId) {
+        return NextResponse.json(
+          { success: false, error: 'Authentication required' },
+          { status: 401, headers: NO_CACHE_HEADERS }
+        );
       }
-      resultData = data;
+
+      const { data: realUserRow, error: realUserErr } = await admin
+        .from('users')
+        .select('id, role, roles, is_active')
+        .eq('id', caller.realSessionId)
+        .maybeSingle();
+
+      const realRoles = realUserRow
+        ? getEffectiveRoles({
+            role: realUserRow.role as UserRole,
+            roles: Array.isArray(realUserRow.roles) ? (realUserRow.roles as UserRole[]) : [],
+          })
+        : [];
+      if (realUserErr || !realUserRow || realUserRow.is_active === false || !realRoles.includes('SUPER_ADMIN')) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              'Forbidden: Only active Super Administrators can perform simulated role requests.',
+          },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
+      }
+    }
+
+    const { data: userRow, error: userErr } = await admin
+      .from('users')
+      .select('id, name, email, role, roles, custom_permissions, is_active')
+      .eq('id', caller.id)
+      .maybeSingle();
+
+    if (userErr || !userRow || userRow.is_active === false) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Only authorized Finance Officers or System Administrators can lock or unlock the active billing cycle.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const actorId = String(userRow.id);
+    const actorName = String(userRow.name || caller.name || 'System Administrator');
+    const actorEmail = (userRow.email as string | null) || caller.email || null;
+
+    let effectiveRoles: UserRole[];
+    let customPerms: Record<string, boolean> | null = null;
+
+    if (caller.isSimulated) {
+      const simPrimaryRole = (caller.role || caller.roles[0] || null) as UserRole | null;
+      effectiveRoles = getEffectiveRoles({
+        role: simPrimaryRole,
+        roles: caller.roles as UserRole[],
+      });
+
+      const dbUserRoles = Array.isArray(userRow.roles) ? (userRow.roles as string[]) : [];
+      const simMatchesDbUser =
+        Boolean(simPrimaryRole) &&
+        (simPrimaryRole === userRow.role || dbUserRoles.includes(simPrimaryRole!));
+
+      customPerms = simMatchesDbUser
+        ? ((userRow.custom_permissions as Record<string, boolean> | null) ||
+            caller.custom_permissions)
+        : caller.custom_permissions;
     } else {
-      const { data, error } = await admin
-        .from('payroll_settings')
-        .insert({
-          auto_lock: isAuto,
-          auto_cycle_day: body.auto_cycle_day ?? 26,
-          start_date: nextStartDate,
-          end_date: nextEndDate,
-          is_locked: body.is_locked ?? false,
-          cycle_name: nextCycleName,
-          updated_at: now,
-        })
-        .select()
-        .single();
-
-      if (error) {
-        return NextResponse.json({ success: false, error: error.message }, { status: 500 });
-      }
-      resultData = data;
+      effectiveRoles = getEffectiveRoles({
+        role: userRow.role as UserRole,
+        roles: Array.isArray(userRow.roles) ? (userRow.roles as UserRole[]) : [],
+      });
+      customPerms =
+        userRow.custom_permissions && typeof userRow.custom_permissions === 'object'
+          ? (userRow.custom_permissions as Record<string, boolean>)
+          : null;
     }
 
-    // 2. Audit Logging: strictly capture only changed properties
-    if (resultData) {
-      const oldValues: Record<string, unknown> = {};
-      const newValues: Record<string, unknown> = {};
+    const actorRole = effectiveRoles[0] || (userRow.role as string) || 'TEACHER';
 
-      if (body.start_date !== undefined && String(body.start_date).trim() !== String(oldRecord?.start_date).trim()) {
-        oldValues.start_date = oldRecord?.start_date || null;
-        newValues.start_date = resultData.start_date;
-      }
-      if (body.end_date !== undefined && String(body.end_date).trim() !== String(oldRecord?.end_date).trim()) {
-        oldValues.end_date = oldRecord?.end_date || null;
-        newValues.end_date = resultData.end_date;
-      }
-      if (body.is_locked !== undefined && Boolean(body.is_locked) !== Boolean(oldRecord?.is_locked)) {
-        oldValues.is_locked = Boolean(oldRecord?.is_locked);
-        newValues.is_locked = Boolean(resultData.is_locked);
-      }
-      if (body.auto_lock !== undefined && Boolean(body.auto_lock) !== Boolean(oldRecord?.auto_lock)) {
-        oldValues.auto_lock = Boolean(oldRecord?.auto_lock);
-        newValues.auto_lock = Boolean(resultData.auto_lock);
-      }
-      if (body.auto_cycle_day !== undefined && Number(body.auto_cycle_day) !== Number(oldRecord?.auto_cycle_day)) {
-        oldValues.auto_cycle_day = Number(oldRecord?.auto_cycle_day || 25);
-        newValues.auto_cycle_day = Number(resultData.auto_cycle_day);
-      }
+    const hasAllowedRole = hasAnyRole(
+      { roles: effectiveRoles, role: effectiveRoles[0] },
+      LOCK_MANAGER_ROLES
+    );
+    let hasLockPermission = Boolean(customPerms?.can_lock_cycles);
 
-      if (Object.keys(oldValues).length > 0) {
-        const datesChanged = oldValues.start_date !== undefined || oldValues.end_date !== undefined;
-        const lockChanged = oldValues.is_locked !== undefined;
+    if (!hasAllowedRole && !hasLockPermission && effectiveRoles.length > 0) {
+      const { data: sysSettings } = await admin
+        .from('system_settings')
+        .select('role_permissions')
+        .limit(1)
+        .maybeSingle();
 
-        let summary = '';
-        if (datesChanged && lockChanged) {
-          const oldRange = formatCycleDates(String(oldRecord?.start_date || ''), String(oldRecord?.end_date || ''));
-          const newRange = formatCycleDates(String(resultData.start_date || ''), String(resultData.end_date || ''));
-          const lockStatus = resultData.is_locked ? 'Locked' : 'Unlocked';
-          summary = `Payroll Cycle Updated: ${oldRange} → ${newRange} (${lockStatus})`;
-        } else if (datesChanged) {
-          const oldRange = formatCycleDates(String(oldRecord?.start_date || ''), String(oldRecord?.end_date || ''));
-          const newRange = formatCycleDates(String(resultData.start_date || ''), String(resultData.end_date || ''));
-          summary = `Payroll Cycle Updated: ${oldRange} → ${newRange}`;
-        } else if (lockChanged) {
-          summary = `Payroll Cycle ${resultData.is_locked ? 'Locked (Global Submission Freeze)' : 'Unlocked for Operations'}`;
-        } else if (oldValues.auto_cycle_day !== undefined) {
-          summary = `Payroll Rollover Day Changed: ${oldValues.auto_cycle_day}th → ${newValues.auto_cycle_day}th`;
-        } else {
-          summary = `Payroll Cycle Settings Modified: ${resultData.cycle_name || 'Active Cycle'}`;
-        }
-
-        try {
-          await logAuditEvent({
-            action_type: lockChanged ? 'CYCLE_LOCK_CHANGED' : 'CYCLE_UPDATED',
-            category: 'FINANCE',
-            entity_type: 'payroll_cycle',
-            entity_id: String(resultData.id || 'active_cycle'),
-            actor_id: caller.id,
-            actor_name: caller.name,
-            actor_email: caller.email,
-            actor_role: caller.role,
-            target_label: 'University Payroll Cycle',
-            summary,
-            old_values: oldValues,
-            new_values: newValues,
-          });
-        } catch (auditErr) {
-          console.warn('[API /api/payroll-settings] Audit log notice:', auditErr);
-        }
+      const rolePerms = sysSettings?.role_permissions as
+        | Record<string, Record<string, boolean>>
+        | undefined;
+      if (rolePerms) {
+        hasLockPermission = effectiveRoles.some((r) => Boolean(rolePerms[r]?.can_lock_cycles));
       }
     }
 
-    return NextResponse.json({ success: true, data: resultData });
+    if (!hasAllowedRole && !hasLockPermission) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Only authorized Finance Officers or System Administrators can lock or unlock the active billing cycle.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // 1. Ensure automatic cycle & expiration sync runs before persisting emergency freeze flag
+    const synced = await ensureActiveCycleAndExpirePending(admin);
+    const prevLocked = synced.settings.is_locked;
+    const nextLocked = typeof body.is_locked === 'boolean' ? body.is_locked : prevLocked;
+    const nowIso = new Date().toISOString();
+
+    // 2. Persist ONLY is_locked on payroll_settings; ignore client-supplied dates, auto_lock, auto_cycle_day, active_cycle_id
+    const { data: updatedRow, error: updateErr } = await admin
+      .from('payroll_settings')
+      .update({
+        is_locked: nextLocked,
+        auto_lock: true,
+        start_date: synced.activeCycle.startDate,
+        end_date: synced.activeCycle.endDate,
+        cycle_name: synced.activeCycle.label,
+        active_cycle_id: synced.activeCycleRow.id,
+        updated_at: nowIso,
+      })
+      .eq('id', synced.settings.id)
+      .select('*')
+      .single();
+
+    if (updateErr) {
+      return NextResponse.json(
+        { success: false, error: updateErr.message },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // 3. Audit log when lock state actually changes
+    if (prevLocked !== nextLocked) {
+      const summary = nextLocked
+        ? `Payroll Cycle Locked (Global Submission Freeze): ${synced.activeCycle.rangeLabel}`
+        : `Payroll Cycle Unlocked for Operations: ${synced.activeCycle.rangeLabel}`;
+
+      try {
+        await logAuditEvent({
+          action_type: 'CYCLE_LOCK_CHANGED',
+          category: 'FINANCE',
+          entity_type: 'payroll_cycle',
+          entity_id: String(updatedRow.id || synced.settings.id),
+          actor_id: actorId,
+          actor_name: actorName,
+          actor_email: actorEmail,
+          actor_role: actorRole,
+          target_label: 'University Payroll Cycle',
+          summary,
+          old_values: { is_locked: prevLocked },
+          new_values: { is_locked: nextLocked },
+        });
+      } catch (auditErr) {
+        console.warn('[API /api/payroll-settings] Audit log notice:', auditErr);
+      }
+    }
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          ...updatedRow,
+          auto_lock: true,
+          active_cycle: synced.activeCycleRow,
+        },
+      },
+      { headers: NO_CACHE_HEADERS }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: msg },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 }

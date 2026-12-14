@@ -3,7 +3,9 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { isDateInLockedPayrollCycle } from '@/lib/services/payrollSettingsService';
 import { getUniversityWeekBounds, isUniversityWeekend } from '@/lib/utils';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
-import { resolveApprovalRouting } from '@/lib/services/hierarchyService';
+import { resolveSmartApprovalRouting } from '@/lib/services/hierarchyService';
+import { getEffectiveRoles, hasAnyRole } from '@/lib/utils/roles';
+import { UserRole } from '@/types/database';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -20,6 +22,7 @@ const NO_CACHE_HEADERS = {
 function resolveCaller(req: Request): {
   id: string | null;
   role: string | null;
+  roles: string[];
   name: string | null;
   email: string | null;
 } {
@@ -32,14 +35,20 @@ function resolveCaller(req: Request): {
       const decoded = simMatch[1].includes('%') ? decodeURIComponent(simMatch[1]) : simMatch[1];
       const parsed = JSON.parse(decoded);
       if (parsed && typeof parsed === 'object') {
+        const parsedRoles = Array.isArray(parsed.roles)
+          ? parsed.roles
+          : parsed.role
+            ? [parsed.role]
+            : [];
         return {
           id: parsed.id || null,
           role: parsed.role || null,
+          roles: parsedRoles,
           name: parsed.name || null,
           email: parsed.email || null,
         };
       }
-    } catch {}
+    } catch { }
   }
 
   // 2. Check for real session cookie
@@ -49,14 +58,20 @@ function resolveCaller(req: Request): {
       const decoded = sessionMatch[1].includes('%') ? decodeURIComponent(sessionMatch[1]) : sessionMatch[1];
       const parsed = JSON.parse(decoded);
       if (parsed && typeof parsed === 'object') {
+        const parsedRoles = Array.isArray(parsed.roles)
+          ? parsed.roles
+          : parsed.role
+            ? [parsed.role]
+            : [];
         return {
           id: parsed.id || null,
           role: parsed.role || null,
+          roles: parsedRoles,
           name: parsed.name || null,
           email: parsed.email || null,
         };
       }
-    } catch {}
+    } catch { }
   }
 
   // 3. Check for simulated_role and simulated_user_id cookies
@@ -66,12 +81,13 @@ function resolveCaller(req: Request): {
     return {
       id: idMatch ? idMatch[1] : null,
       role: roleMatch ? roleMatch[1] : null,
+      roles: roleMatch ? [roleMatch[1]] : [],
       name: null,
       email: null,
     };
   }
 
-  return { id: null, role: null, name: null, email: null };
+  return { id: null, role: null, roles: [], name: null, email: null };
 }
 
 /**
@@ -97,13 +113,17 @@ export async function POST(req: Request) {
       );
     }
 
-    // 2. Verify caller role (must be HOD, SUPER_ADMIN, or IT_ADMIN)
+    // 2. Verify caller role (must hold HOD, SUPER_ADMIN, or IT_ADMIN — supports dual Dean+HoD users)
     const admin = createAdminClient();
-    const { data: submitterUser, error: userError } = await admin
-      .from('users')
-      .select('id, name, email, role, department_id, managed_department_ids, is_active')
-      .eq('id', submittedById)
-      .maybeSingle();
+    const [{ data: submitterUser, error: userError }, { data: deptHeads }, { data: deanFac }] = await Promise.all([
+      admin
+        .from('users')
+        .select('id, name, email, role, roles, managed_faculty_id, department_id, managed_department_ids, is_active')
+        .eq('id', submittedById)
+        .maybeSingle(),
+      admin.from('department_heads').select('department_id').eq('user_id', submittedById),
+      admin.from('faculties').select('id').eq('dean_user_id', submittedById).maybeSingle(),
+    ]);
 
     if (userError || !submitterUser) {
       return NextResponse.json(
@@ -112,17 +132,34 @@ export async function POST(req: Request) {
       );
     }
 
-    // 2. Strictly verify caller role: ONLY HOD, SUPER_ADMIN, and IT_ADMIN can create requests.
-    // Teachers, Deans, Vice Deans, and Coordinators are strictly blocked.
-    const allowedCreationRoles = ['HOD', 'SUPER_ADMIN', 'IT_ADMIN'];
-    const effectiveRole = caller.role || submitterUser.role;
+    const derivedManagedDeptIds = Array.from(
+      new Set([
+        ...(Array.isArray(submitterUser.managed_department_ids) ? submitterUser.managed_department_ids : []),
+        ...(deptHeads || []).map((d) => d.department_id),
+      ])
+    ).filter(Boolean);
 
-    if (!allowedCreationRoles.includes(effectiveRole)) {
+    const submitterRoles: UserRole[] = getEffectiveRoles({
+      role: (caller.role || submitterUser.role) as UserRole,
+      roles: Array.from(
+        new Set([
+          ...(Array.isArray(submitterUser.roles) ? submitterUser.roles : []),
+          ...(Array.isArray(caller.roles) ? caller.roles : []),
+        ])
+      ) as UserRole[],
+      managed_faculty_id: submitterUser.managed_faculty_id || deanFac?.id || null,
+      managed_department_ids: derivedManagedDeptIds,
+    });
+
+    const allowedCreationRoles: UserRole[] = ['HOD', 'SUPER_ADMIN', 'IT_ADMIN'];
+    const canSubmitClaim = submitterRoles.some((r) => allowedCreationRoles.includes(r));
+
+    if (!canSubmitClaim) {
       return NextResponse.json(
         {
           success: false,
           error:
-            'Forbidden: Under institutional policy, Teachers, Deans, Vice Deans, and Coordinators cannot submit requests. Requests must be submitted exclusively by Heads of Department (HOD) or System Administrators.',
+            'Forbidden: Under institutional policy, single-role Teachers, Deans, Vice Deans, and Coordinators cannot submit requests. Requests must be submitted exclusively by Heads of Department (HOD) or System Administrators.',
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );
@@ -142,7 +179,7 @@ export async function POST(req: Request) {
 
     // 4. Validate against locked payroll cycle
     const lockCheck = await isDateInLockedPayrollCycle(date);
-    if (lockCheck.isLocked && effectiveRole !== 'SUPER_ADMIN') {
+    if (lockCheck.isLocked && !submitterRoles.includes('SUPER_ADMIN')) {
       return NextResponse.json(
         {
           success: false,
@@ -176,14 +213,14 @@ export async function POST(req: Request) {
     const teacherCap =
       teacherProfile?.max_weekly_hours != null ? Number(teacherProfile.max_weekly_hours) : 8.0;
 
-    // Query non-rejected hours for this teacher in this calendar week
+    // Query non-rejected, non-expired hours for this teacher in this calendar week
     const { data: existingWeekRecords, error: weekRecordsError } = await admin
       .from('timesheets')
       .select('hours')
       .eq('teacher_id', targetTeacherId)
       .gte('date', weekRange.startDate)
       .lte('date', weekRange.endDate)
-      .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN")');
+      .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN","EXPIRED")');
 
     if (weekRecordsError) {
       console.error('[API /api/requests] Error checking weekly tally:', weekRecordsError);
@@ -222,9 +259,36 @@ export async function POST(req: Request) {
       }
     }
 
-    // 5. Dynamic 2-Stage Approval Routing (PENDING_DEAN vs PENDING_COORDINATOR)
-    const targetDeptId = body.department_id || submitterUser.department_id || teacherProfile?.department_id || null;
-    const initialStatus = await resolveApprovalRouting(targetDeptId, admin);
+    // 5. Smart 2-Stage Approval Routing (Dual Dean + HoD aware)
+    let targetDeptId = body.department_id || null;
+    if (!targetDeptId && body.department && typeof body.department === 'string') {
+      const { data: matchedDept } = await admin
+        .from('departments')
+        .select('id')
+        .ilike('name', body.department.trim())
+        .limit(1)
+        .maybeSingle();
+      if (matchedDept?.id) {
+        targetDeptId = matchedDept.id;
+      }
+    }
+    if (!targetDeptId) {
+      targetDeptId = derivedManagedDeptIds[0] || submitterUser.department_id || teacherProfile?.department_id || null;
+    }
+
+    const smartRouting = await resolveSmartApprovalRouting({
+      departmentId: targetDeptId,
+      submittedById,
+      teacherId: targetTeacherId,
+      submitterUser: {
+        id: submitterUser.id,
+        role: submitterUser.role,
+        roles: submitterRoles,
+        managed_faculty_id: submitterUser.managed_faculty_id || deanFac?.id || null,
+      },
+      client: admin,
+    });
+    const initialStatus = smartRouting.status;
 
     const courseCode = (body.course_code || 'GEN').trim().toUpperCase();
     const sessionType = body.session_type || 'Instructional Extra Session';
@@ -254,6 +318,30 @@ export async function POST(req: Request) {
       }
     }
 
+    // Resolve active billing cycle so this request is permanently tied to it at submission
+    let activeBillingCycleId: string | null = body.billing_cycle_id || null;
+    if (!activeBillingCycleId) {
+      const { data: activeCycle } = await admin
+        .from('billing_cycles')
+        .select('id, cycle_name, start_date, end_date, status')
+        .eq('status', 'ACTIVE')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (activeCycle?.id) {
+        activeBillingCycleId = activeCycle.id;
+      } else {
+        const { data: psRow } = await admin
+          .from('payroll_settings')
+          .select('active_cycle_id')
+          .order('updated_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        activeBillingCycleId = psRow?.active_cycle_id || null;
+      }
+    }
+
     const newRequest = {
       teacher_id: targetTeacherId,
       submitted_by_id: submittedById,
@@ -261,6 +349,10 @@ export async function POST(req: Request) {
       date,
       hours,
       status: initialStatus,
+      billing_cycle_id: activeBillingCycleId,
+      dean_approved_by: smartRouting.deanApprovedBy,
+      dean_approved_at: smartRouting.deanApprovedAt,
+      dean_endorsement_note: smartRouting.deanEndorsementNote,
       course_code: courseCode,
       session_type: sessionType,
       notes,
@@ -276,7 +368,7 @@ export async function POST(req: Request) {
     const { data: inserted, error: insertError } = await admin
       .from('timesheets')
       .insert([newRequest])
-      .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title)')
+      .select('*, billing_cycle:billing_cycles(id, cycle_name, start_date, end_date, status, closed_at), teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, roles, managed_faculty_id, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, roles, academic_title)')
       .maybeSingle();
 
     if (insertError) {
@@ -292,7 +384,12 @@ export async function POST(req: Request) {
       const teacherName = inserted?.teacher?.name || teacherProfile?.name || 'Faculty Member';
       const course = inserted?.course_code || courseCode;
       const targetLabel = `${teacherName} (${course} • ${hours.toFixed(1)} hrs)`;
-      const summary = `Submitted ${hours.toFixed(1)} hrs for ${teacherName} (${course})`;
+      let summary = `Submitted ${hours.toFixed(1)} hrs for ${teacherName} (${course})`;
+      if (smartRouting.routingMode === 'AUTO_ENDORSED_DEAN') {
+        summary = `Submitted ${hours.toFixed(1)} hrs for ${teacherName} (${course}) — Auto-endorsed (Submitter is Faculty Dean)`;
+      } else if (smartRouting.routingMode === 'DEAN_HOD_SELF_SUBMISSION') {
+        summary = `Submitted ${hours.toFixed(1)} hrs for ${teacherName} (${course}) — Dean/HoD Self-Submission: Stage 1 Skipped`;
+      }
 
       await logAuditEvent({
         action_type: 'REQUEST_SUBMITTED',
@@ -302,12 +399,15 @@ export async function POST(req: Request) {
         actor_id: submitterUser.id,
         actor_name: submitterUser.name,
         actor_email: submitterUser.email,
-        actor_role: submitterUser.role,
+        actor_role: submitterRoles.join(' + ') || submitterUser.role,
         target_label: targetLabel,
         summary,
         old_values: {},
         new_values: {
           status: initialStatus,
+          routing_mode: smartRouting.routingMode,
+          dean_endorsement_note: smartRouting.deanEndorsementNote,
+          dean_approved_by: smartRouting.deanApprovedBy,
           hours,
           course_code: course,
           teacher_id: targetTeacherId,
@@ -350,20 +450,46 @@ export async function PATCH(req: Request) {
     const admin = createAdminClient();
 
     let reviewerRole = caller.role;
+    let reviewerRoles: UserRole[] = Array.isArray(caller.roles) ? (caller.roles as UserRole[]) : [];
     let reviewerName = caller.name;
     let reviewerEmail = caller.email;
+    let reviewerManagedFacultyId: string | null = null;
 
     if (reviewerId) {
-      const { data: userRow } = await admin
-        .from('users')
-        .select('id, name, role, email')
-        .eq('id', reviewerId)
-        .maybeSingle();
+      const [{ data: userRow }, { data: deptHeads }, { data: facRow }] = await Promise.all([
+        admin
+          .from('users')
+          .select('id, name, role, roles, email, managed_faculty_id, managed_department_ids')
+          .eq('id', reviewerId)
+          .maybeSingle(),
+        admin.from('department_heads').select('department_id').eq('user_id', reviewerId),
+        admin.from('faculties').select('id').eq('dean_user_id', reviewerId).maybeSingle(),
+      ]);
       if (userRow) {
         if (!reviewerRole) reviewerRole = userRow.role;
         if (!reviewerName) reviewerName = userRow.name;
         if (!reviewerEmail) reviewerEmail = userRow.email;
+        reviewerManagedFacultyId = userRow.managed_faculty_id || facRow?.id || null;
+        reviewerRoles = getEffectiveRoles({
+          role: (reviewerRole || userRow.role) as UserRole,
+          roles: Array.from(
+            new Set([
+              ...(Array.isArray(userRow.roles) ? userRow.roles : []),
+              ...reviewerRoles,
+            ])
+          ) as UserRole[],
+          managed_faculty_id: reviewerManagedFacultyId,
+          managed_department_ids: Array.from(
+            new Set([
+              ...(Array.isArray(userRow.managed_department_ids) ? userRow.managed_department_ids : []),
+              ...(deptHeads || []).map((d) => d.department_id),
+            ])
+          ),
+        });
       }
+    }
+    if (reviewerRoles.length === 0 && reviewerRole) {
+      reviewerRoles = [reviewerRole as UserRole];
     }
 
     // 2. Validate status and target IDs
@@ -398,10 +524,10 @@ export async function PATCH(req: Request) {
       );
     }
 
-    // 2.1 Fetch target records to check cycle lock, departments, and historical rates
+    // 2.1 Fetch target records to check expiration, cycle lock, departments, and historical rates
     const { data: targetRows, error: fetchTargetError } = await admin
       .from('timesheets')
-      .select('id, date, status, hours, course_code, session_type, notes, teacher_id, department_id, locked_rate_iqd, locked_exchange_rate, rejected_by_role, rejection_reason, previous_coordinator_rejection_reason, previous_coordinator_rejected_at, was_rejected_by_coordinator, teacher:users!timesheets_teacher_id_fkey(id, name, email, role, academic_title, hourly_rate, department_id)')
+      .select('id, date, status, hours, course_code, session_type, notes, teacher_id, submitted_by_id, department_id, billing_cycle_id, expiration_reason, expired_at, locked_rate_iqd, locked_exchange_rate, rejected_by_role, rejection_reason, previous_coordinator_rejection_reason, previous_coordinator_rejected_at, was_rejected_by_coordinator, billing_cycle:billing_cycles(id, cycle_name, status, start_date, end_date), teacher:users!timesheets_teacher_id_fkey(id, name, email, role, academic_title, hourly_rate, department_id)')
       .in('id', targetIds);
 
     if (fetchTargetError || !targetRows || targetRows.length === 0) {
@@ -411,16 +537,36 @@ export async function PATCH(req: Request) {
       );
     }
 
+    // 2.15 Strict Expiration & Closed Billing Cycle Guard:
+    // Any request marked EXPIRED — or linked to a CLOSED billing cycle (for review/approval/resubmit actions) —
+    // must be blocked with 400 Bad Request so claims can never silently roll over across cycles.
+    const hasExpiredStatus = targetRows.some((r: any) => String(r.status || '').toUpperCase() === 'EXPIRED');
+    const isDisbursalOnly = newStatus === 'PAID';
+    const hasClosedCycleForReview =
+      !isDisbursalOnly &&
+      targetRows.some((r: any) => {
+        const cycleObj = Array.isArray(r.billing_cycle) ? r.billing_cycle[0] : r.billing_cycle;
+        return cycleObj && String(cycleObj.status || '').toUpperCase() === 'CLOSED';
+      });
+
+    if (hasExpiredStatus || hasClosedCycleForReview) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'This request has expired because its billing cycle is already closed.',
+        },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     // 2.2 Verify permissions
     if (isDeanAction) {
-      const isSuper = effectiveRole === 'SUPER_ADMIN' || effectiveRole === 'IT_ADMIN';
+      const isSuper = hasAnyRole({ roles: reviewerRoles, role: effectiveRole as UserRole }, ['SUPER_ADMIN', 'IT_ADMIN']);
       if (!isSuper) {
-        const [sysRes, userRes] = await Promise.all([
+        const [{ data: sysSettings }, { data: facList }] = await Promise.all([
           admin.from('system_settings').select('acting_dean_coverage_enabled, acting_dean_covered_faculty_ids').limit(1).maybeSingle(),
-          reviewerId ? admin.from('users').select('id, role, managed_faculty_id').eq('id', reviewerId).maybeSingle() : Promise.resolve({ data: null }),
+          admin.from('faculties').select('id, dean_user_id'),
         ]);
-        const sysSettings = sysRes.data;
-        const callerUser = userRes.data;
 
         const deptIds = targetRows
           .map(r => r.department_id || (Array.isArray(r.teacher) ? r.teacher[0]?.department_id : (r.teacher as any)?.department_id))
@@ -429,9 +575,12 @@ export async function PATCH(req: Request) {
         const facultyIds = Array.from(new Set((depts || []).map(d => d.faculty_id).filter(Boolean)));
 
         for (const facId of facultyIds) {
-          const isDeanOfFac = effectiveRole === 'DEAN' && callerUser?.managed_faculty_id === facId;
+          const facRecord = (facList || []).find((f) => f.id === facId);
+          const isDeanOfFac =
+            reviewerRoles.includes('DEAN') &&
+            (reviewerManagedFacultyId === facId || (reviewerId && facRecord?.dean_user_id === reviewerId));
           const isCoveredByActing =
-            effectiveRole === 'COORDINATOR' &&
+            reviewerRoles.includes('COORDINATOR') &&
             sysSettings?.acting_dean_coverage_enabled === true &&
             Array.isArray(sysSettings?.acting_dean_covered_faculty_ids) &&
             sysSettings.acting_dean_covered_faculty_ids.includes(facId);
@@ -448,8 +597,8 @@ export async function PATCH(req: Request) {
         }
       }
     } else if (isResubmit) {
-      const allowedResubmitRoles = ['HOD', 'SUPER_ADMIN', 'IT_ADMIN'];
-      if (!allowedResubmitRoles.includes(effectiveRole)) {
+      const allowedResubmitRoles: UserRole[] = ['HOD', 'SUPER_ADMIN', 'IT_ADMIN'];
+      if (!reviewerRoles.some((r) => allowedResubmitRoles.includes(r))) {
         return NextResponse.json(
           {
             success: false,
@@ -459,8 +608,8 @@ export async function PATCH(req: Request) {
         );
       }
     } else if (newStatus === 'PAID') {
-      const allowedPaymentRoles = ['ACCOUNTANT', 'SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR'];
-      if (!allowedPaymentRoles.includes(effectiveRole)) {
+      const allowedPaymentRoles: UserRole[] = ['ACCOUNTANT', 'SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR'];
+      if (!reviewerRoles.some((r) => allowedPaymentRoles.includes(r))) {
         return NextResponse.json(
           {
             success: false,
@@ -470,8 +619,8 @@ export async function PATCH(req: Request) {
         );
       }
     } else {
-      const allowedApprovalRoles = ['COORDINATOR', 'SUPER_ADMIN', 'IT_ADMIN'];
-      if (!allowedApprovalRoles.includes(effectiveRole)) {
+      const allowedApprovalRoles: UserRole[] = ['COORDINATOR', 'SUPER_ADMIN', 'IT_ADMIN'];
+      if (!reviewerRoles.some((r) => allowedApprovalRoles.includes(r))) {
         return NextResponse.json(
           {
             success: false,
@@ -482,7 +631,7 @@ export async function PATCH(req: Request) {
         );
       }
 
-      if (newStatus === 'APPROVED' && effectiveRole !== 'SUPER_ADMIN') {
+      if (newStatus === 'APPROVED' && !reviewerRoles.includes('SUPER_ADMIN')) {
         const hasPendingDean = targetRows.some(r => r.status === 'PENDING_DEAN');
         if (hasPendingDean) {
           return NextResponse.json(
@@ -497,7 +646,7 @@ export async function PATCH(req: Request) {
     }
 
     // 2.2 Enforce Cycle Lockout (Skip only if SUPER_ADMIN)
-    if (effectiveRole !== 'SUPER_ADMIN') {
+    if (!reviewerRoles.includes('SUPER_ADMIN')) {
       const datesToCheck = targetRows.map((r) => r.date).filter(Boolean);
       if (body.date) datesToCheck.push(body.date);
 
@@ -534,16 +683,17 @@ export async function PATCH(req: Request) {
     // 3. Perform update on timesheets
     let updatedRows: any[] = [];
     let resubmitStatusOutcome: string = 'PENDING';
+    let resubmitRoutingNote: string | null = null;
 
     if (isResubmit) {
-      // One-Click Revise & Resubmit: update record, reset status to PENDING_DEAN or PENDING_COORDINATOR
+      // One-Click Revise & Resubmit: update record, reset status using smart dual Dean + HoD routing
       const targetId = targetIds[0];
       const existingRow = targetRows[0];
       const resubmitDate = body.date || existingRow.date;
       const resubmitHours = body.hours !== undefined ? Number(body.hours) : Number(existingRow.hours);
       const resubmitCourse = (body.course_code || existingRow.course_code || 'GEN').trim().toUpperCase();
       const resubmitSessionType = body.session_type || existingRow.session_type || 'Instructional Extra Session';
-      
+
       // Clean notes of previous coordinator/dean rejection prefix if present
       let resubmitNotes = body.notes !== undefined ? body.notes : (existingRow.notes || '');
       resubmitNotes = resubmitNotes
@@ -553,8 +703,15 @@ export async function PATCH(req: Request) {
 
       const existingTeacherObj: any = Array.isArray(existingRow.teacher) ? existingRow.teacher[0] : existingRow.teacher;
       const resubmitDeptId = body.department_id || existingRow.department_id || existingTeacherObj?.department_id || null;
-      const resubmitStatus = await resolveApprovalRouting(resubmitDeptId, admin);
-      resubmitStatusOutcome = resubmitStatus;
+      const resubmitSubmitterId = reviewerId || existingRow.submitted_by_id || null;
+      const resubmitRouting = await resolveSmartApprovalRouting({
+        departmentId: resubmitDeptId,
+        submittedById: resubmitSubmitterId,
+        teacherId: existingRow.teacher_id,
+        client: admin,
+      });
+      resubmitStatusOutcome = resubmitRouting.status;
+      resubmitRoutingNote = resubmitRouting.deanEndorsementNote;
 
       const isCoordRejection =
         existingRow.rejected_by_role === 'COORDINATOR' ||
@@ -562,10 +719,11 @@ export async function PATCH(req: Request) {
         (Boolean(existingRow.rejection_reason) && existingRow.rejected_by_role !== 'DEAN');
 
       const resubmitPayload: Record<string, unknown> = {
-        status: resubmitStatus,
+        status: resubmitRouting.status,
         approved_at: null,
-        dean_approved_by: null,
-        dean_approved_at: null,
+        dean_approved_by: resubmitRouting.deanApprovedBy,
+        dean_approved_at: resubmitRouting.deanApprovedAt,
+        dean_endorsement_note: resubmitRouting.deanEndorsementNote,
         rejection_reason: null,
         updated_at: nowIso,
         date: resubmitDate,
@@ -594,7 +752,7 @@ export async function PATCH(req: Request) {
         .from('timesheets')
         .update(resubmitPayload)
         .eq('id', targetId)
-        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)')
+        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, roles, managed_faculty_id, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, roles, academic_title)')
         .single();
 
       if (resubmitError) {
@@ -613,6 +771,7 @@ export async function PATCH(req: Request) {
       if (action === 'DEAN_APPROVE') {
         updatePayload.dean_approved_by = reviewerId;
         updatePayload.dean_approved_at = nowIso;
+        updatePayload.dean_endorsement_note = 'Endorsed by Faculty Dean';
         updatePayload.rejection_reason = null;
       } else if (action === 'DEAN_REJECT') {
         updatePayload.rejected_by_role = 'DEAN';
@@ -632,7 +791,7 @@ export async function PATCH(req: Request) {
         .from('timesheets')
         .update(updatePayload)
         .in('id', targetIds)
-        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)');
+        .select('*, teacher:users!timesheets_teacher_id_fkey(*), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, roles, managed_faculty_id, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, roles, academic_title)');
 
       if (updateError) {
         console.error('[API /api/requests PATCH] Update error:', updateError);
@@ -655,8 +814,8 @@ export async function PATCH(req: Request) {
             const resolvedRateIQD = matchedRate?.hourly_rate_iqd
               ? Number(matchedRate.hourly_rate_iqd)
               : matchedRate?.hourly_rate
-              ? Math.round(Number(matchedRate.hourly_rate) * iqdPerUsd)
-              : Number(row.teacher?.hourly_rate || 17000);
+                ? Math.round(Number(matchedRate.hourly_rate) * iqdPerUsd)
+                : Number(row.teacher?.hourly_rate || 17000);
 
             await admin
               .from('timesheets')
@@ -703,7 +862,7 @@ export async function PATCH(req: Request) {
           let actionType = 'STATUS_UPDATED';
 
           if (isResubmit) {
-            summary = `Request Resubmitted: Rejected → ${resubmitStatusOutcome === 'PENDING_DEAN' ? 'Pending Dean Review' : 'Pending Coordinator Review'} (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+            summary = `Request Resubmitted: Rejected → ${resubmitStatusOutcome === 'PENDING_DEAN' ? 'Pending Dean Review' : 'Pending Coordinator Review'} (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)${resubmitRoutingNote ? ` — ${resubmitRoutingNote}` : ''}`;
             actionType = 'REQUEST_RESUBMITTED';
           } else if (action === 'DEAN_APPROVE') {
             summary = `Dean Endorsement: Pending Dean → Pending Coordinator (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
@@ -730,19 +889,29 @@ export async function PATCH(req: Request) {
             actor_id: reviewerId || null,
             actor_name: reviewerName || (isResubmit ? 'Head of Department' : newStatus === 'PAID' ? 'Finance Officer' : 'Academic Coordinator'),
             actor_email: reviewerEmail || null,
-            actor_role: effectiveRole,
+            actor_role: reviewerRoles.join(' + ') || effectiveRole,
             target_label: targetLabel,
             summary,
             old_values: { status: isResubmit ? 'REJECTED' : 'PENDING' },
             new_values: {
-              status: newStatus,
+              status: isResubmit ? resubmitStatusOutcome : newStatus,
+              dean_endorsement_note: isResubmit
+                ? resubmitRoutingNote
+                : action === 'DEAN_APPROVE'
+                  ? 'Endorsed by Faculty Dean'
+                  : null,
               hours: hoursNum,
               course: courseCode,
               rejection_reason: rejectionReason || null,
             },
             details: {
               previous_status: isResubmit ? 'REJECTED' : 'PENDING',
-              new_status: newStatus,
+              new_status: isResubmit ? resubmitStatusOutcome : newStatus,
+              dean_endorsement_note: isResubmit
+                ? resubmitRoutingNote
+                : action === 'DEAN_APPROVE'
+                  ? 'Endorsed by Faculty Dean'
+                  : null,
               rejection_reason: rejectionReason || null,
               batch_count: updatedRows.length,
             },
@@ -757,7 +926,7 @@ export async function PATCH(req: Request) {
       {
         success: true,
         count: targetIds.length,
-        status: newStatus,
+        status: isResubmit ? resubmitStatusOutcome : newStatus,
         data: updatedRows,
       },
       { headers: NO_CACHE_HEADERS }
@@ -788,12 +957,12 @@ export async function GET(req: Request) {
     const endDate = searchParams.get('end_date');
 
     const caller = resolveCaller(req);
-    const forFinance = searchParams.get('for_finance') === 'true' || caller.role === 'ACCOUNTANT';
+    const forFinance = searchParams.get('for_finance') === 'true' || (caller.role === 'ACCOUNTANT' && (!caller.roles || caller.roles.length <= 1));
 
     const admin = createAdminClient();
     let query = admin
       .from('timesheets')
-      .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)')
+      .select('*, billing_cycle:billing_cycles(id, cycle_name, start_date, end_date, status, closed_at), teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, roles, managed_faculty_id, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, roles, academic_title)')
       .order('created_at', { ascending: false })
       .order('date', { ascending: false });
 
@@ -939,8 +1108,9 @@ export async function GET(req: Request) {
           })
           .reduce((sum, other) => sum + Number(other.hours || 0), 0);
 
-        const dynamicWeeklyTotal = Number((priorApprovedHours + rowHours).toFixed(1));
-        const dynamicExceedsCap = dynamicWeeklyTotal > teacherCap;
+        const isPendingReview = ['PENDING', 'PENDING_DEAN', 'PENDING_COORDINATOR', 'PENDING_HOD_APPROVAL'].includes(row.status);
+        const dynamicWeeklyTotal = isPendingReview ? Number((priorApprovedHours + rowHours).toFixed(1)) : Number(priorApprovedHours.toFixed(1));
+        const dynamicExceedsCap = isPendingReview && dynamicWeeklyTotal > teacherCap;
         const isSpecialCondition = Boolean(row.is_special_condition || dynamicExceedsCap);
 
         return {

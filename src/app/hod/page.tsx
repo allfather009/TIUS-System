@@ -153,7 +153,7 @@ export default function HodPage() {
         if (activeEmail) {
           hodQuery = hodQuery.ilike('email', activeEmail);
         } else {
-          hodQuery = hodQuery.eq('role', 'HOD').limit(1);
+          hodQuery = hodQuery.or('role.eq.HOD,roles.cs.{HOD}').limit(1);
         }
         const { data: hodData, error: profileErr } = await hodQuery;
         const hodProfile = Array.isArray(hodData) ? hodData[0] : hodData;
@@ -163,27 +163,30 @@ export default function HodPage() {
         if (profileErr) {
           console.error('[HOD Page] Error fetching HOD profile:', profileErr);
         } else if (hodProfile) {
-          if (!ignore) setHodUser(hodProfile as UniversityUser);
-
-          // Resolve managed department IDs
-          if (hodProfile.managed_department_ids && Array.isArray(hodProfile.managed_department_ids) && hodProfile.managed_department_ids.length > 0) {
-            targetDeptIds = hodProfile.managed_department_ids;
-          } else if (hodProfile.department_ids && Array.isArray(hodProfile.department_ids) && hodProfile.department_ids.length > 0) {
-            targetDeptIds = hodProfile.department_ids;
-          } else if (hodProfile.department_id) {
-            targetDeptIds = [hodProfile.department_id];
+          const deptIdSet = new Set<string>();
+          if (hodProfile.managed_department_ids && Array.isArray(hodProfile.managed_department_ids)) {
+            hodProfile.managed_department_ids.filter(Boolean).forEach((id: string) => deptIdSet.add(id));
           }
-
-          // Also check relational department_heads table if needed
-          if (targetDeptIds.length === 0 && hodProfile.id) {
+          if (hodProfile.id) {
             const { data: dhRows } = await supabase
               .from('department_heads')
               .select('department_id')
               .eq('user_id', hodProfile.id);
             if (dhRows && dhRows.length > 0) {
-              targetDeptIds = dhRows.map((d: { department_id: string }) => d.department_id);
+              dhRows.forEach((d: { department_id: string }) => d.department_id && deptIdSet.add(d.department_id));
             }
           }
+          if (deptIdSet.size === 0 && hodProfile.department_ids && Array.isArray(hodProfile.department_ids)) {
+            hodProfile.department_ids.filter(Boolean).forEach((id: string) => deptIdSet.add(id));
+          }
+          if (deptIdSet.size === 0 && hodProfile.department_id) {
+            deptIdSet.add(hodProfile.department_id);
+          }
+
+          targetDeptIds = Array.from(deptIdSet);
+          hodProfile.managed_department_ids = targetDeptIds;
+
+          if (!ignore) setHodUser(hodProfile as UniversityUser);
 
           // Map to full Department objects
           const resolvedDepts = allDeptsList.filter((d) => targetDeptIds.includes(d.id));
@@ -264,7 +267,7 @@ export default function HodPage() {
       if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [session.user?.id, session.user?.email]);
 
   // Filter scoped data based on selected department tab
   const activeDepartmentObj = useMemo(() => {
@@ -302,9 +305,11 @@ export default function HodPage() {
     });
   }, [timesheets, selectedDeptId, managedDepartments]);
 
-  // Aggregate metric calculations for the active scope
+  // Aggregate metric calculations for the active scope (exclude REJECTED and EXPIRED from active totals)
   const metrics = useMemo(() => {
-    const totalHours = scopedTimesheets.reduce((acc, t) => acc + Number(t.hours), 0);
+    const totalHours = scopedTimesheets
+      .filter((t) => t.status !== 'EXPIRED' && t.status !== 'REJECTED')
+      .reduce((acc, t) => acc + Number(t.hours), 0);
     const pendingCount = scopedTimesheets.filter(
       (t) => t.status === 'PENDING' || t.status === 'PENDING_HOD_APPROVAL'
     ).length;
@@ -353,15 +358,29 @@ export default function HodPage() {
       const enrichedTimesheet: Timesheet = {
         ...res.timesheet,
         teacher: teacherObj || null,
-        submitted_by: { id: hodUser.id, name: hodUser.name, email: hodUser.email },
+        submitted_by: {
+          id: hodUser.id,
+          name: hodUser.name,
+          email: hodUser.email,
+          role: hodUser.role,
+          roles: hodUser.roles,
+        },
         created_at: res.timesheet?.created_at || new Date().toISOString(),
       };
 
-      // Optimistic state update: Prepend to the start of the list
-      setTimesheets((prev) => [enrichedTimesheet, ...prev]);
+      // Optimistic state update: Prepend cleanly without duplicating realtime inserts
+      setTimesheets((prev) => [
+        enrichedTimesheet,
+        ...prev.filter((item) => item.id !== enrichedTimesheet.id),
+      ]);
+      const routingHint = res.timesheet?.dean_endorsement_note
+        ? ` (${res.timesheet.dean_endorsement_note} → Coordinator queue)`
+        : res.timesheet?.status === 'PENDING_DEAN'
+        ? ' Routed to Faculty Dean for Stage 1 endorsement.'
+        : ' Request is now pending institutional review.';
       showToast(
         'Request Submitted for Review',
-        `Successfully logged ${data.hours} hrs for ${teacherObj?.name || 'Faculty Member'}. Request is now pending institutional review.`
+        `Successfully logged ${data.hours} hrs for ${teacherObj?.name || 'Faculty Member'}.${routingHint}`
       );
     } else {
       showToast(
@@ -401,7 +420,7 @@ export default function HodPage() {
       {/* Persistent Sidebar with Department (HoD) highlighted in burgundy */}
       <Sidebar
         activeItem="hod"
-        activeRole="HOD"
+        activeRole={session.user?.role || session.role || 'HOD'}
         pendingRequestsCount={metrics.pendingCount}
         onOpenCurrencySettings={canViewCurrency ? () => setIsCurrencyModalOpen(true) : undefined}
         onOpenCycleSettings={canManageCycles ? () => setIsCycleModalOpen(true) : undefined}
@@ -414,7 +433,7 @@ export default function HodPage() {
           breadcrumbCategory="TIU Academic Portal"
           breadcrumbPage="Department Overview"
           searchPlaceholder="⌘K Search faculty, courses, requests..."
-          activeViewLabel="Head of Department"
+          activeViewLabel={session.activeViewLabel || 'Head of Department'}
           searchQuery={globalSearch}
           onSearchChange={setGlobalSearch}
           customPermissions={userPerms}
@@ -526,6 +545,7 @@ export default function HodPage() {
         hodId={hodUser.id}
         departmentName={activeDepartmentObj.name}
         departments={managedDepartments.map((d) => d.name)}
+        departmentObjects={managedDepartments}
         activeDepartmentId={selectedDeptId !== 'ALL' ? selectedDeptId : managedDepartments[0]?.id}
         onSubmit={handleLogExtraHours}
       />

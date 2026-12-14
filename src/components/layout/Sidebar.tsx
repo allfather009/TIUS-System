@@ -34,7 +34,8 @@ import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModa
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
 import { PayrollReportModal } from '@/components/payroll/PayrollReportModal';
 import { getPayrollDisbursalSummary, exportPayrollToCSV } from '@/lib/services/payrollService';
-import { PayrollSettings, SystemSettings } from '@/types/database';
+import { PayrollSettings, SystemSettings, UserRole } from '@/types/database';
+import { getEffectiveRoles, isDeanUser, isHodUser } from '@/lib/utils/roles';
 import { PayrollDisbursalSummary } from '@/types/payroll';
 import { createClient } from '@/lib/supabase/client';
 
@@ -74,10 +75,27 @@ export function Sidebar({
     session.role ||
     activeRole;
 
+  const effectiveRoles: UserRole[] = (() => {
+    const set = new Set<UserRole>(getEffectiveRoles(session.user));
+    if (Array.isArray(session.roles)) {
+      session.roles.forEach((r) => set.add(r));
+    }
+    if (session.role) set.add(session.role);
+    if (activeRole) set.add(activeRole as UserRole);
+    return Array.from(set);
+  })();
+
+  const userHasDeanRole = isDeanUser(session.user) || effectiveRoles.includes('DEAN');
+  const userHasHodRole = isHodUser(session.user) || effectiveRoles.includes('HOD');
+  const userHasCoordinatorRole = effectiveRoles.includes('COORDINATOR');
+  const userHasItAdminRole = effectiveRoles.includes('IT_ADMIN');
+  const userHasSuperAdminRole = effectiveRoles.includes('SUPER_ADMIN');
+  const userHasAccountantRole = effectiveRoles.includes('ACCOUNTANT');
+
   const isSuperAdminUser =
     !session.isSimulating &&
     !session.user?.isSimulation &&
-    (currentRole === 'SUPER_ADMIN' || session.isSuperAdmin);
+    (currentRole === 'SUPER_ADMIN' || userHasSuperAdminRole || session.isSuperAdmin);
 
   // Strictly mutually-exclusive active key calculation based on pathname:
   // Guarantees ONLY ONE link in the entire sidebar is highlighted in burgundy at a time.
@@ -234,12 +252,12 @@ export function Sidebar({
   };
 
   const isActingCoverageActive =
-    currentRole === 'COORDINATOR' &&
+    (userHasCoordinatorRole || currentRole === 'COORDINATOR') &&
     sysSettings?.acting_dean_coverage_enabled === true &&
     Array.isArray(sysSettings?.acting_dean_covered_faculty_ids) &&
     sysSettings.acting_dean_covered_faculty_ids.length > 0;
 
-  // Role-isolated main portals list
+  // Role-isolated main portals list (supports dual DEAN + HOD additive navigation)
   let mainPortals: Array<{
     key: string;
     label: string;
@@ -250,18 +268,40 @@ export function Sidebar({
     badge?: string;
   }> = [];
 
-  if (currentRole === 'ACCOUNTANT') {
+  if (userHasAccountantRole && !userHasDeanRole && !userHasHodRole && !userHasCoordinatorRole) {
     mainPortals = [];
-  } else if (currentRole === 'DEAN') {
+  } else if (userHasDeanRole || userHasHodRole) {
     mainPortals = [
-      {
-        key: 'dean-approvals',
-        label: 'Dean Approvals Queue',
-        href: '/dean/requests',
-        icon: Award,
-        active: singleActiveKey === 'dean-approvals',
-        badge: 'DEAN',
-      },
+      ...(userHasDeanRole
+        ? [
+            {
+              key: 'dean-approvals',
+              label: 'Dean Approvals',
+              href: '/dean/requests',
+              icon: Award,
+              active: singleActiveKey === 'dean-approvals',
+              badge: 'DEAN',
+            },
+          ]
+        : []),
+      ...(userHasHodRole
+        ? [
+            {
+              key: 'hod',
+              label: 'Department (HoD)',
+              href: '/hod',
+              icon: Users,
+              active: singleActiveKey === 'hod',
+            },
+            {
+              key: 'hod-requests',
+              label: 'Submissions Outbox',
+              href: '/hod/requests',
+              icon: FileCheck2,
+              active: singleActiveKey === 'hod-requests',
+            },
+          ]
+        : []),
       {
         key: 'teacher',
         label: 'Teaching Portal',
@@ -269,52 +309,7 @@ export function Sidebar({
         icon: GraduationCap,
         active: singleActiveKey === 'teacher',
       },
-    ];
-  } else if (currentRole === 'TEACHER' || currentRole === 'VICE_DEAN') {
-    mainPortals = [
-      {
-        key: 'teacher',
-        label: currentRole === 'VICE_DEAN' ? 'Vice Dean Portal' : 'Teacher Portal',
-        href: '/teacher',
-        icon: GraduationCap,
-        active: singleActiveKey === 'teacher',
-      },
-    ];
-  } else if (currentRole === 'IT_ADMIN') {
-    mainPortals = [
-      {
-        key: 'roles',
-        label: 'IT Admin',
-        href: '/admin/roles',
-        icon: Users,
-        active: singleActiveKey === 'superadmin' || singleActiveKey === 'roles',
-        badge: 'IT',
-      },
-    ];
-  } else if (currentRole === 'HOD') {
-    mainPortals = [
-      {
-        key: 'hod',
-        label: 'Department (HoD)',
-        href: '/hod',
-        icon: Users,
-        active: singleActiveKey === 'hod',
-      },
-      {
-        key: 'hod-requests',
-        label: 'Submissions Outbox',
-        href: '/hod/requests',
-        icon: FileCheck2,
-        active: singleActiveKey === 'hod-requests',
-      },
-      {
-        key: 'teacher',
-        label: 'Teaching Portal',
-        href: '/teacher',
-        icon: GraduationCap,
-        active: singleActiveKey === 'teacher',
-      },
-      ...(canManageStructure
+      ...(userHasHodRole && canManageStructure
         ? [
             {
               key: 'structure',
@@ -326,7 +321,28 @@ export function Sidebar({
           ]
         : []),
     ];
-  } else if (currentRole === 'COORDINATOR') {
+  } else if (currentRole === 'TEACHER' || currentRole === 'VICE_DEAN') {
+    mainPortals = [
+      {
+        key: 'teacher',
+        label: currentRole === 'VICE_DEAN' ? 'Vice Dean Portal' : 'Teacher Portal',
+        href: '/teacher',
+        icon: GraduationCap,
+        active: singleActiveKey === 'teacher',
+      },
+    ];
+  } else if (userHasItAdminRole || currentRole === 'IT_ADMIN') {
+    mainPortals = [
+      {
+        key: 'roles',
+        label: 'IT Admin',
+        href: '/admin/roles',
+        icon: Users,
+        active: singleActiveKey === 'superadmin' || singleActiveKey === 'roles',
+        badge: 'IT',
+      },
+    ];
+  } else if (userHasCoordinatorRole || currentRole === 'COORDINATOR') {
     mainPortals = [
       {
         key: 'coordinator',
@@ -462,7 +478,7 @@ export function Sidebar({
   }
 
   const managementSystem = [
-    ...(canManageRoles && currentRole !== 'SUPER_ADMIN' && currentRole !== 'IT_ADMIN'
+    ...(canManageRoles && !userHasSuperAdminRole && !userHasItAdminRole
       ? [
           {
             key: 'roles',
@@ -506,7 +522,7 @@ export function Sidebar({
           },
         ]
       : []),
-    ...(canManageStructure && currentRole !== 'HOD'
+    ...(canManageStructure && !userHasHodRole
       ? [
           {
             key: 'structure',
@@ -517,11 +533,11 @@ export function Sidebar({
           },
         ]
       : []),
-    ...(isSuperAdminUser || currentRole === 'SUPER_ADMIN' || currentRole === 'IT_ADMIN'
+    ...((isSuperAdminUser || userHasSuperAdminRole || userHasItAdminRole) && !mainPortals.some((p) => p.key === 'dean-approvals')
       ? [
           {
             key: 'dean-approvals',
-            label: 'Dean Approvals Queue',
+            label: 'Dean Approvals',
             href: '/dean/requests',
             icon: Award,
             active: singleActiveKey === 'dean-approvals',
@@ -659,16 +675,6 @@ export function Sidebar({
                             <Icon className={`w-5 h-5 shrink-0 ${item.active ? 'text-white' : 'text-slate-500'}`} />
                           </button>
                         )}
-                        {item.key === 'teacher' && item.active && onDownloadSlip && (
-                          <button
-                            type="button"
-                            onClick={onDownloadSlip}
-                            title="Download Monthly Slip"
-                            className="w-full flex items-center justify-center p-2 rounded-xl text-slate-500 hover:text-[#540225] hover:bg-[#eff4ff] transition-all cursor-pointer"
-                          >
-                            <Download className="w-4 h-4" />
-                          </button>
-                        )}
                       </div>
                     );
                   }
@@ -725,19 +731,6 @@ export function Sidebar({
                         >
                           {expandedContent}
                         </button>
-                      )}
-
-                      {item.key === 'teacher' && item.active && onDownloadSlip && (
-                        <div className="ml-3 pl-3 border-l-2 border-[#540225]/20 space-y-1 mt-1.5 mb-2">
-                          <button
-                            type="button"
-                            onClick={onDownloadSlip}
-                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-[#540225] hover:bg-[#eff4ff] transition-all cursor-pointer text-left"
-                          >
-                            <Download className="w-3.5 h-3.5 shrink-0 text-slate-500" />
-                            <span className="truncate">Download Monthly Slip</span>
-                          </button>
-                        </div>
                       )}
                     </div>
                   );
@@ -929,22 +922,6 @@ export function Sidebar({
                         >
                           {itemContent}
                         </button>
-                      )}
-
-                      {item.key === 'teacher' && item.active && onDownloadSlip && (
-                        <div className="ml-3 pl-3 border-l-2 border-[#540225]/20 space-y-1 mt-1.5 mb-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              closeMobile();
-                              onDownloadSlip();
-                            }}
-                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-slate-600 hover:text-[#540225] hover:bg-[#eff4ff] transition-all cursor-pointer text-left"
-                          >
-                            <Download className="w-3.5 h-3.5 shrink-0 text-slate-500" />
-                            <span className="truncate">Download Monthly Slip</span>
-                          </button>
-                        </div>
                       )}
                     </div>
                   );

@@ -21,6 +21,8 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { Timesheet } from '@/types/database';
+import { isDeanUser, isDualDeanHod } from '@/lib/utils/roles';
+import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 
 interface TimesheetDetailsModalProps {
   timesheet: Timesheet | null;
@@ -44,6 +46,25 @@ export function TimesheetDetailsModal({
   const initials = teacher?.name
     ? teacher.name.split(' ').map((n) => n[0]).join('').slice(0, 2)
     : 'FA';
+
+  const isSelfSubmission = Boolean(
+    timesheet.submitted_by_id &&
+      timesheet.teacher_id &&
+      timesheet.submitted_by_id === timesheet.teacher_id
+  );
+  const isDeanHodSelfSubmission = Boolean(
+    timesheet.dean_endorsement_note?.includes('Dean/HoD Self-Submission') ||
+      (isSelfSubmission &&
+        (isDualDeanHod(submitter) ||
+          isDeanUser(submitter) ||
+          isDualDeanHod(teacher) ||
+          (timesheet.status === 'PENDING_COORDINATOR' && !timesheet.dean_approved_by && !timesheet.dean_approved_at)))
+  );
+  const isAutoEndorsedDean = Boolean(
+    !isDeanHodSelfSubmission &&
+      (timesheet.dean_endorsement_note?.includes('Auto-endorsed') ||
+        (timesheet.dean_approved_by && timesheet.submitted_by_id && timesheet.dean_approved_by === timesheet.submitted_by_id && !isSelfSubmission))
+  );
 
   const isPending =
     timesheet.status === 'PENDING' ||
@@ -73,6 +94,7 @@ export function TimesheetDetailsModal({
       return 'FINAL APPROVAL STATUS';
     }
     if (status === 'PAID') return 'DISBURSAL STATUS';
+    if (status === 'EXPIRED') return 'BILLING CYCLE CUTOFF STATUS';
     return 'WORKFLOW REVIEW STATUS';
   })();
 
@@ -87,9 +109,23 @@ export function TimesheetDetailsModal({
         );
       case 'PENDING_COORDINATOR':
         return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-900 text-xs font-bold border border-blue-200 shadow-2xs">
-            <span className="w-2 h-2 rounded-full bg-blue-500" />
-            Endorsed by Dean • Pending Coordinator
+          <span
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border shadow-2xs ${
+              isDeanHodSelfSubmission
+                ? 'bg-purple-50 text-purple-900 border-purple-200'
+                : 'bg-blue-50 text-blue-900 border-blue-200'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                isDeanHodSelfSubmission ? 'bg-purple-600' : 'bg-blue-500'
+              }`}
+            />
+            {isDeanHodSelfSubmission
+              ? 'Dean/HoD Self-Submission • Pending Coord.'
+              : isAutoEndorsedDean
+              ? 'Auto-Endorsed (Faculty Dean) • Pending Coord.'
+              : 'Endorsed by Dean • Pending Coordinator'}
           </span>
         );
       case 'PENDING':
@@ -126,6 +162,10 @@ export function TimesheetDetailsModal({
             <CheckCheck className="w-4 h-4 text-indigo-600" />
             Paid / Finalized by Finance
           </span>
+        );
+      case 'EXPIRED':
+        return (
+          <ExpiredStatusBadge title={timesheet.expiration_reason || undefined} />
         );
       default:
         return (
@@ -213,12 +253,24 @@ export function TimesheetDetailsModal({
           )}
 
           {/* Stage 1 Dean Endorsement Indicator if completed */}
+          {isDeanHodSelfSubmission && (
+            <div className="p-3 rounded-xl bg-purple-50/80 border border-purple-200 text-xs text-purple-900 space-y-1">
+              <span className="font-bold block">
+                Dean/HoD Self-Submission: Stage 1 Skipped
+              </span>
+              <span className="text-[11px] text-purple-800 block leading-snug">
+                Stage 1 Dean endorsement was bypassed so the Academic Coordinator reviews this self-submitted claim directly.
+              </span>
+            </div>
+          )}
           {(timesheet.dean_approved_at || timesheet.dean_approved_by) && timesheet.status !== 'REJECTED' && (
             <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 flex items-center justify-between text-xs text-blue-900">
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
                 <span className="font-semibold">
-                  Stage 1: Faculty Dean Endorsed
+                  {isAutoEndorsedDean
+                    ? 'Auto-endorsed (Submitter is Faculty Dean)'
+                    : timesheet.dean_endorsement_note || 'Stage 1: Faculty Dean Endorsed'}
                 </span>
               </div>
               <span className="text-[11px] text-blue-700 font-mono">
@@ -295,6 +347,30 @@ export function TimesheetDetailsModal({
             </div>
 
             <div className="grid grid-cols-2 gap-4 text-xs">
+              {(() => {
+                const rawActivity = timesheet.course_activity || '';
+                const code = (timesheet.course_code || '').trim().toUpperCase();
+                const stageMatch = rawActivity.match(/\((Stage\s*\d+|Postgraduate[^)]*)\)/i);
+                const courseTitleClean =
+                  rawActivity
+                    .replace(new RegExp(`^${code}:?\\s*`, 'i'), '')
+                    .replace(/\s*\((?:Stage\s*\d+|Postgraduate[^)]*)\)\s*/gi, '')
+                    .trim() || timesheet.session_type || 'Instructional Course';
+
+                return (
+                  <>
+                    <div className="space-y-0.5">
+                      <span className="text-slate-400 font-medium">Course Title:</span>
+                      <p className="font-semibold text-slate-800">{courseTitleClean}</p>
+                    </div>
+                    <div className="space-y-0.5">
+                      <span className="text-slate-400 font-medium">Academic Stage:</span>
+                      <p className="font-semibold text-slate-800">{stageMatch ? stageMatch[1] : 'Not specified'}</p>
+                    </div>
+                  </>
+                );
+              })()}
+
               <div className="space-y-0.5">
                 <span className="text-slate-400 font-medium">Session Type:</span>
                 <p className="font-semibold text-slate-800">
@@ -343,6 +419,25 @@ export function TimesheetDetailsModal({
                     Note: Stage 1 Dean endorsement was completed prior to Stage 2 Coordinator rejection.
                   </div>
                 )}
+            </div>
+          )}
+
+          {/* Expired (Cycle Closed) Neutral Info Banner */}
+          {timesheet.status === 'EXPIRED' && (
+            <div className="p-3.5 rounded-xl bg-slate-100/90 border border-slate-300 space-y-1">
+              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-700 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-slate-500" />
+                Expired (Cycle Closed) &bull; Actions Locked
+              </span>
+              <p className="text-xs text-slate-700 font-medium leading-relaxed">
+                {timesheet.expiration_reason ||
+                  'This claim expired because its billing cycle closed prior to final approval and cannot be resubmitted or rolled over into the new cycle.'}
+              </p>
+              {timesheet.expired_at && (
+                <div className="pt-1 text-[10px] text-slate-500 font-mono">
+                  Closed on {new Date(timesheet.expired_at).toLocaleString()}
+                </div>
+              )}
             </div>
           )}
 

@@ -195,7 +195,7 @@ export default function ReportsPage() {
   const { user, role, isSuperAdmin, hasPermission, activeViewLabel } = useSession();
   const activeRole = role || 'TEACHER';
 
-  // Security check: Super Admin, IT Admin, Coordinator, Accountant, HoD or can_export_payroll
+  // Security check: Super Admin, IT Admin, Coordinator, Accountant, HoD (including Dual Dean+HoD) or can_export_payroll
   const isAuthorized =
     isSuperAdmin ||
     activeRole === 'SUPER_ADMIN' ||
@@ -203,6 +203,7 @@ export default function ReportsPage() {
     activeRole === 'COORDINATOR' ||
     activeRole === 'ACCOUNTANT' ||
     activeRole === 'HOD' ||
+    (Array.isArray(user?.roles) && user.roles.includes('HOD')) ||
     hasPermission?.('can_export_payroll') ||
     user?.custom_permissions?.['can_export_payroll'] === true ||
     user?.custom_permissions?.['can_view_reports'] === true;

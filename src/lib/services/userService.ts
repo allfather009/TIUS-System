@@ -4,6 +4,7 @@ import { getPayrollSettings } from './payrollSettingsService';
 import { getSystemSettings } from './systemSettingsService';
 import { getAcademicRates, getRateForTitle, getRateIqdForTitle } from './rateService';
 import { recordAuditLog, resolveClientActor } from './auditService';
+import { getEffectiveRoles, hasRole, normalizeRolesArray, resolveCanonicalPrimaryRole } from '@/lib/utils/roles';
 
 const STORAGE_USERS_KEY = 'tius_local_users_v2';
 
@@ -34,16 +35,50 @@ export async function getUsers(): Promise<UniversityUser[]> {
 
   try {
     const supabase = createClient();
-    const { data, error } = await supabase
-      .from('users')
-      .select('*, department:departments(*)')
-      .order('created_at', { ascending: false });
+    const [{ data, error }, { data: faculties }, { data: deptHeads }] = await Promise.all([
+      supabase
+        .from('users')
+        .select('*, department:departments(*)')
+        .order('created_at', { ascending: false }),
+      supabase.from('faculties').select('id, dean_user_id').not('dean_user_id', 'is', null),
+      supabase.from('department_heads').select('user_id, department_id'),
+    ]);
 
     if (!error && data) {
-      const mapped = data.map((u: Record<string, unknown>) => ({
-        ...u,
-        department: u.department || (u.department_id ? deptMap.get(u.department_id as string) : null),
-      })) as UniversityUser[];
+      const facByDean = new Map<string, string>();
+      (faculties || []).forEach((f: { id: string; dean_user_id: string | null }) => {
+        if (f.dean_user_id) facByDean.set(f.dean_user_id, f.id);
+      });
+
+      const dhByUser = new Map<string, string[]>();
+      (deptHeads || []).forEach((dh: { user_id: string; department_id: string }) => {
+        const list = dhByUser.get(dh.user_id) || [];
+        if (dh.department_id && !list.includes(dh.department_id)) list.push(dh.department_id);
+        dhByUser.set(dh.user_id, list);
+      });
+
+      const mapped = data.map((u: Record<string, unknown>) => {
+        const uid = String(u.id || '');
+        const managedFacultyId = (u.managed_faculty_id as string | null) || facByDean.get(uid) || null;
+        const dhIds = dhByUser.get(uid) || [];
+        const existingManaged = Array.isArray(u.managed_department_ids) ? (u.managed_department_ids as string[]) : [];
+        const managedDeptIds = Array.from(new Set([...existingManaged, ...dhIds].filter(Boolean)));
+
+        const effectiveRoles = getEffectiveRoles({
+          role: u.role as UserRole,
+          roles: u.roles as UserRole[] | undefined,
+          managed_faculty_id: managedFacultyId,
+          managed_department_ids: managedDeptIds,
+        });
+
+        return {
+          ...u,
+          managed_faculty_id: managedFacultyId,
+          managed_department_ids: managedDeptIds,
+          roles: effectiveRoles,
+          department: u.department || (u.department_id ? deptMap.get(u.department_id as string) : null),
+        };
+      }) as UniversityUser[];
       if (typeof window !== 'undefined') {
         try {
           localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(mapped));
@@ -69,37 +104,82 @@ export async function updateUserRole(
   managedDepartmentIds?: string[] | null,
   maxWeeklyHours?: number | null,
   actor?: { id?: string | null; name?: string; role?: string; email?: string | null },
-  managedFacultyId?: string | null
+  managedFacultyId?: string | null,
+  roles?: UserRole[] | null
 ): Promise<{ success: boolean; error?: string; user?: UniversityUser }> {
+  const normalizedRoles = normalizeRolesArray(role, roles);
+  const canonicalRole = resolveCanonicalPrimaryRole(normalizedRoles);
+  const hasHod = normalizedRoles.includes('HOD');
+  const hasDean = normalizedRoles.includes('DEAN');
+
+  // Resolve primary department_id: if departmentIds is provided, default to first department
+  let resolvedDeptId =
+    departmentId !== undefined
+      ? departmentId
+      : departmentIds && departmentIds.length > 0
+        ? departmentIds[0]
+        : null;
+
+  // Enforce 2-department limit for HoD and clear managed_department_ids for non-HoD
+  let resolvedManagedIds: string[] = [];
+  if (hasHod) {
+    const rawManaged =
+      managedDepartmentIds !== undefined && managedDepartmentIds !== null
+        ? managedDepartmentIds
+        : departmentIds && departmentIds.length > 0
+          ? departmentIds
+          : resolvedDeptId
+            ? [resolvedDeptId]
+            : [];
+    resolvedManagedIds = Array.from(new Set(rawManaged.filter(Boolean))).slice(0, 2);
+    if (!resolvedDeptId && resolvedManagedIds.length > 0) {
+      resolvedDeptId = resolvedManagedIds[0];
+    }
+  }
+
+  const resolvedFacultyId = hasDean ? (managedFacultyId || null) : null;
+  const resolvedDeptIds = hasHod ? resolvedManagedIds : (resolvedDeptId ? [resolvedDeptId] : []);
+
+  // 1. Try server admin API first for atomic multi-table sync & server audit logging
+  if (typeof window !== 'undefined') {
+    try {
+      const apiRes = await fetch('/api/admin/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          role: canonicalRole,
+          roles: normalizedRoles,
+          department_id: resolvedDeptId,
+          department_ids: resolvedDeptIds,
+          departments: departmentNames,
+          managed_department_ids: resolvedManagedIds,
+          managed_faculty_id: hasDean ? managedFacultyId : null,
+          academic_title: academicTitle,
+          hourly_rate: hourlyRate,
+          max_weekly_hours: maxWeeklyHours,
+        }),
+      });
+      if (apiRes.ok) {
+        const json = await apiRes.json();
+        if (json.success && json.data) {
+          const updatedUser: UniversityUser = {
+            ...json.data,
+            roles: normalizedRoles,
+            managed_department_ids: resolvedManagedIds,
+            managed_faculty_id: json.data.managed_faculty_id ?? resolvedFacultyId,
+          };
+          updateLocalUser(updatedUser);
+          return { success: true, user: updatedUser };
+        }
+      }
+    } catch (apiErr) {
+      console.warn('[userService] /api/admin/users PATCH fallback to direct Supabase:', apiErr);
+    }
+  }
+
   try {
     const supabase = createClient();
-
-    // Resolve primary department_id: if departmentIds is provided, default to first department
-    let resolvedDeptId =
-      departmentId !== undefined
-        ? departmentId
-        : departmentIds && departmentIds.length > 0
-          ? departmentIds[0]
-          : null;
-
-    // Enforce 2-department limit for HoD and clear managed_department_ids for non-HoD
-    let resolvedManagedIds: string[] = [];
-    if (role === 'HOD') {
-      const rawManaged =
-        managedDepartmentIds !== undefined && managedDepartmentIds !== null
-          ? managedDepartmentIds
-          : departmentIds && departmentIds.length > 0
-            ? departmentIds
-            : resolvedDeptId
-              ? [resolvedDeptId]
-              : [];
-      resolvedManagedIds = rawManaged.slice(0, 2);
-      if (!resolvedDeptId && resolvedManagedIds.length > 0) {
-        resolvedDeptId = resolvedManagedIds[0];
-      }
-    } else {
-      resolvedManagedIds = [];
-    }
 
     // 1. Fetch current row (old_values) before updating
     const { data: oldUser } = await supabase
@@ -109,13 +189,14 @@ export async function updateUserRole(
       .maybeSingle();
 
     const updatePayload: Record<string, unknown> = {
-      role,
+      role: canonicalRole,
+      roles: normalizedRoles,
       department_id: resolvedDeptId,
       managed_department_ids: resolvedManagedIds,
       updated_at: new Date().toISOString(),
     };
 
-    if (role === 'DEAN') {
+    if (hasDean) {
       if (managedFacultyId !== undefined) {
         updatePayload.managed_faculty_id = managedFacultyId;
       }
@@ -123,7 +204,7 @@ export async function updateUserRole(
       updatePayload.managed_faculty_id = null;
     }
 
-    if (role === 'HOD') {
+    if (hasHod) {
       updatePayload.department_ids = resolvedManagedIds;
     } else if (departmentIds !== undefined) {
       updatePayload.department_ids = resolvedDeptId ? [resolvedDeptId] : [];
@@ -151,8 +232,31 @@ export async function updateUserRole(
       .maybeSingle();
 
     if (!error && data) {
+      // Sync department_heads
+      if (!hasHod || resolvedManagedIds.length === 0) {
+        await supabase.from('department_heads').delete().eq('user_id', userId);
+      } else {
+        await supabase
+          .from('department_heads')
+          .delete()
+          .eq('user_id', userId)
+          .not('department_id', 'in', `(${resolvedManagedIds.join(',')})`);
+        for (const deptId of resolvedManagedIds) {
+          await supabase
+            .from('department_heads')
+            .upsert({ department_id: deptId, user_id: userId }, { onConflict: 'department_id,user_id' });
+        }
+      }
+
       // Sync faculties.dean_user_id
-      if (role === 'DEAN' && managedFacultyId) {
+      if (!hasDean) {
+        await supabase.from('faculties').update({ dean_user_id: null }).eq('dean_user_id', userId);
+      } else if (managedFacultyId) {
+        await supabase
+          .from('faculties')
+          .update({ dean_user_id: null })
+          .eq('dean_user_id', userId)
+          .neq('id', managedFacultyId);
         await supabase.from('faculties').update({ dean_user_id: userId }).eq('id', managedFacultyId);
       }
       // update local mirror
@@ -160,8 +264,10 @@ export async function updateUserRole(
 
       // Compute exact diff summary
       const diffParts: string[] = [];
-      if (oldUser && oldUser.role !== role) {
-        diffParts.push(`Role: ${oldUser.role} → ${role}`);
+      const oldRolesStr = oldUser ? getEffectiveRoles(oldUser).join(' + ') : '';
+      const newRolesStr = normalizedRoles.join(' + ');
+      if (oldUser && oldRolesStr !== newRolesStr) {
+        diffParts.push(`Role: ${oldRolesStr} → ${newRolesStr}`);
       }
       if (
         maxWeeklyHours !== undefined &&
@@ -194,7 +300,7 @@ export async function updateUserRole(
       const diffSummary =
         diffParts.length > 0
           ? diffParts.join(' | ')
-          : `Role: ${role} | Cap: ${maxWeeklyHours ?? data.max_weekly_hours ?? 8}h/wk`;
+          : `Role: ${newRolesStr} | Cap: ${maxWeeklyHours ?? data.max_weekly_hours ?? 8}h/wk`;
 
       // Record governance update to audit trail with real logged-in actor
       const resolvedActor = resolveClientActor(actor);
@@ -212,6 +318,7 @@ export async function updateUserRole(
         summary: diffSummary,
         old_values: {
           role: oldUser?.role,
+          roles: oldUser?.roles,
           max_weekly_hours: oldUser?.max_weekly_hours,
           academic_title: oldUser?.academic_title,
           department_id: oldUser?.department_id,
@@ -219,6 +326,7 @@ export async function updateUserRole(
         },
         new_values: {
           role: data.role,
+          roles: data.roles || normalizedRoles,
           max_weekly_hours: data.max_weekly_hours,
           academic_title: data.academic_title,
           department_id: data.department_id,
@@ -241,28 +349,6 @@ export async function updateUserRole(
   if (typeof window !== 'undefined') {
     const currentUsers = await getUsers();
     const depts = await getDepartments();
-    let resolvedDeptId =
-      departmentId !== undefined
-        ? departmentId
-        : departmentIds && departmentIds.length > 0
-          ? departmentIds[0]
-          : null;
-
-    let resolvedManagedIds: string[] = [];
-    if (role === 'HOD') {
-      const rawManaged =
-        managedDepartmentIds !== undefined && managedDepartmentIds !== null
-          ? managedDepartmentIds
-          : departmentIds && departmentIds.length > 0
-            ? departmentIds
-            : resolvedDeptId
-              ? [resolvedDeptId]
-              : [];
-      resolvedManagedIds = rawManaged.slice(0, 2);
-      if (!resolvedDeptId && resolvedManagedIds.length > 0) {
-        resolvedDeptId = resolvedManagedIds[0];
-      }
-    }
 
     const targetDept = resolvedDeptId ? depts.find((d) => d.id === resolvedDeptId) : null;
 
@@ -270,10 +356,12 @@ export async function updateUserRole(
       if (u.id === userId) {
         return {
           ...u,
-          role,
+          role: canonicalRole,
+          roles: normalizedRoles,
           department_id: resolvedDeptId,
           managed_department_ids: resolvedManagedIds,
-          department_ids: role === 'HOD' ? resolvedManagedIds : (resolvedDeptId ? [resolvedDeptId] : []),
+          managed_faculty_id: hasDean ? (managedFacultyId ?? u.managed_faculty_id ?? null) : null,
+          department_ids: hasHod ? resolvedManagedIds : (resolvedDeptId ? [resolvedDeptId] : []),
           departments: departmentNames !== undefined ? (departmentNames || []) : (u.departments || []),
           department: resolvedDeptId !== undefined ? targetDept : u.department,
           academic_title: academicTitle !== undefined ? (academicTitle || null) : (u.academic_title ?? null),
@@ -365,6 +453,7 @@ export async function createSingleUser(
 
   const newUser: UniversityUser = {
     ...userData,
+    roles: userData.roles && userData.roles.length > 0 ? userData.roles : [userData.role],
     id: newId,
     hourly_rate: userData.hourly_rate || 35.0,
     is_active: userData.is_active ?? true,
@@ -693,11 +782,11 @@ export function getMetrics(
   sys?: { exchangeRate: number; baseCurrency?: 'USD' | 'IQD' },
   kpis?: { totalHours?: number; estimatedCostUSD?: number; estimatedCostIQD?: number }
 ): DashboardMetrics {
-  const staff = users.filter((u) => u.role !== 'SUPER_ADMIN');
-  const coordinators = staff.filter((u) => u.role === 'COORDINATOR').length;
-  const hods = staff.filter((u) => u.role === 'HOD').length;
-  const accountants = staff.filter((u) => u.role === 'ACCOUNTANT').length;
-  const teachers = staff.filter((u) => u.role === 'TEACHER').length;
+  const staff = users.filter((u) => !hasRole(u, 'SUPER_ADMIN'));
+  const coordinators = staff.filter((u) => hasRole(u, 'COORDINATOR')).length;
+  const hods = staff.filter((u) => hasRole(u, 'HOD')).length;
+  const accountants = staff.filter((u) => hasRole(u, 'ACCOUNTANT')).length;
+  const teachers = staff.filter((u) => hasRole(u, 'TEACHER')).length;
 
   return {
     ...EMPTY_DASHBOARD_METRICS,
@@ -825,16 +914,21 @@ export async function getUniversityKpiMetrics(
 
 function isTimesheetInActiveCycle(
   ts: Record<string, unknown>,
-  payrollSettings: { id?: string; start_date?: string; end_date?: string } | null
+  payrollSettings: { id?: string; active_cycle_id?: string | null; start_date?: string; end_date?: string } | null
 ): boolean {
   if (!payrollSettings) return true;
 
-  // Match either active cycle_id
+  // Match strictly via active billing_cycle_id when both sides carry it
+  if (payrollSettings.active_cycle_id && ts.billing_cycle_id) {
+    return String(ts.billing_cycle_id) === String(payrollSettings.active_cycle_id);
+  }
+
+  // Fallback legacy cycle_id check
   if (payrollSettings.id && ts.cycle_id && String(ts.cycle_id) === String(payrollSettings.id)) {
     return true;
   }
 
-  // Or filter where the log's date falls between active cycle's start_date and end_date
+  // Fallback date filter for legacy rows without billing_cycle_id
   if (ts.date) {
     const logDate = String(ts.date).split('T')[0];
     const startDate = payrollSettings.start_date ? String(payrollSettings.start_date).split('T')[0] : '';
@@ -888,15 +982,29 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
       academic_title: userRec.academic_title || 'Lecturer',
     } as UniversityUser;
 
-    // 2. Fetch department HoD
+    // 2. Fetch department HoD (supports dual Dean+HoD and department_heads links)
     let departmentHod = EMPTY_TEACHER_PORTAL_DATA.departmentHod;
     if (userRec.department_id) {
-      const { data: hodUser } = await supabase
-        .from('users')
-        .select('name, academic_title, email')
+      let hodUser: { name: string; academic_title?: string | null; email: string } | null = null;
+      const { data: dhRow } = await supabase
+        .from('department_heads')
+        .select('user:users!department_heads_user_id_fkey(name, academic_title, email)')
         .eq('department_id', userRec.department_id)
-        .eq('role', 'HOD')
+        .limit(1)
         .maybeSingle();
+
+      if (dhRow && (dhRow as any).user) {
+        hodUser = (dhRow as any).user;
+      } else {
+        const { data: legacyHod } = await supabase
+          .from('users')
+          .select('name, academic_title, email')
+          .eq('department_id', userRec.department_id)
+          .or('role.eq.HOD,roles.cs.{HOD}')
+          .limit(1)
+          .maybeSingle();
+        hodUser = legacyHod;
+      }
 
       if (hodUser) {
         departmentHod = {
@@ -908,40 +1016,74 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
       }
     }
 
-    // 3. Fetch personal timesheets for this faculty beneficiary strictly
-    const { data: timesheets, error } = await supabase
-      .from('timesheets')
-      .select(`
-        *,
-        submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, academic_title),
-        dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title),
-        department_rel:departments(id, name, code)
-      `)
-      .eq('teacher_id', userRec.id)
-      .order('created_at', { ascending: false })
-      .order('date', { ascending: false });
+    // 3. Fetch personal timesheets for this faculty beneficiary strictly + course catalog for clean titles/stages
+    const [{ data: timesheets, error }, { data: coursesCatalog }] = await Promise.all([
+      supabase
+        .from('timesheets')
+        .select(`
+          *,
+          submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, roles, managed_faculty_id, academic_title),
+          dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, roles, academic_title),
+          department_rel:departments(id, name, code)
+        `)
+        .eq('teacher_id', userRec.id)
+        .order('created_at', { ascending: false })
+        .order('date', { ascending: false }),
+      supabase
+        .from('courses')
+        .select('code, course_code, name, course_name, stage:stages(name, level)'),
+    ]);
+
+    const courseCatalogMap = new Map<string, { title: string; stage?: string }>();
+    (coursesCatalog || []).forEach((c: Record<string, unknown>) => {
+      const codeKey = String(c.code || c.course_code || '').trim().toUpperCase();
+      const titleVal = String(c.course_name || c.name || '').trim();
+      const stageRel = c.stage as { name?: string; level?: number } | null;
+      const stageLabel = stageRel?.name || (stageRel?.level ? `Stage ${stageRel.level}` : '');
+      if (codeKey && titleVal) {
+        courseCatalogMap.set(codeKey, { title: titleVal, stage: stageLabel || undefined });
+      }
+    });
 
     if (!error && timesheets && timesheets.length > 0) {
       const mappedLogs = timesheets.map((ts: Record<string, unknown>, idx: number) => {
         const rawStatus = String(ts.status || 'PENDING').toUpperCase();
-        let status: 'APPROVED' | 'PENDING' | 'PENDING_HOD_APPROVAL' | 'REJECTED' = 'PENDING';
+        let status: 'APPROVED' | 'PENDING' | 'PENDING_HOD_APPROVAL' | 'REJECTED' | 'EXPIRED' = 'PENDING';
         if (rawStatus === 'APPROVED' || rawStatus === 'PAID') status = 'APPROVED';
         else if (rawStatus === 'REJECTED') status = 'REJECTED';
+        else if (rawStatus === 'EXPIRED') status = 'EXPIRED';
         else status = 'PENDING';
 
-        const submitterObj = ts.submitted_by as { name?: string } | null;
-        const deanApproverObj = ts.dean_approver as { name?: string } | null;
-        const deptRelObj = ts.department_rel as { name?: string } | null;
+        const submitterObj = ts.submitted_by as {
+          id?: string;
+          name?: string;
+          email?: string;
+          role?: string;
+          roles?: string[];
+          managed_faculty_id?: string | null;
+          academic_title?: string | null;
+        } | null;
+        const deanApproverObj = ts.dean_approver as {
+          id?: string;
+          name?: string;
+          email?: string;
+          role?: string;
+          roles?: string[];
+          academic_title?: string | null;
+        } | null;
+        const deptRelObj = ts.department_rel as { id?: string; name?: string } | null;
         const submittedByName = submitterObj?.name || departmentHod.name || 'Head of Department';
         const endorsedByDeanName = deanApproverObj?.name || (ts.dean_approved_by ? 'Faculty Dean' : undefined);
         const approvedByName = 'Academic Coordinator';
         const departmentName = deptRelObj?.name || (ts.department as string) || userRec.department?.name || 'Department of Academic Studies';
 
-        // Extract rejection note if present
-        let rejectionReason: string | undefined = undefined;
-        if (status === 'REJECTED' && ts.notes) {
+        // Resolve rejection feedback (prefer explicit rejection_reason column, fallback to legacy bracket notes)
+        let rejectionReason: string | undefined = ts.rejection_reason
+          ? String(ts.rejection_reason).trim() || undefined
+          : undefined;
+        if (!rejectionReason && status === 'REJECTED' && ts.notes) {
           const notesStr = String(ts.notes);
-          const match = notesStr.match(/\[Rejected by Coordinator:\s*([^\]]+)\]/i);
+          const match = notesStr.match(/\[Rejected by (?:Coordinator|Dean|HoD):\s*([^\]]+)\]/i);
           if (match) {
             rejectionReason = match[1].trim();
           } else if (notesStr.toLowerCase().includes('reject')) {
@@ -949,8 +1091,29 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
           }
         }
 
+        const codeKey = String(ts.course_code || 'GEN').trim().toUpperCase();
+        const rawActivity = String(ts.course_activity || '').trim();
+        const matchedCourse = courseCatalogMap.get(codeKey);
+        const stageMatch = rawActivity.match(/\((Stage\s*\d+|Postgraduate[^)]*)\)/i);
+        const resolvedStage = stageMatch?.[1] || matchedCourse?.stage || undefined;
+
+        const cleanTitleFromActivity = rawActivity
+          ? rawActivity
+              .replace(new RegExp(`^${codeKey}:?\\s*`, 'i'), '')
+              .replace(/\s*\((?:Stage\s*\d+|Postgraduate[^)]*)\)\s*/gi, '')
+              .replace(/\s*[•\-]\s*(?:Cycle|Active\s+Cycle|(?:Fall|Spring|Summer)\s+Semester)[^\n]*/gi, '')
+              .trim()
+          : '';
+        const cleanCourseTitle = matchedCourse?.title || cleanTitleFromActivity || (ts.session_type as string) || 'Instructional Extra Session';
+        const resolvedCourseActivity =
+          rawActivity ||
+          `${codeKey}: ${cleanCourseTitle}${resolvedStage ? ` (${resolvedStage})` : ''}`;
+
         const rawNotes = (ts.notes as string) || '';
-        const cleanDeliverable = rawNotes.replace(/\[Rejected by Coordinator:[^\]]*\]/g, '').trim() ||
+        const cleanedNotes = rawNotes.replace(/\[Rejected by (?:Coordinator|Dean|HoD):[^\]]*\]/gi, '').trim();
+        const cleanDeliverable =
+          cleanCourseTitle ||
+          cleanedNotes ||
           (ts.session_type as string) ||
           'Instructional Extra Session';
 
@@ -958,18 +1121,57 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
           id: (ts.id as string) || `ts-${idx}`,
           date: new Date(ts.date as string).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
           dayAndTime: new Date(ts.date as string).toLocaleDateString('en-US', { weekday: 'long' }) + ', Session Completed',
-          courseCode: (ts.course_code as string) || 'GEN',
+          courseCode: codeKey || 'GEN',
           courseColor: (ts.course_code === 'IT204' ? 'amber' : ts.course_code === 'FYP-4' ? 'blue' : ts.course_code === 'EVAL' ? 'purple' : 'red') as 'red' | 'blue' | 'amber' | 'purple',
           deliverable: cleanDeliverable,
+          courseTitle: cleanCourseTitle,
+          courseStage: resolvedStage,
+          courseActivity: resolvedCourseActivity,
+          notes: cleanedNotes || null,
           duration: Number(ts.hours) || 0,
           durationFormatted: `${Number(ts.hours).toFixed(1)} hrs`,
           loggedByName: submittedByName,
           submissionRef: `#LOG-${9900 - idx * 15}`,
           status,
+          rawStatus,
+          teacherId: (ts.teacher_id as string) || userRec.id,
           departmentName,
+          departmentId: (ts.department_id as string) || deptRelObj?.id || userRec.department_id || null,
+          submittedById: (ts.submitted_by_id as string) || undefined,
           submittedByName,
+          submittedBy: submitterObj?.id
+            ? {
+                id: submitterObj.id,
+                name: submitterObj.name || submittedByName,
+                email: submitterObj.email || '',
+                role: submitterObj.role as any,
+                roles: submitterObj.roles as any,
+                managed_faculty_id: submitterObj.managed_faculty_id ?? null,
+                academic_title: submitterObj.academic_title ?? null,
+              }
+            : null,
+          endorsedByDeanName,
+          deanApprovedBy: (ts.dean_approved_by as string) || null,
+          deanApprovedAt: (ts.dean_approved_at as string) || null,
+          deanEndorsementNote: (ts.dean_endorsement_note as string) || null,
+          deanApprover: deanApproverObj?.id
+            ? {
+                id: deanApproverObj.id,
+                name: deanApproverObj.name || 'Faculty Dean',
+                email: deanApproverObj.email || '',
+                role: deanApproverObj.role as any,
+                roles: deanApproverObj.roles as any,
+                academic_title: deanApproverObj.academic_title ?? null,
+              }
+            : null,
+          approvedByName,
+          approvedAt: (ts.approved_at as string) || null,
           sessionType: (ts.session_type as string) || 'Instructional Extra Session',
           rejectionReason,
+          rejectedByRole: (ts.rejected_by_role as 'DEAN' | 'COORDINATOR' | null) || null,
+          expirationReason: (ts.expiration_reason as string) || null,
+          expiredAt: (ts.expired_at as string) || null,
+          billingCycleId: (ts.billing_cycle_id as string) || null,
           isSpecialCondition: Boolean(ts.is_special_condition),
           specialConditionReason: (ts.special_condition_reason as string) || undefined,
           created_at: (ts.created_at as string) || undefined,
@@ -982,10 +1184,10 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
         isTimesheetInActiveCycle(ts, payrollSettings)
       );
 
-      // 2. Completely exclude any log where status === 'REJECTED'
+      // 2. Completely exclude any log where status === 'REJECTED' or 'EXPIRED'
       const validActiveCycleTimesheets = activeCycleTimesheets.filter((ts: Record<string, unknown>) => {
         const rawStatus = String(ts.status || '').toUpperCase();
-        return rawStatus !== 'REJECTED';
+        return rawStatus !== 'REJECTED' && rawStatus !== 'EXPIRED';
       });
 
       // 3. Total Extra Hours: Sum of active cycle non-rejected logs

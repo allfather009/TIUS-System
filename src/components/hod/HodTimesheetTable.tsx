@@ -7,22 +7,13 @@ import {
   Search,
   CheckCircle2,
   XCircle,
-  Edit2,
-  Trash2,
   CheckCheck,
-  MoreVertical,
   Eye,
-  Building2,
   Send,
   RotateCcw,
 } from 'lucide-react';
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from '@/components/ui/dropdown-menu';
 import { TimesheetDetailsModal } from './TimesheetDetailsModal';
+import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 
 interface HodTimesheetTableProps {
   timesheets: Timesheet[];
@@ -115,7 +106,7 @@ export function HodTimesheetTable({
     };
   }, []);
 
-  // Helper: Resolve clean Course Title & Stage without [Rejected by...] corruption
+  // Helper: Resolve clean Course Title (omitting Stage from table cell; keeping Stage for modal)
   const resolveCourseInfo = (ts: Timesheet) => {
     const code = (ts.course_code || '').trim().toUpperCase();
     const matched = dynamicCourses[code] || STATIC_COURSES[code];
@@ -123,29 +114,48 @@ export function HodTimesheetTable({
     if (matched) {
       return {
         code: matched.code,
-        title: `${matched.name}${matched.stage ? ` (${matched.stage})` : ''}`,
+        title: matched.name,
+        stage: matched.stage,
         fullTitle: matched.fullTitle,
       };
     }
 
-    // Fallback: Strip any bracketed rejection tags from course_activity or notes
+    // Fallback: Strip bracketed rejection tags and "(Stage X)" suffix from table display
     const raw = (ts.course_activity || ts.notes || 'Instructional Extra Session')
       .replace(/\[Rejected by (?:Dean|Coordinator|HoD):[^\]]*\]/gi, '')
       .trim();
 
-    // Strip course code prefix if duplicate
-    const cleanTitle = raw.replace(new RegExp(`^${code}:?\\s*`, 'i'), '').trim() || 'Instructional Extra Session';
+    const stageMatch = raw.match(/\((Stage\s*\d+|Postgraduate[^)]*)\)/i);
+    const cleanTitle =
+      raw
+        .replace(new RegExp(`^${code}:?\\s*`, 'i'), '')
+        .replace(/\s*\((?:Stage\s*\d+|Postgraduate[^)]*)\)\s*/gi, '')
+        .trim() || 'Instructional Extra Session';
 
     return {
       code: code || 'GEN',
       title: cleanTitle,
-      fullTitle: `${code || 'GEN'}: ${cleanTitle}`,
+      stage: stageMatch ? stageMatch[1] : '',
+      fullTitle: `${code || 'GEN'}: ${cleanTitle}${stageMatch ? ` (${stageMatch[1]})` : ''}`,
     };
   };
 
+  // Deduplicate by id (preferring rows with joined teacher info) so realtime/optimistic races never duplicate keys
+  const uniqueTimesheets = useMemo(() => {
+    const byId = new Map<string, Timesheet>();
+    for (const ts of timesheets) {
+      if (!ts?.id) continue;
+      const existing = byId.get(ts.id);
+      if (!existing || (!existing.teacher && ts.teacher)) {
+        byId.set(ts.id, ts);
+      }
+    }
+    return Array.from(byId.values());
+  }, [timesheets]);
+
   // Filter and sort timesheets (newest on top)
   const filtered = useMemo(() => {
-    const list = timesheets.filter((ts) => {
+    const list = uniqueTimesheets.filter((ts) => {
       // Status filter
       if (statusFilter === 'PENDING') {
         const isPending =
@@ -192,37 +202,38 @@ export function HodTimesheetTable({
       const timeB = new Date(b.created_at || b.date).getTime();
       return timeB - timeA; // Descending: newest on top
     });
-  }, [timesheets, search, statusFilter]);
+  }, [uniqueTimesheets, search, statusFilter]);
 
   // Counts
   const counts = useMemo(() => {
-    const pending = timesheets.filter(
+    const pending = uniqueTimesheets.filter(
       (t) =>
         t.status === 'PENDING' ||
         t.status === 'PENDING_DEAN' ||
         t.status === 'PENDING_COORDINATOR' ||
         t.status === 'PENDING_HOD_APPROVAL'
     ).length;
-    const approved = timesheets.filter(
+    const approved = uniqueTimesheets.filter(
       (t) => t.status === 'APPROVED' || t.status === 'PAID'
     ).length;
-    const rejected = timesheets.filter(
+    const rejected = uniqueTimesheets.filter(
       (t) => t.status === 'REJECTED'
     ).length;
 
     return {
-      all: timesheets.length,
+      all: uniqueTimesheets.length,
       pending,
       approved,
       rejected,
     };
-  }, [timesheets]);
+  }, [uniqueTimesheets]);
 
   // Helper for status badge & real coordinator feedback
   const renderStatusBadge = (
     status: string,
     rejectionReason?: string | null,
-    rejectedByRole?: string | null
+    rejectedByRole?: string | null,
+    ts?: Timesheet
   ) => {
     switch (status) {
       case 'PENDING_DEAN':
@@ -232,13 +243,40 @@ export function HodTimesheetTable({
             Pending Dean Review
           </span>
         );
-      case 'PENDING_COORDINATOR':
+      case 'PENDING_COORDINATOR': {
+        const note = ts?.dean_endorsement_note || '';
+        const isSelfSub =
+          note.includes('Dean/HoD Self-Submission') ||
+          Boolean(
+            ts &&
+              ts.submitted_by_id &&
+              ts.teacher_id &&
+              ts.submitted_by_id === ts.teacher_id &&
+              !ts.dean_approved_by
+          );
+        const isAutoEndorsed = !isSelfSub && note.includes('Auto-endorsed');
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-900 text-[11px] font-bold border border-blue-200 shadow-2xs">
-            <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-            Endorsed by Dean • Pending Coord.
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border shadow-2xs ${
+              isSelfSub
+                ? 'bg-purple-50 text-purple-900 border-purple-200'
+                : 'bg-blue-50 text-blue-900 border-blue-200'
+            }`}
+            title={note || 'Endorsed by Dean • Pending Coordinator'}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isSelfSub ? 'bg-purple-600' : 'bg-blue-500'
+              }`}
+            />
+            {isSelfSub
+              ? 'Dean/HoD Self-Submission • Coord.'
+              : isAutoEndorsed
+              ? 'Auto-Endorsed (Dean) • Coord.'
+              : 'Endorsed by Dean • Pending Coord.'}
           </span>
         );
+      }
       case 'PENDING':
       case 'PENDING_HOD_APPROVAL':
         return (
@@ -289,6 +327,13 @@ export function HodTimesheetTable({
             Paid / Finalized
           </span>
         );
+      case 'EXPIRED':
+        return (
+          <ExpiredStatusBadge
+            compact
+            title={ts?.expiration_reason || 'Expired automatically when billing cycle closed prior to final approval.'}
+          />
+        );
       default:
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px]">
@@ -320,7 +365,7 @@ export function HodTimesheetTable({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search faculty name, course code, department..."
+            placeholder="Search faculty name, course code, or notes..."
             className="w-full h-10 pl-9 pr-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all"
           />
         </div>
@@ -365,20 +410,18 @@ export function HodTimesheetTable({
             Approved ({counts.approved})
           </button>
 
-          {counts.rejected > 0 && (
-            <button
-              type="button"
-              onClick={() => setStatusFilter('REJECTED')}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                statusFilter === 'REJECTED'
-                  ? 'bg-rose-700 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              <XCircle className="w-3.5 h-3.5 text-rose-300" />
-              Rejected ({counts.rejected})
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setStatusFilter('REJECTED')}
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              statusFilter === 'REJECTED'
+                ? 'bg-rose-700 text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            <XCircle className="w-3.5 h-3.5 text-rose-300" />
+            Rejected ({counts.rejected})
+          </button>
         </div>
       </div>
 
@@ -404,29 +447,22 @@ export function HodTimesheetTable({
             <thead className="sticky top-0 z-10 bg-[#eff4ff] border-b border-slate-200 shadow-2xs">
               <tr className="text-[11px] uppercase tracking-wider text-slate-500 font-bold">
                 <th className="py-3.5 px-6 whitespace-nowrap min-w-[200px]">STAFF MEMBER</th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[220px]">COURSE &amp; STAGE</th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">HOURS BREAKDOWN</th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">DEPARTMENT</th>
+                <th className="py-3.5 px-4 whitespace-nowrap min-w-[240px]">COURSE</th>
+                <th className="py-3.5 px-4 whitespace-nowrap min-w-[195px]">HOURS BREAKDOWN</th>
                 <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">DATE COMPLETED</th>
-                <th className="py-3.5 px-6 whitespace-nowrap min-w-[200px] text-right">WORKFLOW STATUS &amp; ACTION</th>
+                <th className="py-3.5 px-6 whitespace-nowrap min-w-[240px] text-right">WORKFLOW STATUS &amp; ACTION</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-slate-400">
+                  <td colSpan={5} className="py-12 text-center text-slate-400">
                     No submitted request records found for this filter.
                   </td>
                 </tr>
               ) : (
                 filtered.map((ts) => {
                   const teacher = ts.teacher;
-                  const isPaid = ts.status === 'PAID';
-                  const isPending =
-                    ts.status === 'PENDING' ||
-                    ts.status === 'PENDING_DEAN' ||
-                    ts.status === 'PENDING_COORDINATOR' ||
-                    ts.status === 'PENDING_HOD_APPROVAL';
                   const courseInfo = resolveCourseInfo(ts);
                   const initials = teacher?.name
                     ? teacher.name.split(' ').map((n) => n[0]).join('').slice(0, 2)
@@ -460,9 +496,9 @@ export function HodTimesheetTable({
                         </div>
                       </td>
 
-                      {/* 2. Course & Stage (Zero [Rejected by...] & No duplicate Theoretical text) */}
+                      {/* 2. Course (Clean course code badge + course title; stage remains inside details modal) */}
                       <td className="py-3.5 px-4 max-w-xs">
-                        <div className="flex flex-col gap-1 max-w-[220px]">
+                        <div className="flex flex-col gap-1 max-w-[280px]">
                           <div className="flex items-center gap-1.5">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold border font-mono ${getCourseBadgeColor(
@@ -474,37 +510,29 @@ export function HodTimesheetTable({
                           </div>
                           <p
                             className="text-slate-800 font-semibold text-xs leading-snug line-clamp-2"
-                            title={courseInfo.fullTitle}
+                            title={`${courseInfo.code}: ${courseInfo.title}`}
                           >
                             {courseInfo.title}
                           </p>
                         </div>
                       </td>
 
-                      {/* 3. Hours Breakdown (Clean theoretical + practical exclusive to this column) */}
-                      <td className="py-3.5 px-4">
+                      {/* 3. Hours Breakdown (Single-line session breakdown with freed horizontal space) */}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
                         <div className="flex flex-col gap-0.5">
                           <span className="inline-block px-2.5 py-0.5 rounded-md bg-pink-50 text-[#540225] border border-pink-200 font-headline font-extrabold text-xs w-fit">
                             {Number(ts.hours).toFixed(1)} hrs total
                           </span>
                           {ts.session_type && (
-                            <span className="text-[10px] text-slate-400 font-medium leading-tight">
+                            <span className="text-[10px] text-slate-400 font-medium leading-tight whitespace-nowrap">
                               {ts.session_type}
                             </span>
                           )}
                         </div>
                       </td>
 
-                      {/* 4. Department */}
-                      <td className="py-3.5 px-4">
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-medium text-[11px]">
-                          <Building2 className="w-3 h-3 text-slate-400" />
-                          {ts.department || teacher?.department?.name || 'Department'}
-                        </span>
-                      </td>
-
-                      {/* 5. Date Completed */}
-                      <td className="py-3.5 px-4">
+                      {/* 4. Date Completed */}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
                         <div className="flex flex-col">
                           <span className="font-semibold text-slate-800">
                             {new Date(ts.date).toLocaleDateString('en-US', {
@@ -519,77 +547,43 @@ export function HodTimesheetTable({
                         </div>
                       </td>
 
-                      {/* 6. Workflow Status & Action (Uniform row height, clean status badge + single-line feedback, 3-dot menu) */}
-                      <td className="py-3.5 px-6 pr-6 text-right">
-                        <div className="flex items-center justify-between gap-3">
-                          {/* Left: Status Badge & Single-Line Feedback */}
-                          <div className="text-left shrink-0">
-                            {renderStatusBadge(ts.status, ts.rejection_reason, ts.rejected_by_role)}
+                      {/* 5. Workflow Status & Action (Resubmit beside flush-right View Details Eye icon) */}
+                      <td className="py-3.5 px-6 text-right">
+                        <div className="flex items-center justify-end gap-2 w-full">
+                          {/* Status Badge & Feedback */}
+                          <div className="text-left mr-auto shrink-0">
+                            {renderStatusBadge(ts.status, ts.rejection_reason, ts.rejected_by_role, ts)}
                           </div>
 
-                          {/* Right: 3-Dot Action Menu */}
-                          <div className="shrink-0 ml-auto">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <button
-                                  type="button"
-                                  className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer outline-none"
-                                  title="Actions"
-                                >
-                                  <MoreVertical className="w-4 h-4" />
-                                </button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-52">
-                                {ts.status === 'REJECTED' && onResubmit && (
-                                  <DropdownMenuItem
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onResubmit(ts);
-                                    }}
-                                    className="gap-2 cursor-pointer font-bold text-xs text-amber-700 focus:text-amber-800 focus:bg-amber-50"
-                                  >
-                                    <RotateCcw className="w-4 h-4 text-amber-600" /> Revise &amp; Resubmit
-                                  </DropdownMenuItem>
-                                )}
+                          {/* Resubmit Action for Rejected Claims */}
+                          {ts.status === 'REJECTED' && onResubmit && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onResubmit(ts);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 hover:border-amber-300 text-xs font-bold transition-all shadow-2xs active:scale-95 cursor-pointer shrink-0"
+                              title="Revise and resubmit this rejected claim"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                              <span>Resubmit</span>
+                            </button>
+                          )}
 
-                                <DropdownMenuItem
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedForDetails(ts);
-                                  }}
-                                  className="gap-2 cursor-pointer font-medium text-xs text-slate-700"
-                                >
-                                  <Eye className="w-4 h-4 text-slate-500" /> View Submission Details
-                                </DropdownMenuItem>
-
-                                {isPending && (
-                                  <DropdownMenuItem
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onEdit(ts);
-                                    }}
-                                    disabled={isPaid}
-                                    className="gap-2 cursor-pointer font-medium text-xs text-slate-700 disabled:opacity-40"
-                                  >
-                                    <Edit2 className="w-4 h-4 text-slate-500" /> Edit Request
-                                  </DropdownMenuItem>
-                                )}
-
-                                {isPending && (
-                                  <DropdownMenuItem
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onDelete(ts.id);
-                                    }}
-                                    disabled={isPaid}
-                                    className="gap-2 cursor-pointer font-medium text-xs text-rose-600 focus:text-rose-700 focus:bg-rose-50 disabled:opacity-40"
-                                  >
-                                    <Trash2 className="w-4 h-4 text-rose-500" /> Cancel Request
-                                  </DropdownMenuItem>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
+                          {/* Flush-right View Details Eye Button */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedForDetails(ts);
+                            }}
+                            className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-300 transition-all shadow-2xs cursor-pointer shrink-0"
+                            title="View submission details, stage, and notes"
+                            aria-label="View Details"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </td>
                     </tr>

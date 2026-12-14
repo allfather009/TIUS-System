@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Calendar,
+  CalendarCheck2,
   Lock,
   Unlock,
   AlertTriangle,
@@ -26,6 +27,7 @@ interface CycleSettingsModalProps {
   onClose: () => void;
   settings: PayrollSettings;
   onSave: (updated: Partial<PayrollSettings>) => Promise<void>;
+  onRequestCloseCycle?: () => void;
 }
 
 export function CycleSettingsModal({
@@ -33,6 +35,7 @@ export function CycleSettingsModal({
   onClose,
   settings,
   onSave,
+  onRequestCloseCycle,
 }: CycleSettingsModalProps) {
   const [autoLock, setAutoLock] = useState(settings?.auto_lock ?? true);
   const [autoCycleDay, setAutoCycleDay] = useState<number>(settings?.auto_cycle_day ?? 25);
@@ -386,32 +389,50 @@ export function CycleSettingsModal({
           </div>
 
           {/* 3. Pinned Bottom Footer */}
-          <div className="shrink-0 px-5 py-3 border-t border-slate-100 bg-slate-50/80 flex items-center justify-end gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-white transition-colors cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-sm hover:shadow disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Saving to Supabase...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Save Cycle Settings</span>
-                </>
-              )}
-            </button>
+          <div className="shrink-0 px-5 py-3 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between gap-2.5 flex-wrap">
+            {onRequestCloseCycle ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onRequestCloseCycle();
+                }}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <CalendarCheck2 className="w-3.5 h-3.5 text-amber-700" />
+                <span>Close Billing Cycle...</span>
+              </button>
+            ) : (
+              <div />
+            )}
+            <div className="flex items-center gap-2.5 ml-auto">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={saving}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-white transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-sm hover:shadow disabled:opacity-50 cursor-pointer"
+              >
+                {saving ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Saving to Supabase...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Save Cycle Settings</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>

@@ -352,17 +352,20 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Record<string, boolean>>
  * 1. SUPER_ADMIN -> Always true for everything (including Simulator).
  *    HARD RULE: Portal / Role Simulator is NEVER accessible to anyone other than SUPER_ADMIN.
  * 2. User-Level Override -> If explicitly set for that specific user_id, use user override.
- * 3. Role-Level Permission -> Otherwise, use the saved permissions for user's assigned role.
- * 4. Default Role Fallback -> System built-in default for that role.
+ * 3. Role-Level Permission -> Otherwise, check saved permissions across all held roles (single or multi-role union).
+ * 4. Default Role Fallback -> System built-in default across all held roles.
  */
-export function resolveEffectivePermission(
+export function resolveEffectivePermissionForRoles(
   permissionKey: string,
-  role?: string | null,
+  roles?: (string | null | undefined)[] | string | null,
   userOverrides?: Record<string, boolean> | null,
   rolePermissions?: Record<string, Record<string, boolean>> | null
 ): boolean {
+  const roleList = (Array.isArray(roles) ? roles : [roles])
+    .filter((r): r is string => Boolean(r && typeof r === 'string'));
+
   // 1. SUPER_ADMIN is always true for everything
-  if (role === 'SUPER_ADMIN') {
+  if (roleList.includes('SUPER_ADMIN')) {
     return true;
   }
 
@@ -406,26 +409,46 @@ export function resolveEffectivePermission(
     }
   }
 
-  // 3. Role-Level Permission (Entire Role)
-  if (role && rolePermissions && rolePermissions[role]) {
-    for (const k of keysToCheck) {
-      if (typeof rolePermissions[role][k] === 'boolean') {
-        return rolePermissions[role][k];
+  // 3 & 4. Evaluate Role-Level Permissions & Defaults across all held roles (union OR)
+  for (const r of roleList) {
+    // Check explicit saved role permissions first
+    let matchedInSaved = false;
+    if (rolePermissions && rolePermissions[r]) {
+      for (const k of keysToCheck) {
+        if (typeof rolePermissions[r][k] === 'boolean') {
+          matchedInSaved = true;
+          if (rolePermissions[r][k] === true) {
+            return true;
+          }
+          break;
+        }
       }
     }
-  }
 
-  // 4. Default Role Fallback
-  if (role && (role as UserRole) in DEFAULT_ROLE_PERMISSIONS) {
-    const defaults = DEFAULT_ROLE_PERMISSIONS[role as UserRole];
-    for (const k of keysToCheck) {
-      if (typeof defaults[k] === 'boolean') {
-        return defaults[k];
+    // Fallback to built-in default permissions for this role if not overridden at role level
+    if (!matchedInSaved && (r as UserRole) in DEFAULT_ROLE_PERMISSIONS) {
+      const defaults = DEFAULT_ROLE_PERMISSIONS[r as UserRole];
+      for (const k of keysToCheck) {
+        if (typeof defaults[k] === 'boolean') {
+          if (defaults[k] === true) {
+            return true;
+          }
+          break;
+        }
       }
     }
   }
 
   return false;
+}
+
+export function resolveEffectivePermission(
+  permissionKey: string,
+  role?: string | string[] | null,
+  userOverrides?: Record<string, boolean> | null,
+  rolePermissions?: Record<string, Record<string, boolean>> | null
+): boolean {
+  return resolveEffectivePermissionForRoles(permissionKey, role, userOverrides, rolePermissions);
 }
 
 export async function getSystemSettings(): Promise<SystemSettings> {

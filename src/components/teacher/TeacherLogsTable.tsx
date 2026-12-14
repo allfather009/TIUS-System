@@ -1,17 +1,21 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Search, ChevronLeft, ChevronRight, UserCheck, AlertCircle } from 'lucide-react';
-import { TeacherLog } from '@/types/database';
+import { Search, ChevronLeft, ChevronRight, AlertCircle, Eye } from 'lucide-react';
+import { TeacherLog, UniversityUser } from '@/types/database';
+import { RequestDetailsModal, RequestDetailsClaim } from '@/components/modals/RequestDetailsModal';
+import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 
 interface TeacherLogsTableProps {
   logs: TeacherLog[];
+  teacher?: UniversityUser;
 }
 
-export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
+export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
+  const [selectedDetailClaim, setSelectedDetailClaim] = useState<RequestDetailsClaim | null>(null);
   const pageSize = 8;
 
   // Counts
@@ -23,6 +27,73 @@ export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
       rejected: logs.filter((l) => l.status === 'REJECTED').length,
     };
   }, [logs]);
+
+  const existingRequestsForModal = useMemo(
+    () =>
+      logs.map((l) => ({
+        id: l.id,
+        teacher_id: l.teacherId || teacher?.id,
+        date: l.rawDate || l.date,
+        hours: l.duration,
+        status: l.rawStatus || l.status,
+      })),
+    [logs, teacher?.id]
+  );
+
+  const toClaimDetails = (log: TeacherLog): RequestDetailsClaim => ({
+    id: log.id,
+    teacher_id: log.teacherId || teacher?.id,
+    submitted_by_id: log.submittedById,
+    date: log.rawDate || log.date,
+    hours: log.duration,
+    status: log.rawStatus || log.status,
+    course_code: log.courseCode,
+    course_activity:
+      log.courseActivity ||
+      `${log.courseCode}: ${log.courseTitle || log.deliverable}${log.courseStage ? ` (${log.courseStage})` : ''}`,
+    session_type: log.sessionType || null,
+    notes: log.notes ?? null,
+    department: log.departmentName || teacher?.department?.name || null,
+    department_id: log.departmentId || teacher?.department_id || null,
+    is_special_condition: Boolean(log.isSpecialCondition),
+    special_condition_reason: log.specialConditionReason || null,
+    rejection_reason: log.rejectionReason || null,
+    rejected_by_role: log.rejectedByRole || null,
+    expiration_reason: log.expirationReason || null,
+    expired_at: log.expiredAt || null,
+    dean_approved_by: log.deanApprovedBy || null,
+    dean_approved_at: log.deanApprovedAt || null,
+    dean_endorsement_note: log.deanEndorsementNote || null,
+    dean_approver: log.deanApprover || null,
+    approved_at: log.approvedAt || null,
+    created_at: log.created_at,
+    teacher: teacher
+      ? {
+          id: teacher.id,
+          name: teacher.name,
+          email: teacher.email,
+          role: teacher.role,
+          roles: teacher.roles,
+          managed_faculty_id: teacher.managed_faculty_id,
+          academic_title: teacher.academic_title,
+          max_weekly_hours: teacher.max_weekly_hours,
+          department: teacher.department
+            ? {
+                id: teacher.department.id,
+                name: teacher.department.name,
+                code: teacher.department.code ?? undefined,
+              }
+            : log.departmentName
+            ? { id: log.departmentId || '', name: log.departmentName }
+            : null,
+        }
+      : null,
+    submitted_by: log.submittedBy || {
+      id: log.submittedById || '',
+      name: log.submittedByName || log.loggedByName || 'Head of Department',
+      email: '',
+    },
+  });
 
   // Filtered & Sorted (Newest on Top)
   const filteredLogs = useMemo(() => {
@@ -36,9 +107,8 @@ export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
       if (!search.trim()) return true;
       const s = search.toLowerCase();
       return (
-        log.deliverable.toLowerCase().includes(s) ||
+        (log.courseTitle || log.deliverable).toLowerCase().includes(s) ||
         log.courseCode.toLowerCase().includes(s) ||
-        (log.departmentName || '').toLowerCase().includes(s) ||
         (log.submittedByName || log.loggedByName || '').toLowerCase().includes(s) ||
         log.submissionRef.toLowerCase().includes(s) ||
         log.date.toLowerCase().includes(s)
@@ -102,7 +172,7 @@ export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
               setSearch(e.target.value);
               setCurrentPage(1);
             }}
-            placeholder="Search by course, department, or HoD..."
+            placeholder="Search by course, session, or HoD..."
             className="w-full md:w-80 h-9 pl-8 pr-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all"
           />
         </div>
@@ -173,12 +243,12 @@ export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-100 bg-[#eff4ff]/40 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-              <th className="py-3 px-6">COURSE &amp; CODE</th>
+              <th className="py-3 px-6">COURSE</th>
               <th className="py-3 px-6">HOURS BREAKDOWN</th>
-              <th className="py-3 px-6">DEPARTMENT</th>
               <th className="py-3 px-6">SUBMITTED BY</th>
               <th className="py-3 px-6">SUBMISSION DATE</th>
               <th className="py-3 px-6">STATUS</th>
+              <th className="py-3 px-6 text-right">ACTION</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-xs">
@@ -189,15 +259,20 @@ export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
                 </td>
               </tr>
             ) : (
-              paginatedLogs.map((log) => (
+              paginatedLogs.map((log) => {
+                const displayCourseTitle = (log.courseTitle || log.deliverable || '')
+                  .replace(/\s*\((?:Stage\s*\d+|Postgraduate[^)]*)\)\s*/gi, '')
+                  .trim() || 'Instructional Extra Session';
+
+                return (
                 <tr key={log.id} className="hover:bg-[#f8f9ff] transition-colors">
-                  {/* Course & Code */}
-                  <td className="py-4 px-6 max-w-[260px]">
+                  {/* Course */}
+                  <td className="py-4 px-6 max-w-[280px]">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         {getCourseBadge(log.courseCode, log.courseColor)}
-                        <span className="font-bold text-[#0b1c30] truncate" title={log.deliverable}>
-                          {log.deliverable}
+                        <span className="font-bold text-[#0b1c30] truncate" title={displayCourseTitle}>
+                          {displayCourseTitle}
                         </span>
                         {log.isSpecialCondition && (
                           <span
@@ -227,13 +302,6 @@ export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
                       </span>
                       <span className="text-[11px] text-slate-400 font-medium">claimed</span>
                     </div>
-                  </td>
-
-                  {/* Department */}
-                  <td className="py-4 px-6 whitespace-nowrap">
-                    <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium">
-                      {log.departmentName || 'Academic Department'}
-                    </span>
                   </td>
 
                   {/* Submitted By (HoD Name) */}
@@ -290,6 +358,11 @@ export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
                             </div>
                           )}
                         </div>
+                      ) : log.status === 'EXPIRED' ? (
+                        <ExpiredStatusBadge
+                          compact
+                          title={log.expirationReason || undefined}
+                        />
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-900 text-[11px] font-bold border border-amber-200">
                           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
@@ -298,12 +371,36 @@ export function TeacherLogsTable({ logs }: TeacherLogsTableProps) {
                       )}
                     </div>
                   </td>
+
+                  {/* Action (Flush-right View Details Eye Icon) */}
+                  <td className="py-4 px-6 text-right whitespace-nowrap">
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDetailClaim(toClaimDetails(log))}
+                        className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-300 transition-all shadow-2xs cursor-pointer shrink-0"
+                        title="View course stage, session notes, and status details"
+                        aria-label="View Details"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      <RequestDetailsModal
+        isOpen={Boolean(selectedDetailClaim)}
+        claim={selectedDetailClaim}
+        onClose={() => setSelectedDetailClaim(null)}
+        mode="general"
+        existingRequests={existingRequestsForModal}
+      />
 
       {/* Pagination Bar */}
       <div className="p-4 px-6 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">

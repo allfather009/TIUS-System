@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server';
 import { NextResponse, type NextRequest } from 'next/server';
+import { getDefaultPortalForRoles, getEffectiveRoles } from '@/lib/utils/roles';
 
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url);
@@ -41,7 +42,7 @@ export async function GET(request: NextRequest) {
     // Query the users table to check the newly authenticated user's role
     const { data: existingUser, error: queryError } = await supabase
       .from('users')
-      .select('id, email, name, role, is_active, academic_title, staff_id, avatar_url, custom_permissions, department_ids, departments')
+      .select('id, email, name, role, roles, is_active, academic_title, staff_id, avatar_url, custom_permissions, department_id, managed_department_ids, managed_faculty_id, department_ids, departments')
       .ilike('email', email)
       .maybeSingle();
 
@@ -79,34 +80,27 @@ export async function GET(request: NextRequest) {
       return response;
     }
 
-    // Redirect the user to their respective dashboard based on their role:
-    // /admin/roles for SUPER_ADMIN, /teacher for TEACHER, etc.
-    let destination = '/teacher';
-    switch (existingUser.role) {
-      case 'SUPER_ADMIN':
-        destination = '/admin/roles';
-        break;
-      case 'IT_ADMIN':
-        destination = '/admin/roles';
-        break;
-      case 'COORDINATOR':
-        destination = '/coordinator';
-        break;
-      case 'HOD':
-        destination = '/hod';
-        break;
-      case 'ACCOUNTANT':
-        destination = '/finance';
-        break;
-      case 'DEAN':
-      case 'VICE_DEAN':
-      case 'TEACHER':
-        destination = '/teacher';
-        break;
-      default:
-        destination = '/teacher';
-        break;
-    }
+    const [{ data: dhRows }, { data: facRow }] = await Promise.all([
+      supabase.from('department_heads').select('department_id').eq('user_id', existingUser.id),
+      supabase.from('faculties').select('id').eq('dean_user_id', existingUser.id).maybeSingle(),
+    ]);
+
+    const managedDeptIds = Array.from(
+      new Set([
+        ...(existingUser.managed_department_ids || []),
+        ...(dhRows || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
+      ])
+    );
+    const managedFacultyId = existingUser.managed_faculty_id || (facRow as any)?.id || null;
+    const effectiveRoles = getEffectiveRoles({
+      role: existingUser.role,
+      roles: existingUser.roles,
+      managed_faculty_id: managedFacultyId,
+      managed_department_ids: managedDeptIds,
+    });
+
+    // Redirect the user to their respective dashboard based on their effective roles
+    let destination = getDefaultPortalForRoles(effectiveRoles);
 
     // If explicit next parameter was provided and doesn't conflict with role barriers
     const explicitNext = searchParams.get('next');
@@ -127,12 +121,16 @@ export async function GET(request: NextRequest) {
       name: existingUser.name,
       email: existingUser.email,
       role: existingUser.role,
+      roles: effectiveRoles,
       roleTitle: existingUser.academic_title || existingUser.role,
       avatarUrl:
         existingUser.avatar_url ||
         `https://ui-avatars.com/api/?name=${encodeURIComponent(existingUser.name || 'User')}&background=721c3b&color=fff`,
       staffId: existingUser.staff_id || '',
       departmentName: existingUser.departments?.[0] || '',
+      department_id: existingUser.department_id || null,
+      managed_department_ids: managedDeptIds,
+      managed_faculty_id: managedFacultyId,
       departments: existingUser.departments || [],
       department_ids: existingUser.department_ids || [],
       custom_permissions: existingUser.custom_permissions || {},

@@ -15,6 +15,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { UniversityUser, Timesheet } from '@/types/database';
+import { formatRolesSummaryLabel, getEffectiveRoles, isHodUser } from '@/lib/utils/roles';
 import { createClient } from '@/lib/supabase/client';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
 import { getUniversityWeekBounds, isUniversityWeekend, getDefaultWorkingDate, getActiveTIUPayrollCycle } from '@/lib/utils';
@@ -36,6 +37,7 @@ interface LogExtraHoursModalProps {
   hodId: string;
   departmentName: string;
   departments?: string[];
+  departmentObjects?: Array<{ id: string; name: string }>;
   activeDepartmentId?: string;
   initialData?: Timesheet | null;
   onSubmit: (data: {
@@ -64,11 +66,12 @@ export function LogExtraHoursModal({
   hodId,
   departmentName,
   departments,
+  departmentObjects,
   activeDepartmentId,
   initialData,
   onSubmit,
 }: LogExtraHoursModalProps) {
-  const currentHod = hodUser || teachers.find((t) => t.id === hodId || t.role === 'HOD');
+  const currentHod = hodUser || teachers.find((t) => t.id === hodId || isHodUser(t));
   const targetHodId = currentHod?.id || hodId;
 
   // Beneficiary selection state
@@ -227,7 +230,7 @@ export function LogExtraHoursModal({
           .eq('teacher_id', chosenTeacherId)
           .gte('date', startDate)
           .lte('date', endDate)
-          .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN")');
+          .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN","EXPIRED")');
 
         if (!isCancelled && !error && existingWeekRecords) {
           const logged = existingWeekRecords.reduce(
@@ -444,15 +447,17 @@ export function LogExtraHoursModal({
     ];
 
     deptTeachers.forEach((t) => {
+      const roles = getEffectiveRoles(t);
       let badge = t.employment_type === 'FULL_TIME' ? 'Full-Time' : 'Part-Time';
-      if (t.role === 'COORDINATOR') badge = 'Coordinator';
-      else if (t.role === 'DEAN') badge = 'Dean';
-      else if (t.role === 'VICE_DEAN') badge = 'Vice Dean';
-      else if (t.role === 'HOD') badge = 'HoD';
+      if (roles.includes('DEAN') && roles.includes('HOD')) badge = 'Dean & HoD';
+      else if (roles.includes('COORDINATOR')) badge = 'Coordinator';
+      else if (roles.includes('DEAN')) badge = 'Dean';
+      else if (roles.includes('VICE_DEAN')) badge = 'Vice Dean';
+      else if (roles.includes('HOD')) badge = 'HoD';
 
       list.push({
         value: t.id,
-        label: `${t.name} — ${t.academic_title || t.role || 'Lecturer'}`,
+        label: `${t.name} — ${t.academic_title || formatRolesSummaryLabel(t) || 'Lecturer'}`,
         badge,
         description: t.email || undefined,
       });
@@ -527,6 +532,11 @@ export function LogExtraHoursModal({
 
     setIsSubmitting(true);
     try {
+      const matchedDeptId =
+        departmentObjects?.find((d) => d.name === activeDept)?.id ||
+        teachers.find((t) => t.department?.name === activeDept)?.department?.id ||
+        (activeDepartmentId && activeDepartmentId !== 'ALL' ? activeDepartmentId : undefined);
+
       await onSubmit({
         teacher_id: chosenTeacherId,
         submitted_by_id: targetHodId,
@@ -538,7 +548,7 @@ export function LogExtraHoursModal({
         session_type: sessionTypeString,
         notes: optionalNotes,
         department: activeDept,
-        department_id: activeDepartmentId || undefined,
+        department_id: matchedDeptId,
         is_special_condition: exceedsCap && requestSpecialException,
         special_condition_reason:
           exceedsCap && requestSpecialException ? specialConditionReason.trim() : undefined,

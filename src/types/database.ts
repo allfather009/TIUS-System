@@ -13,9 +13,36 @@ export const ALL_ROLES: readonly UserRole[] = [
 
 export const VALID_ROLES = new Set<string>(ALL_ROLES);
 export type EmploymentType = 'FULL_TIME' | 'PART_TIME';
-export type TimesheetStatus = 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'PENDING_HOD_APPROVAL' | 'APPROVED' | 'REJECTED' | 'PAID';
+export type TimesheetStatus =
+  | 'PENDING'
+  | 'PENDING_DEAN'
+  | 'PENDING_COORDINATOR'
+  | 'PENDING_HOD_APPROVAL'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'PAID'
+  | 'EXPIRED';
 
-export type RequestStatus = 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'APPROVED' | 'REJECTED' | 'PAID';
+export type RequestStatus =
+  | 'PENDING'
+  | 'PENDING_DEAN'
+  | 'PENDING_COORDINATOR'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'PAID'
+  | 'EXPIRED';
+
+export interface BillingCycle {
+  id: string;
+  cycle_name: string;
+  start_date: string;
+  end_date: string;
+  status: 'ACTIVE' | 'CLOSED';
+  closed_at?: string | null;
+  closed_by?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
 
 export interface AcademicRate {
   id: string;
@@ -72,6 +99,7 @@ export interface UniversityUser {
   email: string;
   name: string;
   role: UserRole;
+  roles?: UserRole[]; // Supports multi-role assignment (e.g., ['DEAN', 'HOD'])
   department_id: string | null; // Standard teachers have a single department_id
   managed_department_ids?: string[]; // HoDs assigned to 1 or 2 departments
   managed_faculty_id?: string | null; // Deans assigned to govern a Faculty
@@ -93,16 +121,22 @@ export interface UniversityUser {
 
 export type User = UniversityUser;
 
+export interface SubmitterSummary {
+  id: string;
+  name: string;
+  email: string;
+  role?: UserRole | string;
+  roles?: UserRole[] | string[];
+  academic_title?: string | null;
+  managed_faculty_id?: string | null;
+}
+
 export interface Request {
   id: string;
   teacher_id: string;
   user_id?: string;
   submitted_by_id: string;
-  submitted_by?: {
-    id: string;
-    name: string;
-    email: string;
-  } | null;
+  submitted_by?: SubmitterSummary | null;
   hod_id?: string | null;
   date: string;
   hours: number;
@@ -120,10 +154,15 @@ export interface Request {
   rejected_by_role?: 'DEAN' | 'COORDINATOR' | string | null;
   dean_approved_by?: string | null;
   dean_approved_at?: string | null;
+  dean_endorsement_note?: string | null;
   dean_approver?: UniversityUser | null;
   previous_coordinator_rejection_reason?: string | null;
   previous_coordinator_rejected_at?: string | null;
   was_rejected_by_coordinator?: boolean | null;
+  billing_cycle_id?: string | null;
+  billing_cycle?: BillingCycle | null;
+  expiration_reason?: string | null;
+  expired_at?: string | null;
   locked_rate_iqd?: number | null;
   locked_exchange_rate?: number | null;
   created_at?: string;
@@ -136,11 +175,7 @@ export interface Timesheet {
   teacher_id: string;
   user_id?: string;
   submitted_by_id?: string | null;
-  submitted_by?: {
-    id: string;
-    name: string;
-    email: string;
-  } | null;
+  submitted_by?: SubmitterSummary | null;
   hod_id?: string | null;
   date: string;
   hours: number;
@@ -159,10 +194,15 @@ export interface Timesheet {
   rejected_by_role?: 'DEAN' | 'COORDINATOR' | string | null;
   dean_approved_by?: string | null;
   dean_approved_at?: string | null;
+  dean_endorsement_note?: string | null;
   dean_approver?: UniversityUser | null;
   previous_coordinator_rejection_reason?: string | null;
   previous_coordinator_rejected_at?: string | null;
   was_rejected_by_coordinator?: boolean | null;
+  billing_cycle_id?: string | null;
+  billing_cycle?: BillingCycle | null;
+  expiration_reason?: string | null;
+  expired_at?: string | null;
   locked_rate_iqd?: number | null;
   locked_exchange_rate?: number | null;
   created_at?: string;
@@ -200,13 +240,31 @@ export interface TeacherLog {
   loggedByName: string;
   loggedByAvatar?: string;
   submissionRef: string;
-  status: 'APPROVED' | 'PENDING' | 'PENDING_HOD_APPROVAL' | 'REJECTED';
+  status: 'APPROVED' | 'PENDING' | 'PENDING_HOD_APPROVAL' | 'REJECTED' | 'EXPIRED';
+  rawStatus?: string;
+  teacherId?: string;
   departmentName?: string;
+  departmentId?: string | null;
+  courseTitle?: string;
+  courseStage?: string;
+  courseActivity?: string | null;
+  notes?: string | null;
+  submittedById?: string;
   submittedByName?: string;
+  submittedBy?: SubmitterSummary | null;
   endorsedByDeanName?: string;
+  deanApprovedBy?: string | null;
+  deanApprovedAt?: string | null;
+  deanEndorsementNote?: string | null;
+  deanApprover?: SubmitterSummary | null;
   approvedByName?: string;
+  approvedAt?: string | null;
   sessionType?: string;
   rejectionReason?: string;
+  rejectedByRole?: 'DEAN' | 'COORDINATOR' | null;
+  expirationReason?: string | null;
+  expiredAt?: string | null;
+  billingCycleId?: string | null;
   isSpecialCondition?: boolean;
   specialConditionReason?: string;
   created_at?: string;
@@ -284,17 +342,21 @@ export const EMPTY_TEACHER_PORTAL_DATA: TeacherPortalData = {
   },
   courseBreakdown: [],
   logs: [],
-  activeCycleName: 'Active Cycle: Sep 25 - Oct 25',
+  activeCycleName: 'Active Cycle',
   systemSettings: { id: 1, base_currency: 'IQD', exchange_rate: 150000, finance_can_edit_exchange: true },
 };
 export interface PayrollSettings {
   id: string;
+  /** @deprecated Automatic rolling cycles are permanently enforced; always true. */
   auto_lock: boolean;
+  /** @deprecated Legacy rollover day hint retained for backward compatibility until M2 cleanup. */
   auto_cycle_day?: number;
   start_date: string;
   end_date: string;
   is_locked: boolean;
   cycle_name?: string | null;
+  active_cycle_id?: string | null;
+  active_cycle?: BillingCycle | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -329,7 +391,12 @@ export type AuditEventType =
   | 'RATE_UPDATED'
   | 'EXCHANGE_RATE_UPDATED'
   | 'STRUCTURE_UPDATED'
-  | 'SETTINGS_UPDATED';
+  | 'SETTINGS_UPDATED'
+  | 'CYCLE_LOCK_CHANGED'
+  | 'CYCLE_UPDATED'
+  | 'REQUEST_EXPIRED_AUTO'
+  /** @deprecated Manual cycle closure is replaced by automatic date-driven rollover. */
+  | 'BILLING_CYCLE_CLOSED';
 
 export interface AuditLogDetails {
   previous_status?: string | null;
@@ -344,9 +411,9 @@ export interface AuditLogDetails {
   batch_count?: number;
   processed_at?: string;
   change_summary?: string;
-  old_values?: Record<string, any> | null;
-  new_values?: Record<string, any> | null;
-  [key: string]: any;
+  old_values?: Record<string, unknown> | null;
+  new_values?: Record<string, unknown> | null;
+  [key: string]: unknown;
 }
 
 export interface AuditLog {
@@ -363,9 +430,9 @@ export interface AuditLog {
   entity_id: string;
   target_label?: string | null;
   summary?: string;
-  old_values?: Record<string, any> | null;
-  new_values?: Record<string, any> | null;
-  details?: AuditLogDetails | Record<string, any>;
+  old_values?: Record<string, unknown> | null;
+  new_values?: Record<string, unknown> | null;
+  details?: AuditLogDetails;
 }
 
 export interface AuditKpiMetrics {

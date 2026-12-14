@@ -96,18 +96,22 @@ export async function getPayrollDisbursalSummary(
     const dbDepartments = (departmentsRes.data || []) as { id: string; name: string; code?: string }[];
 
     // Resilient Date / Cycle Filtering:
-    // Approved requests waiting for payout must never be hidden by a strict UTC calendar-month string check.
+    // Approved requests tied to a billing_cycle_id remain strictly bound to their originating cycle
+    // and can never shift cycles based on a later approval timestamp.
     const isMatchingCycleOrMonth = (ts: any) => {
       // 1. If 'all' or no month filter, include all approved/paid requests
       if (!options.month || options.month === 'all') return true;
 
       // 2. If 'active' cycle filter
       if (options.month === 'active') {
+        if (settings.active_cycle_id && ts.billing_cycle_id) {
+          return String(ts.billing_cycle_id) === String(settings.active_cycle_id);
+        }
         if (!settings.start_date || !settings.end_date) return true;
         const startMs = new Date(settings.start_date).getTime();
         const endMs = new Date(settings.end_date).getTime();
         const bufferMs = 14 * 60 * 60 * 1000; // 14-hour buffer to comfortably span UTC vs GMT+3 boundaries
-        const datesToCheck = [ts.date, ts.created_at, ts.approved_at].filter(Boolean);
+        const datesToCheck = [ts.date, ts.created_at].filter(Boolean);
         return datesToCheck.some((dStr) => {
           const t = new Date(dStr).getTime();
           return !isNaN(t) && t >= startMs - bufferMs && t <= endMs + bufferMs;
@@ -119,7 +123,7 @@ export async function getPayrollDisbursalSummary(
         const startMs = new Date(filterStartDate).getTime();
         const endMs = new Date(filterEndDate).getTime();
         const bufferMs = 14 * 60 * 60 * 1000;
-        const datesToCheck = [ts.date, ts.created_at, ts.approved_at].filter(Boolean);
+        const datesToCheck = [ts.date, ts.created_at].filter(Boolean);
         return datesToCheck.some((dStr) => {
           const t = new Date(dStr).getTime();
           return !isNaN(t) && t >= startMs - bufferMs && t <= endMs + bufferMs;
@@ -128,7 +132,7 @@ export async function getPayrollDisbursalSummary(
 
       // 4. If month is a specific calendar month, e.g. '2026-11'
       const targetMonth = options.month;
-      const datesToCheck = [ts.date, ts.created_at, ts.approved_at].filter(Boolean);
+      const datesToCheck = [ts.date, ts.created_at].filter(Boolean);
       return datesToCheck.some((dStr) => {
         const d = new Date(dStr);
         if (isNaN(d.getTime())) return false;
@@ -401,14 +405,14 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
     const settings = await getPayrollSettings();
     const activeCycleLabel = formatCycleDates(settings.start_date, settings.end_date);
 
-    // Query dates of timesheets strictly restricted to approved/paid states
-    let query = supabase.from('timesheets').select('date, created_at, approved_at');
+    // Query dates & cycle IDs of timesheets strictly restricted to approved/paid states
+    let query = supabase.from('timesheets').select('date, created_at, approved_at, billing_cycle_id');
     if (status === 'PAID') {
       query = query.eq('status', 'PAID');
     } else if (status === 'APPROVED') {
       query = query.eq('status', 'APPROVED');
     } else {
-      // In Finance & Payroll, 'ALL' must ONLY query APPROVED and PAID requests, never PENDING or REJECTED
+      // In Finance & Payroll, 'ALL' must ONLY query APPROVED and PAID requests, never PENDING, REJECTED, or EXPIRED
       query = query.in('status', ['APPROVED', 'PAID']);
     }
     const { data: timesheets } = await query;
@@ -425,12 +429,21 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
       for (const t of timesheets) {
         totalCount++;
 
-        // Check if falls within active cycle
-        const dates = [t.date, t.created_at, t.approved_at].filter(Boolean);
-        const inActive = startMs && endMs && dates.some((dStr) => {
-          const ms = new Date(dStr).getTime();
-          return !isNaN(ms) && ms >= startMs - bufferMs && ms <= endMs + bufferMs;
-        });
+        // Check if belongs to active cycle strictly via billing_cycle_id first
+        let inActive = false;
+        if (settings.active_cycle_id && t.billing_cycle_id) {
+          inActive = String(t.billing_cycle_id) === String(settings.active_cycle_id);
+        } else {
+          const dates = [t.date, t.created_at].filter(Boolean);
+          inActive = Boolean(
+            startMs &&
+              endMs &&
+              dates.some((dStr) => {
+                const ms = new Date(dStr).getTime();
+                return !isNaN(ms) && ms >= startMs - bufferMs && ms <= endMs + bufferMs;
+              })
+          );
+        }
         if (inActive) activeCount++;
 
         // Add to month map with Iraq/local timezone awareness

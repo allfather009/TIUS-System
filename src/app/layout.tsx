@@ -29,6 +29,7 @@ import { SidebarProvider } from '@/lib/context/SidebarContext';
 import { UserRole, VALID_ROLES } from '@/types/database';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { getEffectiveRoles } from '@/lib/utils/roles';
 
 export default async function RootLayout({
   children,
@@ -84,24 +85,46 @@ export default async function RootLayout({
       const supabase = await createClient();
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        const { data: dbUser } = await supabase
-          .from('users')
-          .select('id, name, role, email, academic_title, staff_id, avatar_url, custom_permissions, department_ids, departments, department:departments(name)')
-          .eq('id', user.id)
-          .maybeSingle();
+        const [{ data: dbUser }, { data: dhRows }, { data: facRow }] = await Promise.all([
+          supabase
+            .from('users')
+            .select('id, name, role, roles, email, academic_title, staff_id, avatar_url, custom_permissions, department_id, managed_department_ids, managed_faculty_id, department_ids, departments, department:departments(name)')
+            .eq('id', user.id)
+            .maybeSingle(),
+          supabase.from('department_heads').select('department_id').eq('user_id', user.id),
+          supabase.from('faculties').select('id').eq('dean_user_id', user.id).maybeSingle(),
+        ]);
 
         if (dbUser) {
+          const managedDeptIds = Array.from(
+            new Set([
+              ...(dbUser.managed_department_ids || []),
+              ...(dhRows || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
+            ])
+          );
+          const managedFacultyId = dbUser.managed_faculty_id || (facRow as any)?.id || null;
+          const effectiveRoles = getEffectiveRoles({
+            role: dbUser.role,
+            roles: dbUser.roles,
+            managed_faculty_id: managedFacultyId,
+            managed_department_ids: managedDeptIds,
+          });
+
           initialRealUser = {
             id: dbUser.id,
             name: dbUser.name,
             email: dbUser.email,
             role: dbUser.role as UserRole,
+            roles: effectiveRoles,
             roleTitle: dbUser.academic_title || dbUser.role,
             academic_title: dbUser.academic_title || undefined,
             avatarUrl: dbUser.avatar_url || '',
             avatar_url: dbUser.avatar_url || null,
             staffId: dbUser.staff_id || '',
             departmentName: (dbUser.department as any)?.name || '',
+            department_id: dbUser.department_id || null,
+            managed_department_ids: managedDeptIds,
+            managed_faculty_id: managedFacultyId,
             department_ids: dbUser.department_ids || [],
             departments: dbUser.departments || [],
             custom_permissions: dbUser.custom_permissions || {},

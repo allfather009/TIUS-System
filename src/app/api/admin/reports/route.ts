@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { hasAnyRole, isHodUser } from '@/lib/utils/roles';
 import {
   getTIUPayrollCycleForMonth,
   getPreviousTIUPayrollCycle,
@@ -346,9 +347,12 @@ export async function GET(request: NextRequest) {
       }
     });
 
-    // 3. Role Scoping for HOD
-    const isHod = caller.role === 'HOD';
+    // 3. Role Scoping for HOD (supports dual Dean + HoD users as well)
     const callerUser = caller.id ? userMap.get(caller.id) : null;
+    const isGlobalViewer =
+      ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(caller.role) ||
+      Boolean(callerUser && hasAnyRole(callerUser, ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT']));
+    const isHod = !isGlobalViewer && (caller.role === 'HOD' || Boolean(callerUser && isHodUser(callerUser)));
     let allowedDeptIds = new Set<string>();
 
     if (isHod && callerUser) {
@@ -491,7 +495,7 @@ export async function GET(request: NextRequest) {
     let unpaidApprovedCostIQD = 0;
     let overCapCount = 0;
 
-    const statusCounts = { pending: 0, approved: 0, rejected: 0, paid: 0, total: 0 };
+    const statusCounts = { pending: 0, approved: 0, rejected: 0, paid: 0, expired: 0, total: 0 };
 
     // Breakdown maps
     const deptAggs = new Map<string, any>();
@@ -521,9 +525,10 @@ export async function GET(request: NextRequest) {
       if (s === 'PAID') statusCounts.paid++;
       else if (s === 'APPROVED') statusCounts.approved++;
       else if (s === 'REJECTED' || s === 'REJECTED_BY_DEAN') statusCounts.rejected++;
+      else if (s === 'EXPIRED') statusCounts.expired++;
       else statusCounts.pending++;
 
-      if (t.is_special_condition) overCapCount++;
+      if (s !== 'EXPIRED' && t.is_special_condition) overCapCount++;
 
       const isApprovedOrPaid = s === 'APPROVED' || s === 'PAID';
       const hours = Number(t.hours || 0);
@@ -672,7 +677,7 @@ export async function GET(request: NextRequest) {
       }
       const tData = teacherAggs.get(teacherId);
       if (s === 'REJECTED') tData.rejectedCount++;
-      if (t.is_special_condition) tData.overCapCount++;
+      if (s !== 'EXPIRED' && t.is_special_condition) tData.overCapCount++;
       if (isApprovedOrPaid) {
         tData.approvedHours += hours;
         tData.totalEarnedIQD += costIQD;

@@ -77,8 +77,8 @@ export interface PayrollDisbursalSummary {
 }
 
 export const EMPTY_PAYROLL_DATA: PayrollDisbursalSummary = {
-  cycleName: 'Cycle: October 2024',
-  activeCycleLabel: 'Active Cycle: Sep 25 - Oct 25',
+  cycleName: 'Active Cycle',
+  activeCycleLabel: 'Active Cycle',
   closingDate: 'End of Month',
   totalExtraHoursBilled: 0,
   hoursBreakdownFT: 0,

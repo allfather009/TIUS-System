@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { getUniversityWeekBounds, getActiveTIUPayrollCycle } from '@/lib/utils';
+import { isDeanUser, isDualDeanHod } from '@/lib/utils/roles';
+import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 
 export interface RequestDetailsClaim {
   id: string;
@@ -44,16 +46,29 @@ export interface RequestDetailsClaim {
   rejected_by_role?: 'DEAN' | 'COORDINATOR' | null;
   dean_approved_by?: string | null;
   dean_approved_at?: string | null;
+  dean_endorsement_note?: string | null;
   dean_approver?: {
     id: string;
     name: string;
     email: string;
     role?: string;
+    roles?: string[];
     academic_title?: string | null;
   } | null;
   was_rejected_by_coordinator?: boolean | null;
   previous_coordinator_rejection_reason?: string | null;
   previous_coordinator_rejected_at?: string | null;
+  billing_cycle_id?: string | null;
+  expiration_reason?: string | null;
+  expired_at?: string | null;
+  billing_cycle?: {
+    id: string;
+    cycle_name: string;
+    start_date: string;
+    end_date: string;
+    status: string;
+    closed_at?: string | null;
+  } | null;
   created_at?: string;
   approved_at?: string | null;
   prior_approved_hours?: number;
@@ -64,6 +79,8 @@ export interface RequestDetailsClaim {
     name: string;
     email: string;
     role?: string;
+    roles?: string[];
+    managed_faculty_id?: string | null;
     academic_title?: string | null;
     max_weekly_hours?: number | null;
     department?: {
@@ -77,6 +94,8 @@ export interface RequestDetailsClaim {
     name: string;
     email: string;
     role?: string;
+    roles?: string[];
+    managed_faculty_id?: string | null;
     academic_title?: string | null;
   } | null;
 }
@@ -127,8 +146,8 @@ export function RequestDetailsModal({
     dynamicCap != null
       ? dynamicCap
       : teacher?.max_weekly_hours != null
-      ? Number(teacher.max_weekly_hours)
-      : 8.0;
+        ? Number(teacher.max_weekly_hours)
+        : 8.0;
 
   // Relevant approved/endorsed statuses based on workflow context:
   // - Dean review: Hours already endorsed to coordinator (PENDING_COORDINATOR), approved (APPROVED), or paid (PAID)
@@ -232,15 +251,22 @@ export function RequestDetailsModal({
     };
   }, [isOpen, claim?.id, teacherId, weekBounds.startDate, weekBounds.endDate, teacher?.max_weekly_hours, approvedStatuses]);
 
-  // Active TIU Payroll Cycle calculation for this claim's date
+  // Billing cycle calculation (prefer persisted billing_cycle relation, fallback to TIU calendar rule)
   const activeCycle = useMemo(() => {
+    if (claim?.billing_cycle?.start_date && claim?.billing_cycle?.end_date) {
+      return {
+        startDate: String(claim.billing_cycle.start_date).split('T')[0],
+        endDate: String(claim.billing_cycle.end_date).split('T')[0],
+        label: claim.billing_cycle.cycle_name,
+      };
+    }
     if (!claim?.date) return null;
     try {
       return getActiveTIUPayrollCycle(claim.date);
     } catch {
       return null;
     }
-  }, [claim?.date]);
+  }, [claim?.billing_cycle, claim?.date]);
 
   const formattedCycleRange = useMemo(() => {
     if (!activeCycle) return '';
@@ -266,12 +292,15 @@ export function RequestDetailsModal({
     fetchedPriorHours !== null
       ? fetchedPriorHours
       : immediatePriorHours !== null
-      ? immediatePriorHours
-      : claim.prior_approved_hours != null
-      ? Number(claim.prior_approved_hours)
-      : 0;
-  const newWeeklyTotal = Number((priorWeekHours + thisRequestHours).toFixed(1));
-  const exceedsCap = newWeeklyTotal > effectiveWeeklyCap;
+        ? immediatePriorHours
+        : claim.prior_approved_hours != null
+          ? Number(claim.prior_approved_hours)
+          : 0;
+  const isTerminalInactive = claim.status === 'EXPIRED' || claim.status === 'REJECTED';
+  const newWeeklyTotal = isTerminalInactive
+    ? Number(priorWeekHours.toFixed(1))
+    : Number((priorWeekHours + thisRequestHours).toFixed(1));
+  const exceedsCap = !isTerminalInactive && newWeeklyTotal > effectiveWeeklyCap;
   const overageHours = exceedsCap ? Number((newWeeklyTotal - effectiveWeeklyCap).toFixed(1)) : 0;
 
   // Scaling math for the progress bar
@@ -282,11 +311,11 @@ export function RequestDetailsModal({
 
   const initials = teacher?.name
     ? teacher.name
-        .split(' ')
-        .map((n) => n[0])
-        .join('')
-        .slice(0, 2)
-        .toUpperCase()
+      .split(' ')
+      .map((n) => n[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase()
     : 'FA';
 
   // Parse theoretical vs practical hours from session_type
@@ -337,19 +366,38 @@ export function RequestDetailsModal({
     claim.notes && !isAutoString
       ? claim.notes
       : claim.notes && claim.notes.includes('•') && claim.notes.split('•').length > 2
-      ? claim.notes.split('•').slice(2).join('•').trim()
-      : null;
+        ? claim.notes.split('•').slice(2).join('•').trim()
+        : null;
 
   // Clean HoD notes to display:
   const displayNotes =
     customNotes && customNotes.trim().length > 0
       ? customNotes.trim()
       : claim.notes && claim.notes.trim().length > 0 && !claim.notes.includes('Cycle') && !claim.notes.includes('Semester') && claim.notes !== claim.course_activity
-      ? claim.notes.trim()
-      : null;
+        ? claim.notes.trim()
+        : null;
 
   const isPendingDean = claim.status === 'PENDING_DEAN';
   const isPendingCoordinator = claim.status === 'PENDING_COORDINATOR' || claim.status === 'PENDING';
+
+  const isSelfSubmission = Boolean(
+    claim.submitted_by_id &&
+    (claim.teacher_id || teacher?.id) &&
+    claim.submitted_by_id === (claim.teacher_id || teacher?.id)
+  );
+  const isDeanHodSelfSubmission = Boolean(
+    claim.dean_endorsement_note?.includes('Dean/HoD Self-Submission') ||
+    (isSelfSubmission &&
+      (isDualDeanHod(submitter as any) ||
+        isDeanUser(submitter as any) ||
+        isDualDeanHod(teacher as any) ||
+        (claim.status === 'PENDING_COORDINATOR' && !claim.dean_approved_by && !claim.dean_approved_at)))
+  );
+  const isAutoEndorsedDean = Boolean(
+    !isDeanHodSelfSubmission &&
+    (claim.dean_endorsement_note?.includes('Auto-endorsed') ||
+      (claim.dean_approved_by && claim.submitted_by_id && claim.dean_approved_by === claim.submitted_by_id && !isSelfSubmission))
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-200">
@@ -394,9 +442,23 @@ export function RequestDetailsModal({
                   </span>
                 )}
                 {claim.status === 'PENDING_COORDINATOR' && (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-900 text-xs font-bold border border-blue-200 shadow-2xs">
-                    <span className="w-2 h-2 rounded-full bg-blue-500" />
-                    Stage 2: Endorsed by Dean • Awaiting Coordinator
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border shadow-2xs ${isDeanHodSelfSubmission
+                      ? 'bg-purple-50 text-purple-900 border-purple-200'
+                      : 'bg-blue-50 text-blue-900 border-blue-200'
+                      }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${isDeanHodSelfSubmission ? 'bg-purple-600' : 'bg-blue-500'
+                        }`}
+                    />
+                    {isDeanHodSelfSubmission
+                      ? 'Dean/HoD Self-Submission • Awaiting Coordinator'
+                      : isAutoEndorsedDean
+                        ? 'Stage 2: Auto-Endorsed (Faculty Dean) • Awaiting Coordinator'
+                        : !claim.dean_approved_by && !claim.dean_approved_at
+                          ? 'Stage 2: Direct to Coordinator • Awaiting Review'
+                          : 'Stage 2: Endorsed by Dean • Awaiting Coordinator'}
                   </span>
                 )}
                 {claim.status === 'APPROVED' && (
@@ -417,7 +479,10 @@ export function RequestDetailsModal({
                     Rejected by {claim.rejected_by_role === 'DEAN' ? 'Faculty Dean' : 'Coordinator'}
                   </span>
                 )}
-                {!['PENDING_DEAN', 'PENDING_COORDINATOR', 'APPROVED', 'PAID', 'REJECTED'].includes(claim.status) && (
+                {claim.status === 'EXPIRED' && (
+                  <ExpiredStatusBadge title={claim.expiration_reason || undefined} />
+                )}
+                {!['PENDING_DEAN', 'PENDING_COORDINATOR', 'APPROVED', 'PAID', 'REJECTED', 'EXPIRED'].includes(claim.status) && (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">
                     {claim.status}
                   </span>
@@ -434,6 +499,50 @@ export function RequestDetailsModal({
               </span>
             </div>
           </div>
+
+          {/* Expired (Cycle Closed) Neutral Info Banner */}
+          {claim.status === 'EXPIRED' && (
+            <div className="p-3.5 rounded-2xl bg-slate-100/90 border border-slate-300 text-xs space-y-1 shadow-2xs">
+              <div className="flex items-center gap-2 text-slate-800 font-bold">
+                <Clock className="w-4 h-4 text-slate-500 shrink-0" />
+                <span className="uppercase tracking-wide">
+                  Expired (Cycle Closed) &bull; Actions Locked
+                </span>
+              </div>
+              <p className="text-slate-600 leading-relaxed font-medium">
+                {claim.expiration_reason ||
+                  'This claim expired because its billing cycle closed prior to final approval and cannot roll over into a newer payroll cycle.'}
+              </p>
+              {claim.expired_at && (
+                <p className="text-[10px] text-slate-500 font-mono pt-0.5">
+                  Cutoff Recorded:{' '}
+                  {new Date(claim.expired_at).toLocaleString('en-US', {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  })}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Dean/HoD Self-Submission Sole Reviewer Banner */}
+          {isDeanHodSelfSubmission && (
+            <div className="p-3.5 rounded-2xl bg-purple-50/90 border border-purple-200 text-xs space-y-1 shadow-2xs">
+              <div className="flex items-center gap-2 text-purple-950 font-bold">
+                <ShieldCheck className="w-4 h-4 text-purple-700 shrink-0" />
+                <span className="uppercase tracking-wide">
+                  Dean/HoD Self-Submission &bull; Coordinator Sole Reviewer
+                </span>
+              </div>
+              <p className="text-purple-900 leading-relaxed font-medium">
+                Stage 1 Faculty Dean endorsement was automatically skipped because the submitter (
+                <strong className="text-purple-950">
+                  {submitter?.name || teacher?.name || 'Dean & HoD'}
+                </strong>
+                ) holds Dean authority and cannot endorse their own teaching hours claim. The Academic Coordinator serves as the sole academic reviewer.
+              </p>
+            </div>
+          )}
 
           {/* Prominent Special Exception Warning Block */}
           {(claim.is_special_condition || exceedsCap) && (
@@ -667,30 +776,26 @@ export function RequestDetailsModal({
 
               {/* 4. New Weekly Total */}
               <div
-                className={`p-2.5 rounded-xl border ${
-                  exceedsCap
-                    ? 'bg-rose-50/80 border-rose-300'
-                    : 'bg-emerald-50/80 border-emerald-200'
-                }`}
+                className={`p-2.5 rounded-xl border ${exceedsCap
+                  ? 'bg-rose-50/80 border-rose-300'
+                  : 'bg-emerald-50/80 border-emerald-200'
+                  }`}
               >
                 <span
-                  className={`text-[10px] font-bold uppercase tracking-wider block ${
-                    exceedsCap ? 'text-rose-700' : 'text-emerald-700'
-                  }`}
+                  className={`text-[10px] font-bold uppercase tracking-wider block ${exceedsCap ? 'text-rose-700' : 'text-emerald-700'
+                    }`}
                 >
                   New Total
                 </span>
                 <span
-                  className={`font-extrabold text-sm font-mono ${
-                    exceedsCap ? 'text-rose-950' : 'text-emerald-950'
-                  }`}
+                  className={`font-extrabold text-sm font-mono ${exceedsCap ? 'text-rose-950' : 'text-emerald-950'
+                    }`}
                 >
                   {newWeeklyTotal.toFixed(1)} hrs
                 </span>
                 <span
-                  className={`text-[9px] font-bold block mt-0.5 ${
-                    exceedsCap ? 'text-rose-600' : 'text-emerald-600'
-                  }`}
+                  className={`text-[9px] font-bold block mt-0.5 ${exceedsCap ? 'text-rose-600' : 'text-emerald-600'
+                    }`}
                 >
                   {exceedsCap ? '⚠️ Over Cap' : '✓ Within Cap'}
                 </span>
@@ -729,9 +834,8 @@ export function RequestDetailsModal({
                   />
                   {/* This claim segment */}
                   <div
-                    className={`h-full transition-all duration-300 ${
-                      exceedsCap ? 'bg-rose-500' : 'bg-amber-500'
-                    }`}
+                    className={`h-full transition-all duration-300 ${exceedsCap ? 'bg-rose-500' : 'bg-amber-500'
+                      }`}
                     style={{ width: `${newPercent}%` }}
                     title={`This claim: +${thisRequestHours.toFixed(1)} hrs`}
                   />
@@ -756,9 +860,8 @@ export function RequestDetailsModal({
                   </span>
                   <span className="flex items-center gap-1">
                     <span
-                      className={`w-2 h-2 rounded-full inline-block ${
-                        exceedsCap ? 'bg-rose-500' : 'bg-amber-500'
-                      }`}
+                      className={`w-2 h-2 rounded-full inline-block ${exceedsCap ? 'bg-rose-500' : 'bg-amber-500'
+                        }`}
                     />
                     <span>This Claim (+{thisRequestHours.toFixed(1)}h)</span>
                   </span>
@@ -835,19 +938,26 @@ export function RequestDetailsModal({
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
                 <div>
-                  <span className="font-bold block">Stage 1 Endorsed by Faculty Dean</span>
+                  <span className="font-bold block">
+                    {isAutoEndorsedDean
+                      ? 'Auto-endorsed (Submitter is Faculty Dean)'
+                      : claim.dean_endorsement_note || 'Stage 1 Endorsed by Faculty Dean'}
+                  </span>
                   {claim.dean_approver?.name && (
-                    <span className="text-[11px] text-blue-700">Dean: {claim.dean_approver.name}</span>
+                    <span className="text-[11px] text-blue-700">
+                      Dean: {claim.dean_approver.name}
+                      {isAutoEndorsedDean ? ' • Dual Dean & HoD' : ''}
+                    </span>
                   )}
                 </div>
               </div>
               <span className="text-[11px] text-blue-700 font-mono">
                 {claim.dean_approved_at
                   ? new Date(claim.dean_approved_at).toLocaleDateString('en-US', {
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })
                   : 'Endorsed'}
               </span>
             </div>
@@ -872,9 +982,9 @@ export function RequestDetailsModal({
               Submitted on:{' '}
               {claim.created_at
                 ? new Date(claim.created_at).toLocaleString('en-US', {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  })
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                })
                 : new Date(claim.date).toLocaleDateString('en-US')}
             </span>
             <span className="font-mono text-[10px] text-slate-400">ID: {claim.id.slice(0, 8)}...</span>

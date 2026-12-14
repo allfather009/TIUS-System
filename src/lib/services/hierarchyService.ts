@@ -1,6 +1,7 @@
 import { createClient } from '@/lib/supabase/client';
 import { Faculty, Department, Stage, Course } from '@/types/database';
 import { recordAuditLog, resolveClientActor } from './auditService';
+import { isDeanUser } from '@/lib/utils/roles';
 
 export async function getHierarchyData() {
   const supabase = createClient();
@@ -8,7 +9,7 @@ export async function getHierarchyData() {
   const [facultiesRes, departmentsRes, stagesRes, coursesRes] = await Promise.all([
     supabase
       .from('faculties')
-      .select('*, dean:users!faculties_dean_user_id_fkey(id, name, email, role, academic_title)')
+      .select('*, dean:users!faculties_dean_user_id_fkey(id, name, email, role, roles, academic_title, managed_faculty_id, managed_department_ids)')
       .order('name'),
     supabase.from('departments').select('*').order('name'),
     supabase.from('stages').select('*').order('level'),
@@ -453,41 +454,96 @@ export async function updateCourse(id: string, name: string, code: string, credi
   return data as Course;
 }
 
+export async function assignFacultyDean(
+  facultyId: string,
+  deanUserId: string | null
+): Promise<{ success: boolean; data?: Faculty; error?: string }> {
+  try {
+    const res = await fetch('/api/admin/structure', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'ASSIGN_FACULTY_DEAN',
+        facultyId,
+        deanUserId,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      return { success: false, error: json.error || 'Failed to assign Faculty Dean.' };
+    }
+    return { success: true, data: json.data as Faculty };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to assign Faculty Dean.' };
+  }
+}
+
+export interface SmartRoutingResult {
+  status: 'PENDING_DEAN' | 'PENDING_COORDINATOR';
+  routingMode:
+    | 'AUTO_ENDORSED_DEAN'
+    | 'DEAN_HOD_SELF_SUBMISSION'
+    | 'STANDARD_DEAN'
+    | 'DIRECT_COORDINATOR';
+  deanApprovedBy: string | null;
+  deanApprovedAt: string | null;
+  deanEndorsementNote: string | null;
+  facultyId: string | null;
+  facultyName: string | null;
+  isSubmitterFacultyDean: boolean;
+}
+
 /**
- * Resolves whether a timesheet request for a given department should be routed
- * to 'PENDING_DEAN' (Stage 1: Faculty Dean endorsement) or 'PENDING_COORDINATOR'
- * (direct Stage 2 Coordinator review).
- *
- * Routing Rules:
- * 1. Find department's governing faculty (faculties.id).
- * 2. If faculty.require_dean_approval is true AND:
- *    - Faculty has an assigned active Dean (dean_user_id), OR
- *    - Acting Dean Coverage is enabled in system settings for this faculty ID:
- *    => Route to 'PENDING_DEAN'.
- * 3. Otherwise (dean approval disabled, no dean assigned & no coverage) => 'PENDING_COORDINATOR'.
+ * Smart Approval Routing Resolver for Extra Hours Requests:
+ * Checks whether the submitter is also the Dean of the department's parent Faculty:
+ * - Case A (Department Member): Auto-complete Stage 1 (dean_approved_by = submitter) and route straight to PENDING_COORDINATOR
+ *   with note "Auto-endorsed (Submitter is Faculty Dean)".
+ * - Case B (Myself / Self-Submission): Route straight to PENDING_COORDINATOR without dean_approved_by so they never
+ *   endorse their own payout, tagged as "Dean/HoD Self-Submission: Stage 1 Skipped".
+ * - Case C (Other HoDs / Non-Dean submitter): Use normal two-stage routing (PENDING_DEAN when faculty requires Dean endorsement).
  */
-export async function resolveApprovalRouting(
-  departmentId?: string | null,
-  client?: any
-): Promise<'PENDING_DEAN' | 'PENDING_COORDINATOR'> {
+export async function resolveSmartApprovalRouting(params: {
+  departmentId?: string | null;
+  submittedById?: string | null;
+  teacherId?: string | null;
+  submitterUser?: {
+    id?: string | null;
+    role?: string | null;
+    roles?: string[] | null;
+    managed_faculty_id?: string | null;
+  } | null;
+  client?: any;
+}): Promise<SmartRoutingResult> {
+  const { departmentId, submittedById, teacherId, submitterUser, client } = params;
+  const fallbackDirect: SmartRoutingResult = {
+    status: 'PENDING_COORDINATOR',
+    routingMode: 'DIRECT_COORDINATOR',
+    deanApprovedBy: null,
+    deanApprovedAt: null,
+    deanEndorsementNote: null,
+    facultyId: null,
+    facultyName: null,
+    isSubmitterFacultyDean: false,
+  };
+
   try {
     const supabase = client || createClient();
-    if (!departmentId) return 'PENDING_COORDINATOR';
+    if (!departmentId) return fallbackDirect;
 
     // 1. Fetch department to get faculty_id
     const { data: dept } = await supabase
       .from('departments')
-      .select('faculty_id')
+      .select('id, faculty_id')
       .eq('id', departmentId)
       .maybeSingle();
 
-    if (!dept?.faculty_id) return 'PENDING_COORDINATOR';
+    if (!dept?.faculty_id) return fallbackDirect;
 
     // 2. Fetch faculty and system settings
     const [facRes, sysRes] = await Promise.all([
       supabase
         .from('faculties')
-        .select('id, require_dean_approval, dean_user_id, is_active')
+        .select('id, name, require_dean_approval, dean_user_id, is_active')
         .eq('id', dept.faculty_id)
         .maybeSingle(),
       supabase
@@ -498,8 +554,69 @@ export async function resolveApprovalRouting(
     ]);
 
     const faculty = facRes.data;
-    if (!faculty || faculty.is_active === false || faculty.require_dean_approval === false) {
-      return 'PENDING_COORDINATOR';
+    if (!faculty || faculty.is_active === false) {
+      return fallbackDirect;
+    }
+
+    // 3. Determine submitter user record if needed
+    let resolvedSubmitter = submitterUser;
+    if (!resolvedSubmitter && submittedById) {
+      const { data: uRow } = await supabase
+        .from('users')
+        .select('id, role, roles, managed_faculty_id')
+        .eq('id', submittedById)
+        .maybeSingle();
+      resolvedSubmitter = uRow || null;
+    }
+
+    // Check: Is the submitter also the Dean of this department's parent Faculty?
+    const isSubmitterParentFacultyDean = Boolean(
+      submittedById &&
+        (faculty.dean_user_id === submittedById ||
+          (resolvedSubmitter?.managed_faculty_id === faculty.id && isDeanUser(resolvedSubmitter)))
+    );
+
+    const isSelfSubmission = Boolean(
+      submittedById && teacherId && submittedById === teacherId
+    );
+
+    if (isSubmitterParentFacultyDean) {
+      if (isSelfSubmission) {
+        // Case B — Submitting for themselves (Myself):
+        // Bypass Stage 1 entirely so they never endorse their own payout -> Stage 2 Coordinator (sole academic reviewer).
+        return {
+          status: 'PENDING_COORDINATOR',
+          routingMode: 'DEAN_HOD_SELF_SUBMISSION',
+          deanApprovedBy: null,
+          deanApprovedAt: null,
+          deanEndorsementNote: 'Dean/HoD Self-Submission: Stage 1 Skipped',
+          facultyId: faculty.id,
+          facultyName: faculty.name || null,
+          isSubmitterFacultyDean: true,
+        };
+      }
+
+      // Case A — Submitting for a department member:
+      // Auto-complete Stage 1 Dean Endorsement and route straight to Stage 2 Coordinator.
+      return {
+        status: 'PENDING_COORDINATOR',
+        routingMode: 'AUTO_ENDORSED_DEAN',
+        deanApprovedBy: submittedById || null,
+        deanApprovedAt: new Date().toISOString(),
+        deanEndorsementNote: 'Auto-endorsed (Submitter is Faculty Dean)',
+        facultyId: faculty.id,
+        facultyName: faculty.name || null,
+        isSubmitterFacultyDean: true,
+      };
+    }
+
+    // Case C — Normal 2-stage flow (or direct if Dean approval not required)
+    if (faculty.require_dean_approval === false) {
+      return {
+        ...fallbackDirect,
+        facultyId: faculty.id,
+        facultyName: faculty.name || null,
+      };
     }
 
     const settings = sysRes.data;
@@ -509,13 +626,39 @@ export async function resolveApprovalRouting(
       settings.acting_dean_covered_faculty_ids.includes(faculty.id);
 
     if (faculty.dean_user_id || isCoveredByActingDean) {
-      return 'PENDING_DEAN';
+      return {
+        status: 'PENDING_DEAN',
+        routingMode: 'STANDARD_DEAN',
+        deanApprovedBy: null,
+        deanApprovedAt: null,
+        deanEndorsementNote: null,
+        facultyId: faculty.id,
+        facultyName: faculty.name || null,
+        isSubmitterFacultyDean: false,
+      };
     }
 
-    return 'PENDING_COORDINATOR';
+    return {
+      ...fallbackDirect,
+      facultyId: faculty.id,
+      facultyName: faculty.name || null,
+    };
   } catch (err) {
-    console.error('[hierarchyService] Error in resolveApprovalRouting:', err);
-    return 'PENDING_COORDINATOR';
+    console.error('[hierarchyService] Error in resolveSmartApprovalRouting:', err);
+    return fallbackDirect;
   }
+}
+
+/**
+ * Resolves whether a timesheet request for a given department should be routed
+ * to 'PENDING_DEAN' (Stage 1: Faculty Dean endorsement) or 'PENDING_COORDINATOR'
+ * (direct Stage 2 Coordinator review).
+ */
+export async function resolveApprovalRouting(
+  departmentId?: string | null,
+  client?: any
+): Promise<'PENDING_DEAN' | 'PENDING_COORDINATOR'> {
+  const result = await resolveSmartApprovalRouting({ departmentId, client });
+  return result.status;
 }
 

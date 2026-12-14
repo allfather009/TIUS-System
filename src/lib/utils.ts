@@ -24,21 +24,122 @@ export interface UniversityWeekBounds {
   dateRangeLabel: string; // e.g. "Nov 1 – Nov 7" or "Oct 25 – Oct 31"
 }
 
+export const BAGHDAD_TIME_ZONE = 'Asia/Baghdad';
+
+export const MONTH_SHORT_NAMES = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+] as const;
+
+function formatDateInBaghdad(dt: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: BAGHDAD_TIME_ZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(dt);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) {
+      return `${y}-${m}-${d}`;
+    }
+  } catch {
+    // Fallback to fixed UTC+3 arithmetic if Intl timezone data is unavailable
+  }
+
+  const baghdad = new Date(dt.getTime() + 3 * 60 * 60 * 1000);
+  const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  return `${baghdad.getUTCFullYear()}-${pad(baghdad.getUTCMonth() + 1)}-${pad(baghdad.getUTCDate())}`;
+}
+
+/**
+ * Returns the YYYY-MM-DD calendar date in Asia/Baghdad (UTC+3).
+ * Literal YYYY-MM-DD date-only strings are preserved without timezone shifting;
+ * Date instances and full ISO timestamps are converted to Asia/Baghdad.
+ */
+export function getBaghdadDateStr(date?: Date | string | null): string {
+  if (typeof date === 'string') {
+    const trimmed = date.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return trimmed;
+    }
+    if (trimmed.length > 0) {
+      const parsed = new Date(trimmed);
+      if (!isNaN(parsed.getTime())) {
+        return formatDateInBaghdad(parsed);
+      }
+    }
+  }
+
+  if (date instanceof Date && !isNaN(date.getTime())) {
+    return formatDateInBaghdad(date);
+  }
+
+  return formatDateInBaghdad(new Date());
+}
+
+/**
+ * Normalizes a date-only string, Date, or parseable timestamp to YYYY-MM-DD in Asia/Baghdad.
+ * Returns null for empty, whitespace-only, or unparseable inputs instead of falling back to today.
+ */
+function normalizeToBaghdadDateOnly(value?: Date | string | null): string | null {
+  if (value instanceof Date) {
+    return isNaN(value.getTime()) ? null : getBaghdadDateStr(value);
+  }
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [y, m, d] = trimmed.split('-').map(Number);
+    const check = new Date(Date.UTC(y, m - 1, d));
+    if (
+      check.getUTCFullYear() === y &&
+      check.getUTCMonth() === m - 1 &&
+      check.getUTCDate() === d
+    ) {
+      return trimmed;
+    }
+    return null;
+  }
+
+  const parsed = new Date(trimmed);
+  if (!isNaN(parsed.getTime())) {
+    return getBaghdadDateStr(parsed);
+  }
+  return null;
+}
+
 export function parseAcademicDateInput(dateInput: Date | string | null | undefined): Date {
-  if (!dateInput) return new Date();
+  if (!dateInput) {
+    const todayBaghdad = getBaghdadDateStr();
+    const [y, m, d] = todayBaghdad.split('-').map(Number);
+    return new Date(y, m - 1, d, 12, 0, 0);
+  }
   if (typeof dateInput === 'string') {
     const trimmed = dateInput.trim();
     if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-      const [y, m, d] = trimmed.split('T')[0].split('-').map(Number);
+      const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : getBaghdadDateStr(trimmed);
+      const [y, m, d] = dateStr.split('-').map(Number);
       return new Date(y, m - 1, d, 12, 0, 0);
     }
     const parsed = new Date(trimmed);
-    return isNaN(parsed.getTime()) ? new Date() : parsed;
+    if (!isNaN(parsed.getTime())) {
+      const dateStr = getBaghdadDateStr(parsed);
+      const [y, m, d] = dateStr.split('-').map(Number);
+      return new Date(y, m - 1, d, 12, 0, 0);
+    }
   }
   if (dateInput instanceof Date && !isNaN(dateInput.getTime())) {
-    return new Date(dateInput.getTime());
+    const dateStr = getBaghdadDateStr(dateInput);
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return new Date(y, m - 1, d, 12, 0, 0);
   }
-  return new Date();
+  const todayBaghdad = getBaghdadDateStr();
+  const [y, m, d] = todayBaghdad.split('-').map(Number);
+  return new Date(y, m - 1, d, 12, 0, 0);
 }
 
 /**
@@ -91,10 +192,12 @@ export function getUniversityWeekBounds(dateInput: Date | string | null | undefi
 }
 
 /**
- * Returns the default working date: today if Sunday–Thursday, or the most recent Thursday if opened on Friday or Saturday.
+ * Returns the default working date: today in Asia/Baghdad if Sunday–Thursday,
+ * or the most recent Thursday if opened on Friday or Saturday.
  */
 export function getDefaultWorkingDate(fromDateInput?: Date | string | null): string {
-  const d = parseAcademicDateInput(fromDateInput || new Date());
+  const baghdadDateStr = getBaghdadDateStr(fromDateInput);
+  const d = parseAcademicDateInput(baghdadDateStr);
   const day = d.getDay();
   const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
   const toIso = (dt: Date) => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
@@ -109,7 +212,7 @@ export function getDefaultWorkingDate(fromDateInput?: Date | string | null): str
     const prevThu = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 2, 12, 0, 0);
     return toIso(prevThu);
   }
-  return toIso(d);
+  return baghdadDateStr;
 }
 
 /**
@@ -131,14 +234,25 @@ export interface TIUWeekBucket {
 export interface TIUPayrollCycle {
   year: number;
   monthIndex: number;
-  startDate: string;      // Sunday (YYYY-MM-DD)
-  endDate: string;        // Last Thursday (YYYY-MM-DD)
-  label: string;          // e.g. "Active Cycle: Nov 1 - Nov 26"
+  startDate: string;          // Sunday (YYYY-MM-DD)
+  endDate: string;            // Last Thursday (YYYY-MM-DD)
+  rangeLabel: string;         // e.g. "Nov 29 - Dec 31"
+  label: string;              // e.g. "Active Cycle: Nov 29 - Dec 31"
   previousCycleLabel: string; // e.g. "Previous Cycle: Sep 27 - Oct 29"
   weeksCount: number;
   weeks: TIUWeekBucket[];
 }
 
+export interface ActiveCycleSubmissionBounds {
+  startDate: string;
+  endDate: string;
+  maxSelectableDate: string;
+  todayStr: string;
+  label: string;
+  rangeLabel: string;
+}
+
+/** @deprecated Legacy preset card shape; retained until M2 removes CycleSettingsModal presets. */
 export interface TIUPayrollPresetBox {
   id: string;
   name: string;        // e.g. "Nov 2026"
@@ -151,6 +265,43 @@ export interface TIUPayrollPresetBox {
   cycleName: string;   // "Active Cycle: Nov 1 - Nov 26"
   year: number;
   monthIndex: number;
+}
+
+/**
+ * Formats a start/end YYYY-MM-DD pair using pure month-name lookup (e.g. "Nov 29 - Dec 31").
+ */
+export function formatTIUCycleDateRange(startDateStr: string, endDateStr: string): string {
+  if (!startDateStr || !endDateStr) return '';
+  const cleanStart = normalizeToBaghdadDateOnly(startDateStr) ?? String(startDateStr).trim().split('T')[0];
+  const cleanEnd = normalizeToBaghdadDateOnly(endDateStr) ?? String(endDateStr).trim().split('T')[0];
+  const startParts = cleanStart.split('-').map(Number);
+  const endParts = cleanEnd.split('-').map(Number);
+  if (startParts.length !== 3 || endParts.length !== 3) {
+    return `${cleanStart} - ${cleanEnd}`;
+  }
+
+  const [, sm, sd] = startParts;
+  const [, em, ed] = endParts;
+  const sMonth = MONTH_SHORT_NAMES[sm - 1];
+  const eMonth = MONTH_SHORT_NAMES[em - 1];
+  if (!sMonth || !eMonth || isNaN(sd) || isNaN(ed)) {
+    return `${cleanStart} - ${cleanEnd}`;
+  }
+  return `${sMonth} ${sd} - ${eMonth} ${ed}`;
+}
+
+/**
+ * Formats a TIU cycle label as "Active Cycle: ..." or "Closed Cycle: ...".
+ */
+export function formatTIUCycleLabel(
+  cycleOrDates: { startDate: string; endDate: string },
+  mode: 'active' | 'closed' = 'active'
+): string {
+  const range = formatTIUCycleDateRange(cycleOrDates.startDate, cycleOrDates.endDate);
+  if (!range) {
+    return mode === 'closed' ? 'Closed Cycle' : 'Active Cycle';
+  }
+  return mode === 'closed' ? `Closed Cycle: ${range}` : `Active Cycle: ${range}`;
 }
 
 /**
@@ -176,17 +327,16 @@ export function getTIUPayrollCycleForMonth(year: number, monthIndex: number): TI
   // Previous month's last Thursday
   const prevLastThu = getLastThursdayOfMonth(year, monthIndex - 1);
   // Start date: Sunday after previous month's last Thursday (+3 days: Fri, Sat weekend skipped)
-  const startDt = new Date(prevLastThu.getFullYear(), prevLastThu.getMonth(), prevLastThu.getDate() + 3, 0, 0, 0, 0);
+  const startDt = new Date(prevLastThu.getFullYear(), prevLastThu.getMonth(), prevLastThu.getDate() + 3, 12, 0, 0, 0);
   // End date: Last Thursday of current month
   const endDt = getLastThursdayOfMonth(year, monthIndex);
 
   const startDate = toIso(startDt);
   const endDate = toIso(endDt);
 
-  const sMonth = startDt.toLocaleDateString('en-US', { month: 'short' });
-  const eMonth = endDt.toLocaleDateString('en-US', { month: 'short' });
-  const label = `Active Cycle: ${sMonth} ${startDt.getDate()} - ${eMonth} ${endDt.getDate()}`;
-  const previousCycleLabel = `Previous Cycle: ${sMonth} ${startDt.getDate()} - ${eMonth} ${endDt.getDate()}`;
+  const rangeLabel = formatTIUCycleDateRange(startDate, endDate);
+  const label = formatTIUCycleLabel({ startDate, endDate }, 'active');
+  const previousCycleLabel = `Previous Cycle: ${rangeLabel}`;
 
   // Generate full Sunday–Saturday (Sunday–Thursday working) weekly buckets
   const weeks: TIUWeekBucket[] = [];
@@ -195,15 +345,15 @@ export function getTIUPayrollCycleForMonth(year: number, monthIndex: number): TI
 
   let idx = 1;
   while (curSunday <= lastSunday) {
-    const curSaturday = new Date(curSunday.getTime() + 6 * 86400000);
-    const curThu = new Date(curSunday.getTime() + 4 * 86400000);
+    const curSaturday = new Date(curSunday.getFullYear(), curSunday.getMonth(), curSunday.getDate() + 6, 12, 0, 0);
+    const curThu = new Date(curSunday.getFullYear(), curSunday.getMonth(), curSunday.getDate() + 4, 12, 0, 0);
 
     const wStart = toIso(curSunday);
     const wSat = toIso(curSaturday);
     const wThu = toIso(curThu);
 
-    const startM = curSunday.toLocaleDateString('en-US', { month: 'short' });
-    const endM = curSaturday.toLocaleDateString('en-US', { month: 'short' });
+    const startM = MONTH_SHORT_NAMES[curSunday.getMonth()];
+    const endM = MONTH_SHORT_NAMES[curSaturday.getMonth()];
     const dateRangeLabel = startM === endM
       ? `${startM} ${curSunday.getDate()} – ${curSaturday.getDate()}`
       : `${startM} ${curSunday.getDate()} – ${endM} ${curSaturday.getDate()}`;
@@ -217,14 +367,15 @@ export function getTIUPayrollCycleForMonth(year: number, monthIndex: number): TI
       dateRangeLabel,
     });
     idx++;
-    curSunday = new Date(curSunday.getTime() + 7 * 86400000);
+    curSunday = new Date(curSunday.getFullYear(), curSunday.getMonth(), curSunday.getDate() + 7, 12, 0, 0);
   }
 
   return {
-    year,
-    monthIndex,
+    year: endDt.getFullYear(),
+    monthIndex: endDt.getMonth(),
     startDate,
     endDate,
+    rangeLabel,
     label,
     previousCycleLabel,
     weeksCount: weeks.length,
@@ -233,6 +384,7 @@ export function getTIUPayrollCycleForMonth(year: number, monthIndex: number): TI
 }
 
 /**
+ * @deprecated Retained until M4/M2 cleanup; use getClosedTIUPayrollCycles for cycle history.
  * Calculates the exact prior TIU payroll cycle given an active cycle's start date.
  */
 export function getPreviousTIUPayrollCycle(currentCycleStart: string): TIUPayrollCycle {
@@ -247,18 +399,33 @@ export function getPreviousTIUPayrollCycle(currentCycleStart: string): TIUPayrol
 }
 
 /**
- * Determines the active TIU payroll month for any given reference date.
+ * @deprecated Manual cycle advancing has been replaced by automatic date-driven cycles; retained until M2 deletes close route.
+ * Calculates the next official TIU payroll cycle following the current cycle's end date.
+ */
+export function getNextTIUPayrollCycle(currentCycleEnd: string): TIUPayrollCycle {
+  const parsed = parseAcademicDateInput(currentCycleEnd);
+  const cleanEnd = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+  const currentMonthCycle = getTIUPayrollCycleForMonth(parsed.getFullYear(), parsed.getMonth());
+
+  if (cleanEnd >= currentMonthCycle.endDate) {
+    return getTIUPayrollCycleForMonth(parsed.getFullYear(), parsed.getMonth() + 1);
+  }
+  return currentMonthCycle;
+}
+
+/**
+ * Determines the active TIU payroll month for any given reference date (resolved in Asia/Baghdad).
  * If reference date is after the last Thursday of the calendar month,
  * the active cycle rolls forward to the following month.
  */
 export function getActiveTIUYearMonth(referenceDate?: Date | string | null): { year: number; monthIndex: number } {
-  const d = parseAcademicDateInput(referenceDate || new Date());
+  const dStr = getBaghdadDateStr(referenceDate);
+  const d = parseAcademicDateInput(dStr);
   const year = d.getFullYear();
   const monthIndex = d.getMonth();
 
   const lastThu = getLastThursdayOfMonth(year, monthIndex);
   const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
-  const dStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const lastThuStr = `${lastThu.getFullYear()}-${pad(lastThu.getMonth() + 1)}-${pad(lastThu.getDate())}`;
 
   if (dStr > lastThuStr) {
@@ -273,14 +440,158 @@ export function getActiveTIUYearMonth(referenceDate?: Date | string | null): { y
 }
 
 /**
- * Calculates the active TIU payroll cycle based on today's date (or reference date).
+ * Calculates the active TIU payroll cycle based on today's date in Asia/Baghdad (or reference date).
  */
 export function getActiveTIUPayrollCycle(referenceDate?: Date | string | null): TIUPayrollCycle {
-  const { year, monthIndex } = getActiveTIUYearMonth(referenceDate);
+  const { year, monthIndex } = getActiveTIUYearMonth(getBaghdadDateStr(referenceDate));
   return getTIUPayrollCycleForMonth(year, monthIndex);
 }
 
 /**
+ * Maps any date (including Fri/Sat weekend gaps) to its governing TIU payroll cycle consistently.
+ */
+export function getTIUPayrollCycleForDate(dateInput: Date | string): TIUPayrollCycle {
+  const { year, monthIndex } = getActiveTIUYearMonth(getBaghdadDateStr(dateInput));
+  return getTIUPayrollCycleForMonth(year, monthIndex);
+}
+
+/**
+ * Returns closed TIU payroll cycles strictly prior to the active cycle's startDate,
+ * ordered newest-first and formatted with "Closed Cycle: ...". Never returns active or future cycles.
+ */
+export function getClosedTIUPayrollCycles(
+  referenceDate?: Date | string | null,
+  earliestDateStr?: string
+): TIUPayrollCycle[] {
+  const activeCycle = getActiveTIUPayrollCycle(referenceDate);
+  const cleanEarliest = normalizeToBaghdadDateOnly(earliestDateStr);
+  const maxCycles = cleanEarliest ? 36 : 12;
+
+  const closedCycles: TIUPayrollCycle[] = [];
+  for (let offset = 1; offset <= maxCycles; offset++) {
+    const targetDt = new Date(activeCycle.year, activeCycle.monthIndex - offset, 1, 12, 0, 0);
+    const cycle = getTIUPayrollCycleForMonth(targetDt.getFullYear(), targetDt.getMonth());
+    if (cycle.endDate >= activeCycle.startDate) {
+      continue;
+    }
+    if (cleanEarliest && cycle.endDate < cleanEarliest) {
+      break;
+    }
+    closedCycles.push({
+      ...cycle,
+      label: formatTIUCycleLabel(cycle, 'closed'),
+    });
+  }
+
+  return closedCycles;
+}
+
+/**
+ * Computes active-cycle submission date bounds in Asia/Baghdad.
+ * On Fri/Sat gaps prior to Sunday start, maxSelectableDate < startDate (no selectable dates until Sunday opens).
+ */
+export function getActiveCycleSubmissionBounds(
+  referenceDate?: Date | string | null
+): ActiveCycleSubmissionBounds {
+  const todayStr = getBaghdadDateStr(referenceDate);
+  const activeCycle = getActiveTIUPayrollCycle(todayStr);
+  const maxSelectableDate = todayStr < activeCycle.endDate ? todayStr : activeCycle.endDate;
+
+  return {
+    startDate: activeCycle.startDate,
+    endDate: activeCycle.endDate,
+    maxSelectableDate,
+    todayStr,
+    label: activeCycle.label,
+    rangeLabel: activeCycle.rangeLabel,
+  };
+}
+
+export const PENDING_APPROVAL_STATUSES = [
+  'PENDING',
+  'PENDING_DEAN',
+  'PENDING_HOD_APPROVAL',
+  'PENDING_COORDINATOR',
+] as const;
+
+export function isPendingApprovalStatus(status?: string | null): boolean {
+  const norm = String(status || '').trim().toUpperCase();
+  return (PENDING_APPROVAL_STATUSES as readonly string[]).includes(norm);
+}
+
+export interface ClaimBillingCycleLike {
+  id?: string | null;
+  status?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  cycle_name?: string | null;
+}
+
+export interface ClaimExpirationInput {
+  status?: string | null;
+  date?: string | null;
+  billing_cycle?: ClaimBillingCycleLike | ClaimBillingCycleLike[] | null;
+}
+
+/**
+ * Pure defense-in-depth expiration predicate:
+ * - True if status is already 'EXPIRED'
+ * - Or if claim is in a pending approval status AND its billing cycle is CLOSED,
+ *   or its billing cycle end_date has passed (< today in Asia/Baghdad),
+ *   or its claim date precedes the current active cycle's startDate.
+ */
+export function isClaimCycleExpired(
+  claim: ClaimExpirationInput | null | undefined,
+  referenceDate?: Date | string | null
+): boolean {
+  if (!claim) return false;
+
+  const normStatus = String(claim.status || '').trim().toUpperCase();
+  if (normStatus === 'EXPIRED') return true;
+  if (!isPendingApprovalStatus(normStatus)) return false;
+
+  const todayStr = getBaghdadDateStr(referenceDate);
+  const activeCycle = getActiveTIUPayrollCycle(todayStr);
+
+  const rawCycle = claim.billing_cycle;
+  const cycleObj = Array.isArray(rawCycle) ? (rawCycle[0] ?? null) : (rawCycle ?? null);
+
+  if (cycleObj) {
+    const cycleStatus = String(cycleObj.status || '').trim().toUpperCase();
+    if (cycleStatus === 'CLOSED') {
+      return true;
+    }
+    if (cycleObj.end_date) {
+      const cycleEnd = normalizeToBaghdadDateOnly(cycleObj.end_date);
+      if (cycleEnd && cycleEnd < todayStr) {
+        return true;
+      }
+    }
+  }
+
+  if (claim.date) {
+    const claimDate = normalizeToBaghdadDateOnly(claim.date);
+    if (claimDate && claimDate < activeCycle.startDate) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function resolveEffectiveStatus(
+  claim: ClaimExpirationInput | null | undefined,
+  referenceDate?: Date | string | null
+): string {
+  if (!claim) return '';
+  if (isClaimCycleExpired(claim, referenceDate)) {
+    return 'EXPIRED';
+  }
+  return String(claim.status || '').trim().toUpperCase();
+}
+
+/**
+ * @deprecated Retained until M2 removes preset cards from CycleSettingsModal.
  * Dynamically computes the 3 TIU cycle preset boxes [Previous, Current, Next]
  * centered around the active payroll cycle month for the given reference date.
  */
@@ -293,24 +604,19 @@ export function getTIUPayrollCyclePresets(referenceDate?: Date | string | null):
     { offset: 1, badge: 'Next', isCurrent: false },
   ];
 
-  const monthNames = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-  ];
-
   return offsets.map(({ offset, badge, isCurrent }) => {
     const targetDt = new Date(year, monthIndex + offset, 1, 12, 0, 0);
     const targetY = targetDt.getFullYear();
     const targetM = targetDt.getMonth();
 
     const cycle = getTIUPayrollCycleForMonth(targetY, targetM);
-    const name = `${monthNames[targetM]} ${targetY}`;
+    const name = `${MONTH_SHORT_NAMES[targetM]} ${targetY}`;
 
     // Compute friendly dateRange e.g. "Nov 1 – Nov 26" or "Nov 29 – Dec 31"
-    const [sy, sm, sd] = cycle.startDate.split('-').map(Number);
-    const [ey, em, ed] = cycle.endDate.split('-').map(Number);
-    const sName = monthNames[sm - 1];
-    const eName = monthNames[em - 1];
+    const [, sm, sd] = cycle.startDate.split('-').map(Number);
+    const [, em, ed] = cycle.endDate.split('-').map(Number);
+    const sName = MONTH_SHORT_NAMES[sm - 1];
+    const eName = MONTH_SHORT_NAMES[em - 1];
     const dateRange = `${sName} ${sd} – ${eName} ${ed}`;
 
     return {

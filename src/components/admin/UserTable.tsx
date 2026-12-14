@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useSession } from '@/lib/context/SessionContext';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
+import { getEffectiveRoles, hasAnyRole, hasRole } from '@/lib/utils/roles';
 
 interface UserTableProps {
   users: UniversityUser[];
@@ -99,7 +100,7 @@ export function UserTable({
 
       // Role
       const matchesRole =
-        selectedRoleFilter === 'ALL' || u.role === selectedRoleFilter;
+        selectedRoleFilter === 'ALL' || hasRole(u, selectedRoleFilter as UserRole);
 
       if (mode === 'hod') {
         // Academic Title
@@ -145,13 +146,13 @@ export function UserTable({
   const counts = useMemo(() => {
     return {
       all: directoryUsers.length,
-      coordinators: directoryUsers.filter((u) => u.role === 'COORDINATOR').length,
-      hods: directoryUsers.filter((u) => u.role === 'HOD').length,
-      deans: directoryUsers.filter((u) => u.role === 'DEAN').length,
-      viceDeans: directoryUsers.filter((u) => u.role === 'VICE_DEAN').length,
-      teachers: directoryUsers.filter((u) => u.role === 'TEACHER').length,
-      itAdmins: directoryUsers.filter((u) => u.role === 'IT_ADMIN').length,
-      accountants: directoryUsers.filter((u) => u.role === 'ACCOUNTANT').length,
+      coordinators: directoryUsers.filter((u) => hasRole(u, 'COORDINATOR')).length,
+      hods: directoryUsers.filter((u) => hasRole(u, 'HOD')).length,
+      deans: directoryUsers.filter((u) => hasRole(u, 'DEAN')).length,
+      viceDeans: directoryUsers.filter((u) => hasRole(u, 'VICE_DEAN')).length,
+      teachers: directoryUsers.filter((u) => hasRole(u, 'TEACHER')).length,
+      itAdmins: directoryUsers.filter((u) => hasRole(u, 'IT_ADMIN')).length,
+      accountants: directoryUsers.filter((u) => hasRole(u, 'ACCOUNTANT')).length,
     };
   }, [directoryUsers]);
 
@@ -709,12 +710,18 @@ export function UserTable({
 
                       {/* Assigned Role */}
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        {getRoleBadge(user.role)}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {getEffectiveRoles(user).map((roleItem) => (
+                            <React.Fragment key={roleItem}>
+                              {getRoleBadge(roleItem)}
+                            </React.Fragment>
+                          ))}
+                        </div>
                       </td>
 
                       {/* Weekly Extra Hours Cap */}
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        {['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(user.role) ? (
+                        {hasAnyRole(user, ['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR']) ? (
                           <span className="font-mono text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200/80 px-2 py-0.5 rounded inline-block">
                             {user.max_weekly_hours != null
                               ? Number(user.max_weekly_hours).toFixed(1)

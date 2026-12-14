@@ -3,7 +3,7 @@ import { Timesheet, UniversityUser } from '@/types/database';
 import { isDateInLockedPayrollCycle, getPayrollSettings } from './payrollSettingsService';
 import { getUniversityWeekBounds, isUniversityWeekend } from '@/lib/utils';
 import { recordAuditLog, resolveClientActor } from './auditService';
-import { resolveApprovalRouting } from './hierarchyService';
+import { resolveSmartApprovalRouting } from './hierarchyService';
 
 /**
  * Fetch all active faculty members (teachers) in one or more departments from Supabase.
@@ -136,10 +136,10 @@ export async function getDepartmentTimesheets(
     const supabase = createClient();
     console.log('[HOD Service] Fetching department timesheets for department_ids:', ids);
 
-    // Disambiguate foreign key via !timesheets_teacher_id_fkey and fetch submitter details
+    // Disambiguate foreign key via !timesheets_teacher_id_fkey and fetch submitter + dean approver details
     let query = supabase
       .from('timesheets')
-      .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email)')
+      .select('*, billing_cycle:billing_cycles(id, cycle_name, start_date, end_date, status, closed_at), teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, roles, managed_faculty_id), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, roles)')
       .order('created_at', { ascending: false })
       .order('date', { ascending: false });
 
@@ -203,7 +203,7 @@ export async function getPendingTeacherRequests(
 
     let query = supabase
       .from('timesheets')
-      .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email)')
+      .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, roles, managed_faculty_id)')
       .in('status', ['PENDING', 'PENDING_HOD_APPROVAL'])
       .order('created_at', { ascending: false })
       .order('date', { ascending: false });
@@ -266,6 +266,34 @@ export async function createTimesheet(data: {
   is_special_condition?: boolean;
   special_condition_reason?: string;
 }): Promise<{ success: boolean; timesheet?: Timesheet; request?: Timesheet; error?: string }> {
+  // Primary path: Route through /api/requests so server-side smart dual Dean+HoD routing, RLS, and audit logs apply
+  if (typeof window !== 'undefined') {
+    try {
+      const apiRes = await fetch('/api/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      const contentType = apiRes.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const apiJson = await apiRes.json();
+        if (apiRes.ok && apiJson?.success && apiJson?.data) {
+          return {
+            success: true,
+            timesheet: apiJson.data as Timesheet,
+            request: apiJson.data as Timesheet,
+          };
+        }
+        return {
+          success: false,
+          error: apiJson?.error || 'Failed to create request/timesheet',
+        };
+      }
+    } catch (apiErr) {
+      console.warn('[HOD Service] /api/requests POST unavailable, falling back to direct client:', apiErr);
+    }
+  }
+
   // Validate against cycle lock
   const lockCheck = await isDateInLockedPayrollCycle(data.date);
   if (lockCheck.isLocked) {
@@ -303,7 +331,7 @@ export async function createTimesheet(data: {
         .eq('teacher_id', data.teacher_id)
         .gte('date', weekRange.startDate)
         .lte('date', weekRange.endDate)
-        .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN")');
+        .not('status', 'in', '("REJECTED","REJECTED_BY_DEAN","EXPIRED")');
 
       const existingWeeklySum = (weekRecords || []).reduce(
         (sum, item) => sum + Number(item.hours || 0),
@@ -331,7 +359,21 @@ export async function createTimesheet(data: {
     const submitterId = data.submitted_by_id || data.hod_id || data.teacher_id;
 
     const targetDeptId = data.department_id || null;
-    const initialStatus = await resolveApprovalRouting(targetDeptId, supabase);
+    const smartRouting = await resolveSmartApprovalRouting({
+      departmentId: targetDeptId,
+      submittedById: submitterId,
+      teacherId: data.teacher_id,
+      client: supabase,
+    });
+    const initialStatus = smartRouting.status;
+
+    const { data: activeCycleRow } = await supabase
+      .from('billing_cycles')
+      .select('id')
+      .eq('status', 'ACTIVE')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
     const newRecord: Record<string, any> = {
       teacher_id: data.teacher_id,
@@ -340,6 +382,10 @@ export async function createTimesheet(data: {
       date: data.date,
       hours: Number(data.hours),
       status: initialStatus,
+      billing_cycle_id: activeCycleRow?.id || null,
+      dean_approved_by: smartRouting.deanApprovedBy,
+      dean_approved_at: smartRouting.deanApprovedAt,
+      dean_endorsement_note: smartRouting.deanEndorsementNote,
       course_code: data.course_code || 'GEN',
       session_type: data.session_type || 'Instructional Extra Session',
       notes: data.notes || '',
@@ -486,12 +532,22 @@ export async function approveTimesheet(
   try {
     const supabase = createClient();
 
-    // Fetch timesheet with teacher before update
+    // Fetch timesheet with teacher and cycle before update
     const { data: targetTs } = await supabase
       .from('timesheets')
-      .select('*, teacher:users!timesheets_teacher_id_fkey(name)')
+      .select('*, billing_cycle:billing_cycles(id, status), teacher:users!timesheets_teacher_id_fkey(name)')
       .eq('id', id)
       .maybeSingle();
+
+    if (
+      targetTs?.status === 'EXPIRED' ||
+      (targetTs as any)?.billing_cycle?.status === 'CLOSED'
+    ) {
+      return {
+        success: false,
+        error: 'This request has expired because its billing cycle is already closed.',
+      };
+    }
 
     if (targetTs?.date) {
       const lockCheck = await isDateInLockedPayrollCycle(targetTs.date);
@@ -700,18 +756,58 @@ export async function resubmitTimesheet(
   },
   actor?: { id?: string; name?: string; email?: string; role?: string }
 ): Promise<{ success: boolean; error?: string; timesheet?: Timesheet }> {
+  if (typeof window !== 'undefined') {
+    try {
+      const apiRes = await fetch('/api/requests', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          action: 'RESUBMIT',
+          ...data,
+          reviewer_id: actor?.id,
+          actor_id: actor?.id,
+        }),
+      });
+      const contentType = apiRes.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const apiJson = await apiRes.json();
+        if (apiRes.ok && apiJson?.success) {
+          const updatedRow = Array.isArray(apiJson.data) ? apiJson.data[0] : apiJson.data;
+          return { success: true, timesheet: updatedRow as Timesheet };
+        }
+        return {
+          success: false,
+          error: apiJson?.error || 'Resubmission failed',
+        };
+      }
+    } catch (apiErr) {
+      console.warn('[HOD Service] /api/requests PATCH resubmit unavailable, falling back:', apiErr);
+    }
+  }
+
   try {
     const supabase = createClient();
 
     // Verify existing claim
     const { data: existingTs, error: fetchErr } = await supabase
       .from('timesheets')
-      .select('*, teacher:users!timesheets_teacher_id_fkey(*)')
+      .select('*, billing_cycle:billing_cycles(id, status), teacher:users!timesheets_teacher_id_fkey(*)')
       .eq('id', id)
       .maybeSingle();
 
     if (fetchErr || !existingTs) {
       return { success: false, error: 'Timesheet claim not found.' };
+    }
+
+    if (
+      existingTs.status === 'EXPIRED' ||
+      (existingTs as any)?.billing_cycle?.status === 'CLOSED'
+    ) {
+      return {
+        success: false,
+        error: 'This request has expired because its billing cycle is already closed.',
+      };
     }
 
     const targetDate = data.date || existingTs.date;
@@ -743,7 +839,13 @@ export async function resubmitTimesheet(
     const now = new Date().toISOString();
 
     const targetDeptId = data.department_id || existingTs.department_id || existingTs.teacher?.department_id || null;
-    const resubmitStatus = await resolveApprovalRouting(targetDeptId, supabase);
+    const resubmitRouting = await resolveSmartApprovalRouting({
+      departmentId: targetDeptId,
+      submittedById: actor?.id || existingTs.submitted_by_id || null,
+      teacherId: existingTs.teacher_id,
+      client: supabase,
+    });
+    const resubmitStatus = resubmitRouting.status;
 
     const isCoordRejection =
       existingTs.rejected_by_role === 'COORDINATOR' ||
@@ -753,8 +855,9 @@ export async function resubmitTimesheet(
     const updatePayload: Record<string, any> = {
       status: resubmitStatus,
       approved_at: null,
-      dean_approved_by: null,
-      dean_approved_at: null,
+      dean_approved_by: resubmitRouting.deanApprovedBy,
+      dean_approved_at: resubmitRouting.deanApprovedAt,
+      dean_endorsement_note: resubmitRouting.deanEndorsementNote,
       rejection_reason: null,
       updated_at: now,
       date: targetDate,

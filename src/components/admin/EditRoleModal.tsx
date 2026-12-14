@@ -24,6 +24,14 @@ import {
   CustomSelectOption,
   CustomSelectGroup,
 } from '@/components/ui/CustomSelect';
+import {
+  formatRolesSummaryLabel,
+  getEffectiveRoles,
+  hasAnyRole,
+  isDeanUser,
+  isHodUser,
+  resolveCanonicalPrimaryRole,
+} from '@/lib/utils/roles';
 
 interface EditRoleModalProps {
   user: UniversityUser | null;
@@ -41,7 +49,8 @@ interface EditRoleModalProps {
     departmentNames?: string[] | null,
     managedDepartmentIds?: string[] | null,
     maxWeeklyHours?: number | null,
-    managedFacultyId?: string | null
+    managedFacultyId?: string | null,
+    roles?: UserRole[] | null
   ) => Promise<void>;
 }
 
@@ -53,7 +62,7 @@ export function EditRoleModal({
   onClose,
   onSave,
 }: EditRoleModalProps) {
-  const [selectedRole, setSelectedRole] = useState<UserRole>('TEACHER');
+  const [selectedRoles, setSelectedRoles] = useState<UserRole[]>(['TEACHER']);
   const [selectedDeptIds, setSelectedDeptIds] = useState<string[]>([]);
   const [deptLimitWarning, setDeptLimitWarning] = useState<string | null>(null);
   const [academicTitle, setAcademicTitle] = useState<string>('Lecturer');
@@ -64,6 +73,12 @@ export function EditRoleModal({
   const [facultiesList, setFacultiesList] = useState<Faculty[]>([]);
   const [selectedFacultyId, setSelectedFacultyId] = useState<string>('');
   const [imageError, setImageError] = useState(false);
+
+  const hasDeanRole = selectedRoles.includes('DEAN');
+  const hasHodRole = selectedRoles.includes('HOD');
+  const isDualDeanHodSelected = hasDeanRole && hasHodRole;
+  const primarySelectedRole: UserRole = resolveCanonicalPrimaryRole(selectedRoles);
+  const roleDropdownValue = isDualDeanHodSelected ? 'DEAN_HOD' : primarySelectedRole;
 
   useEffect(() => {
     setImageError(false);
@@ -91,7 +106,7 @@ export function EditRoleModal({
         setSysSettings(settings);
         if (hierarchy?.faculties) {
           setFacultiesList(hierarchy.faculties);
-          if (user?.role === 'DEAN' && !selectedFacultyId) {
+          if (user && isDeanUser(user) && !selectedFacultyId) {
             const match = hierarchy.faculties.find(
               (f: Faculty) => f.dean_user_id === user.id || f.id === user.managed_faculty_id
             );
@@ -125,7 +140,8 @@ export function EditRoleModal({
   const [prevUserId, setPrevUserId] = useState<string | null>(null);
   if (user && user.id !== prevUserId) {
     setPrevUserId(user.id);
-    setSelectedRole(user.role);
+    const effectiveUserRoles = getEffectiveRoles(user);
+    setSelectedRoles(effectiveUserRoles);
     setDeptLimitWarning(null);
     setSelectedFacultyId(user.managed_faculty_id || '');
     const matchingDeptByName =
@@ -134,13 +150,14 @@ export function EditRoleModal({
         departments.find((d) => d.name === (user as any).department)?.id) ||
       (user.departments?.[0] && departments.find((d) => d.name === user.departments?.[0])?.id);
 
-    const isAcademic = ['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(user.role);
+    const isAcademic = hasAnyRole(user, ['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR']);
+    const isUserHod = isHodUser(user);
 
     const initialDeptIds =
-      user.role === 'HOD' && user.managed_department_ids && user.managed_department_ids.length > 0
+      isUserHod && user.managed_department_ids && user.managed_department_ids.length > 0
         ? user.managed_department_ids.slice(0, 2)
         : user.department_ids && user.department_ids.length > 0
-        ? user.department_ids.slice(0, user.role === 'HOD' ? 2 : 1)
+        ? user.department_ids.slice(0, isUserHod ? 2 : 1)
         : user.department_id
         ? [user.department_id]
         : matchingDeptByName
@@ -158,25 +175,65 @@ export function EditRoleModal({
     setImageError(false);
   }
 
-  const handleRoleChange = (newRole: UserRole) => {
-    setSelectedRole(newRole);
+  const handleRoleChange = (newVal: string) => {
+    const nextRoles: UserRole[] =
+      newVal === 'DEAN_HOD' ? ['DEAN', 'HOD'] : [newVal as UserRole];
+    setSelectedRoles(nextRoles);
     setDeptLimitWarning(null);
-    if (newRole === 'DEAN') {
-      if (!selectedFacultyId && facultiesList.length > 0) {
-        setSelectedFacultyId(facultiesList[0].id);
-      }
+
+    const nextHasDean = nextRoles.includes('DEAN');
+    const nextHasHod = nextRoles.includes('HOD');
+
+    if (nextHasDean && !selectedFacultyId && facultiesList.length > 0) {
+      const matchingFaculty =
+        facultiesList.find((f) => f.dean_user_id === user?.id || f.id === user?.managed_faculty_id) ||
+        facultiesList[0];
+      if (matchingFaculty) setSelectedFacultyId(matchingFaculty.id);
     }
-    if (['TEACHER', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(newRole)) {
-      // Enforce strictly 1 department for single-department roles
+
+    if (nextHasHod) {
+      if (selectedDeptIds.length > 2) {
+        setSelectedDeptIds(selectedDeptIds.slice(0, 2));
+      } else if (selectedDeptIds.length === 0 && departments[0]?.id) {
+        setSelectedDeptIds([departments[0].id]);
+      }
+    } else if (nextRoles.some((r) => ['TEACHER', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(r))) {
       if (selectedDeptIds.length > 1) {
         setSelectedDeptIds(selectedDeptIds.slice(0, 1));
       } else if (selectedDeptIds.length === 0 && departments[0]?.id) {
         setSelectedDeptIds([departments[0].id]);
       }
-    } else if (newRole === 'HOD') {
-      // Enforce max 2 departments for HoD
+    }
+  };
+
+  const handleToggleDualSubRole = (subRole: 'DEAN' | 'HOD') => {
+    setDeptLimitWarning(null);
+    let nextRoles: UserRole[];
+    if (selectedRoles.includes(subRole)) {
+      const remaining = selectedRoles.filter((r) => r !== subRole);
+      nextRoles = remaining.length > 0 ? remaining : [subRole === 'DEAN' ? 'HOD' : 'DEAN'];
+    } else {
+      const leadershipOnly = selectedRoles.filter((r) => r === 'DEAN' || r === 'HOD');
+      nextRoles = Array.from(new Set([...leadershipOnly, subRole])) as UserRole[];
+    }
+    setSelectedRoles(nextRoles);
+
+    if (nextRoles.includes('DEAN') && !selectedFacultyId && facultiesList.length > 0) {
+      const matchingFaculty =
+        facultiesList.find((f) => f.dean_user_id === user?.id || f.id === user?.managed_faculty_id) ||
+        facultiesList[0];
+      if (matchingFaculty) setSelectedFacultyId(matchingFaculty.id);
+    }
+
+    if (nextRoles.includes('HOD')) {
       if (selectedDeptIds.length > 2) {
         setSelectedDeptIds(selectedDeptIds.slice(0, 2));
+      } else if (selectedDeptIds.length === 0 && departments[0]?.id) {
+        setSelectedDeptIds([departments[0].id]);
+      }
+    } else if (nextRoles.includes('DEAN')) {
+      if (selectedDeptIds.length > 1) {
+        setSelectedDeptIds(selectedDeptIds.slice(0, 1));
       } else if (selectedDeptIds.length === 0 && departments[0]?.id) {
         setSelectedDeptIds([departments[0].id]);
       }
@@ -218,7 +275,8 @@ export function EditRoleModal({
 
   const roleOptions: CustomSelectOption[] = [
     { value: 'TEACHER', label: 'Teacher (Lecturer / Lab)', description: 'View Assigned Hours & Payout Status (Read-Only)' },
-    { value: 'DEAN', label: 'Dean', description: 'Faculty Level Leadership (Single Department)' },
+    { value: 'DEAN', label: 'Dean', description: 'Faculty Level Leadership (Stage 1 Endorsement)' },
+    { value: 'DEAN_HOD', label: 'Dean + Head of Department (Dual Role)', description: 'Faculty Dean + Acting HoD for 1 or 2 Departments' },
     { value: 'VICE_DEAN', label: 'Vice Dean', description: 'Faculty Level Vice Leadership (Single Department)' },
     { value: 'HOD', label: 'Head of Department (HoD)', description: 'Submit Hours for Department Faculty (1 or 2 Depts)' },
     { value: 'COORDINATOR', label: 'Academic Coordinator', description: 'Central Approval Authority (Accept/Reject)' },
@@ -292,7 +350,7 @@ export function EditRoleModal({
   // Find existing HoDs in any of the selected departments
   const existingHodsInSelectedDepts = allUsers.filter(
     (u) =>
-      u.role === 'HOD' &&
+      isHodUser(u) &&
       u.id !== user.id &&
       selectedDeptIds.some(
         (deptId) =>
@@ -304,20 +362,17 @@ export function EditRoleModal({
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (
-      ['HOD', 'TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(selectedRole) &&
-      selectedDeptIds.length === 0
-    ) {
+    const isAcademicRole = selectedRoles.some((r) =>
+      ['HOD', 'TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(r)
+    );
+    if (isAcademicRole && selectedDeptIds.length === 0) {
       return;
     }
-    if (selectedRole === 'DEAN' && !selectedFacultyId) {
+    if (hasDeanRole && !selectedFacultyId) {
       return;
     }
     setSaving(true);
     try {
-      const isHodRole = selectedRole === 'HOD';
-      const isAcademicRole = ['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR'].includes(selectedRole);
-
       const finalAcademicTitle =
         academicTitle && academicTitle.toLowerCase().trim() !== 'head of department'
           ? academicTitle
@@ -328,15 +383,15 @@ export function EditRoleModal({
         : undefined;
 
       const primaryDeptId = selectedDeptIds[0] || null;
-      const finalManagedIds = isHodRole ? selectedDeptIds.slice(0, 2) : [];
-      const finalDeptIds = isHodRole ? finalManagedIds : (primaryDeptId ? [primaryDeptId] : []);
+      const finalManagedIds = hasHodRole ? selectedDeptIds.slice(0, 2) : [];
+      const finalDeptIds = hasHodRole ? finalManagedIds : (primaryDeptId ? [primaryDeptId] : []);
       const deptNames = finalDeptIds.map(
         (id) => departments.find((d) => d.id === id)?.name || id
       );
 
       await onSave(
         user.id,
-        selectedRole,
+        primarySelectedRole,
         isAcademicRole ? primaryDeptId : null,
         finalAcademicTitle,
         calculatedRate,
@@ -344,7 +399,8 @@ export function EditRoleModal({
         isAcademicRole ? deptNames : null,
         finalManagedIds,
         maxWeeklyHours,
-        selectedRole === 'DEAN' ? selectedFacultyId || null : null
+        hasDeanRole ? selectedFacultyId || null : null,
+        selectedRoles
       );
       onClose();
     } catch (err) {
@@ -402,7 +458,7 @@ export function EditRoleModal({
               <div className="flex flex-col">
                 <span className="text-xs font-bold text-[#0b1c30]">{user.name}</span>
                 <span className="text-[11px] text-slate-600">
-                  Current: {user.role} • {currentDepartmentName}
+                  Current: {formatRolesSummaryLabel(user)} • {currentDepartmentName}
                 </span>
               </div>
             </div>
@@ -412,14 +468,14 @@ export function EditRoleModal({
           </div>
 
           {/* Role Selection */}
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
               Select New System Role <span className="text-red-500">*</span>
             </label>
-            <Select value={selectedRole} onValueChange={(val) => handleRoleChange(val as UserRole)}>
+            <Select value={roleDropdownValue} onValueChange={handleRoleChange}>
               <SelectTrigger className="w-full min-h-[44px] h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 hover:border-slate-300 hover:bg-white focus:ring-2 focus:ring-[#721c3b]/30 focus:border-[#721c3b] focus:bg-white transition-all shadow-xs cursor-pointer">
                 <SelectValue placeholder="Select a role...">
-                  {roleOptions.find((r) => r.value === selectedRole)?.label || selectedRole}
+                  {roleOptions.find((r) => r.value === roleDropdownValue)?.label || roleDropdownValue}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent
@@ -446,18 +502,63 @@ export function EditRoleModal({
                 ))}
               </SelectContent>
             </Select>
+
+            {/* Dual Dean + HoD Assignment Toggle Panel */}
+            {(hasDeanRole || hasHodRole) && (
+              <div className="p-3 rounded-xl border border-purple-200/80 bg-gradient-to-r from-purple-50/70 to-amber-50/70 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-800">
+                    Combine Faculty &amp; Department Leadership (Dual Role Support)
+                  </span>
+                  {isDualDeanHodSelected && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#540225] text-white">
+                      Dual Dean + HoD Active
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white border border-purple-200/80 cursor-pointer hover:border-purple-300 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={hasDeanRole}
+                      onChange={() => handleToggleDualSubRole('DEAN')}
+                      className="rounded border-purple-300 text-purple-700 focus:ring-purple-500 cursor-pointer"
+                    />
+                    <div className="flex flex-col">
+                      <span className="text-xs font-bold text-purple-900">Faculty Dean</span>
+                      <span className="text-[10px] text-purple-700">Stage 1 Endorsement Queue</span>
+                    </div>
+                  </label>
+                  <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white border border-amber-200/80 cursor-pointer hover:border-amber-300 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={hasHodRole}
+                      onChange={() => handleToggleDualSubRole('HOD')}
+                      className="rounded border-amber-300 text-amber-700 focus:ring-amber-500 cursor-pointer"
+                    />
+                    <div className="flex flex-col">
+                      <span className="text-xs font-bold text-amber-900">Head of Department (HoD)</span>
+                      <span className="text-[10px] text-amber-700">Submit Dept Claims (1-2 Depts)</span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+            )}
+
             <p className="text-[11px] text-slate-500">
-              {selectedRole === 'HOD'
+              {isDualDeanHodSelected
+                ? 'Dual Dean + HoD: Leads a Faculty for Stage 1 endorsement while simultaneously serving as Acting HoD for 1 or 2 departments with smart approval routing.'
+                : hasHodRole
                 ? 'Head of Department: Primary submitter of extra hours for faculty in their managed department(s) (1 or 2 departments).'
-                : selectedRole === 'COORDINATOR'
+                : primarySelectedRole === 'COORDINATOR'
                 ? 'Academic Coordinator: Central university approval authority to accept or reject extra hours requests with an assigned academic home department.'
-                : selectedRole === 'ACCOUNTANT'
+                : primarySelectedRole === 'ACCOUNTANT'
                 ? 'Payroll & Finance Officer: Views coordinator-approved requests, generates cash slips, and settles payments.'
-                : selectedRole === 'IT_ADMIN'
+                : primarySelectedRole === 'IT_ADMIN'
                 ? 'IT Support Admin: Technical support, structure management, and rates administration.'
-                : selectedRole === 'DEAN'
-                ? 'Dean: Executive faculty leader affiliated with a single department (Teacher portal flow).'
-                : selectedRole === 'VICE_DEAN'
+                : hasDeanRole
+                ? 'Dean: Executive faculty leader overseeing a Faculty and affiliated with a home teaching department.'
+                : primarySelectedRole === 'VICE_DEAN'
                 ? 'Vice Dean: Deputy faculty administrator affiliated with a single department (Teacher portal flow).'
                 : 'Teacher: Lecturer / lab faculty affiliated with a single department (Read-only personal dashboard).'}
             </p>
@@ -465,7 +566,7 @@ export function EditRoleModal({
 
           {/* Department Selection directly after Select New System Role */}
           {/* HOD: Multi-Department Selector (Max 2 departments) */}
-          {selectedRole === 'HOD' && (
+          {hasHodRole && (
             <div className="p-4 rounded-2xl border border-amber-300 bg-amber-50/80 space-y-3 transition-all">
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
@@ -529,7 +630,7 @@ export function EditRoleModal({
           )}
 
           {/* DEAN: Governing Faculty Jurisdiction Selector */}
-          {selectedRole === 'DEAN' && (
+          {hasDeanRole && (
             <div className="p-4 rounded-2xl border border-purple-200 bg-purple-50/70 space-y-3 transition-all">
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
@@ -544,7 +645,7 @@ export function EditRoleModal({
                   </span>
                 </div>
                 <p className="text-[11px] leading-snug text-purple-800 font-medium">
-                  Select the Faculty this Dean leads. All extra hours claims from departments affiliated with this Faculty will route to this Dean for Stage 1 endorsement.
+                  Select the Faculty this Dean leads. All extra hours claims from departments affiliated with this Faculty will route to this Dean for Stage 1 endorsement (unless auto-endorsed or self-submitted under dual Dean + HoD rules).
                 </p>
               </div>
 
@@ -569,32 +670,33 @@ export function EditRoleModal({
             </div>
           )}
 
-          {/* TEACHER, COORDINATOR, DEAN, VICE_DEAN: Single Department Dropdown */}
-          {['TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(selectedRole) && (
+          {/* TEACHER, COORDINATOR, DEAN (only when not dual HoD), VICE_DEAN: Single Department Dropdown */}
+          {!hasHodRole &&
+            selectedRoles.some((r) => ['TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(r)) && (
             <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-3 transition-all">
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-slate-600" />
                     <label className="text-xs font-bold text-slate-800">
-                      {selectedRole === 'DEAN'
+                      {hasDeanRole
                         ? 'Assigned Teaching Department (Classes Taught)'
                         : 'Assigned Academic Department'}{' '}
                       <span className="text-red-500">*</span>
                     </label>
                   </div>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
-                    {selectedRole === 'COORDINATOR'
+                    {primarySelectedRole === 'COORDINATOR'
                       ? 'Home Department'
-                      : selectedRole === 'DEAN'
+                      : hasDeanRole
                       ? 'Teaching Affiliation'
                       : 'Single Department'}
                   </span>
                 </div>
                 <p className="text-[11px] leading-snug text-slate-500">
-                  {selectedRole === 'COORDINATOR'
+                  {primarySelectedRole === 'COORDINATOR'
                     ? 'The primary academic home department for this coordinator (e.g., for teaching affiliations and directory records).'
-                    : selectedRole === 'DEAN'
+                    : hasDeanRole
                     ? 'The academic department where this Dean teaches courses and can have extra hours logged by the HoD.'
                     : 'The primary academic home department for this faculty member (affiliated with strictly one department).'}
                 </p>
@@ -619,15 +721,17 @@ export function EditRoleModal({
           )}
 
           {/* Purely administrative system roles */}
-          {['SUPER_ADMIN', 'IT_ADMIN', 'ACCOUNTANT'].includes(selectedRole) && (
+          {!hasDeanRole &&
+            !hasHodRole &&
+            selectedRoles.some((r) => ['SUPER_ADMIN', 'IT_ADMIN', 'ACCOUNTANT'].includes(r)) && (
             <div className="p-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/60 flex items-center justify-between text-xs text-slate-600">
               <div className="flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-slate-400" />
                 <span className="font-semibold text-slate-700">Default Assigned Department:</span>
                 <span className="font-medium text-slate-600">
-                  {selectedRole === 'IT_ADMIN'
+                  {primarySelectedRole === 'IT_ADMIN'
                     ? 'Information Technology Services'
-                    : selectedRole === 'ACCOUNTANT'
+                    : primarySelectedRole === 'ACCOUNTANT'
                     ? 'University Finance & Treasury'
                     : 'Central Administration'}
                 </span>
@@ -711,9 +815,11 @@ export function EditRoleModal({
               type="submit"
               disabled={
                 saving ||
-                (['HOD', 'TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(selectedRole) &&
+                (selectedRoles.some((r) =>
+                  ['HOD', 'TEACHER', 'COORDINATOR', 'DEAN', 'VICE_DEAN'].includes(r)
+                ) &&
                   selectedDeptIds.length === 0) ||
-                (selectedRole === 'DEAN' && !selectedFacultyId)
+                (hasDeanRole && !selectedFacultyId)
               }
               className="px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-semibold shadow-sm hover:shadow transition-all cursor-pointer disabled:opacity-70 flex items-center gap-2"
             >
