@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { ChevronDown, ChevronUp, Banknote, Search } from 'lucide-react';
 import { DepartmentPayrollGroup, PayrollFacultyRow } from '@/types/payroll';
 import { TeacherLogsModal } from './TeacherLogsModal';
 import { formatCurrencyAmount, formatHourlyRate, formatSplitCashPayout } from '@/lib/utils/currency';
+import { SortableHeader } from '@/components/ui/SortableHeader';
+import { comparePrimitives, useTableSort } from '@/hooks/useTableSort';
 
 interface DepartmentAccordionsProps {
   departments: DepartmentPayrollGroup[];
@@ -94,28 +96,118 @@ export function DepartmentAccordions({
   };
 
   // Filter helper for rows
-  const filterRow = (row: PayrollFacultyRow) => {
-    // Search filter
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      const matches =
-        row.name.toLowerCase().includes(q) ||
-        row.email.toLowerCase().includes(q) ||
-        (row.academicRank && row.academicRank.toLowerCase().includes(q)) ||
-        (row.departmentName && row.departmentName.toLowerCase().includes(q));
-      if (!matches) return false;
-    }
+  const filterRow = useCallback(
+    (row: PayrollFacultyRow) => {
+      // Search filter
+      if (searchQuery) {
+        const q = searchQuery.toLowerCase();
+        const matches =
+          row.name.toLowerCase().includes(q) ||
+          row.email.toLowerCase().includes(q) ||
+          (row.academicRank && row.academicRank.toLowerCase().includes(q)) ||
+          (row.departmentName && row.departmentName.toLowerCase().includes(q));
+        if (!matches) return false;
+      }
 
-    // Status filter
-    if (statusFilter === 'finalized') {
-      return row.status === 'Finalized' || row.status === 'Paid' || row.status === 'Approved';
-    }
-    if (statusFilter === 'pending') {
-      return row.status === 'Pending Disbursal' || row.status === 'Approved';
-    }
+      // Status filter
+      if (statusFilter === 'finalized') {
+        return row.status === 'Finalized' || row.status === 'Paid' || row.status === 'Approved';
+      }
+      if (statusFilter === 'pending') {
+        return row.status === 'Pending Disbursal' || row.status === 'Approved';
+      }
 
-    return true;
-  };
+      return true;
+    },
+    [searchQuery, statusFilter]
+  );
+
+  // Departments always sorted A -> Z by default
+  const sortedDepartments = useMemo(() => {
+    return [...departments].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+    );
+  }, [departments]);
+
+  type FlatPayrollRow = PayrollFacultyRow & { departmentTitle: string };
+
+  const filteredFlatRows = useMemo<FlatPayrollRow[]>(() => {
+    const list: FlatPayrollRow[] = [];
+    sortedDepartments.forEach((dept) => {
+      dept.rows.forEach((row) => {
+        if (filterRow(row)) {
+          list.push({ ...row, departmentTitle: dept.name });
+        }
+      });
+    });
+    return list;
+  }, [sortedDepartments, filterRow]);
+
+  const payrollSortComparators = useMemo(
+    () => ({
+      name: {
+        accessor: (r: FlatPayrollRow) => r.name || '',
+        type: 'string' as const,
+      },
+      department: {
+        accessor: (r: FlatPayrollRow) => r.departmentTitle || r.departmentName || '',
+        type: 'string' as const,
+      },
+      contractType: {
+        accessor: (r: FlatPayrollRow) => r.contractType || '',
+        type: 'string' as const,
+      },
+      approvedRate: {
+        accessor: (r: FlatPayrollRow) => Number(r.approvedRate),
+        type: 'number' as const,
+      },
+      billedHours: {
+        accessor: (r: FlatPayrollRow) => Number(r.billedHours),
+        type: 'number' as const,
+      },
+      calculatedGross: {
+        accessor: (r: FlatPayrollRow) => Number(r.calculatedGross),
+        type: 'number' as const,
+      },
+      status: {
+        accessor: (r: FlatPayrollRow) => r.status || '',
+        type: 'string' as const,
+      },
+    }),
+    []
+  );
+
+  const payrollDefaultSort = useMemo(
+    () => ({ key: 'name' as const, direction: 'asc' as const }),
+    []
+  );
+
+  const {
+    sortedData: sortedFlatRows,
+    sortConfig,
+    requestSort,
+  } = useTableSort({
+    data: filteredFlatRows,
+    defaultSort: payrollDefaultSort,
+    comparators: payrollSortComparators,
+  });
+
+  // Apply the same active sortConfig to rows inside each department accordion
+  const sortDeptRows = useCallback(
+    (rows: PayrollFacultyRow[], deptName: string): PayrollFacultyRow[] => {
+      const descriptor = payrollSortComparators[sortConfig.key];
+      if (!descriptor?.accessor || rows.length <= 1) return rows;
+      return [...rows].sort((a, b) =>
+        comparePrimitives(
+          descriptor.accessor({ ...a, departmentTitle: deptName }),
+          descriptor.accessor({ ...b, departmentTitle: deptName }),
+          sortConfig.direction,
+          descriptor.type
+        )
+      );
+    },
+    [payrollSortComparators, sortConfig]
+  );
 
   // Handle department-level select all
   const handleToggleDeptRows = (rows: PayrollFacultyRow[]) => {
@@ -137,15 +229,7 @@ export function DepartmentAccordions({
 
   // Flat staff list view
   if (viewMode === 'flat-list') {
-    const allRows: Array<PayrollFacultyRow & { departmentTitle: string }> = [];
-    departments.forEach((dept) => {
-      dept.rows.forEach((row) => {
-        if (filterRow(row)) {
-          allRows.push({ ...row, departmentTitle: dept.name });
-        }
-      });
-    });
-
+    const allRows = sortedFlatRows;
     const isAllFlatSelected = allRows.length > 0 && allRows.every((r) => selectedRowIds.has(r.id));
 
     return (
@@ -173,14 +257,56 @@ export function DepartmentAccordions({
                       className="w-4 h-4 rounded border-slate-300 text-[#540225] focus:ring-[#721c3b] cursor-pointer"
                     />
                   </th>
-                  <th className="py-3 px-6">Faculty Beneficiary</th>
-                  <th className="py-3 px-4">Department</th>
+                  <SortableHeader
+                    label="Faculty Beneficiary"
+                    sortKey="name"
+                    sortConfig={sortConfig}
+                    onSort={requestSort}
+                    className="py-3 px-6"
+                  />
+                  <SortableHeader
+                    label="Department"
+                    sortKey="department"
+                    sortConfig={sortConfig}
+                    onSort={requestSort}
+                    className="py-3 px-4"
+                  />
                   <th className="py-3 px-4">Submitted By (HoD)</th>
-                  <th className="py-3 px-4">Contract Type</th>
-                  <th className="py-3 px-4">Approved Rate</th>
-                  <th className="py-3 px-4">Billed Hours</th>
-                  <th className="py-3 px-4">Calculated Gross</th>
-                  <th className="py-3 px-4">Status</th>
+                  <SortableHeader
+                    label="Contract Type"
+                    sortKey="contractType"
+                    sortConfig={sortConfig}
+                    onSort={requestSort}
+                    className="py-3 px-4"
+                  />
+                  <SortableHeader
+                    label="Approved Rate"
+                    sortKey="approvedRate"
+                    sortConfig={sortConfig}
+                    onSort={requestSort}
+                    className="py-3 px-4"
+                  />
+                  <SortableHeader
+                    label="Billed Hours"
+                    sortKey="billedHours"
+                    sortConfig={sortConfig}
+                    onSort={requestSort}
+                    className="py-3 px-4"
+                  />
+                  <SortableHeader
+                    label="Calculated Gross"
+                    sortKey="calculatedGross"
+                    sortConfig={sortConfig}
+                    onSort={requestSort}
+                    className="py-3 px-4"
+                  />
+                  <SortableHeader
+                    label="Status"
+                    sortKey="status"
+                    sortConfig={sortConfig}
+                    onSort={requestSort}
+                    className="py-3 px-4"
+                  />
                   <th className="py-3 px-6 text-right">Details</th>
                 </tr>
               </thead>
@@ -353,9 +479,9 @@ export function DepartmentAccordions({
   return (
     <>
       <div className="space-y-4">
-        {departments.map((dept) => {
+        {sortedDepartments.map((dept) => {
           const isExpanded = expandedDepts[dept.id] !== undefined ? expandedDepts[dept.id] : (dept.isInitiallyExpanded ?? true);
-          const visibleRows = dept.rows.filter(filterRow);
+          const visibleRows = sortDeptRows(dept.rows.filter(filterRow), dept.name);
           const isDeptAllSelected =
             visibleRows.length > 0 && visibleRows.every((r) => selectedRowIds.has(r.id));
 
@@ -446,13 +572,49 @@ export function DepartmentAccordions({
                             className="w-4 h-4 rounded border-slate-300 text-[#540225] focus:ring-[#721c3b] cursor-pointer"
                           />
                         </th>
-                        <th className="py-3 px-6">Faculty Beneficiary</th>
+                        <SortableHeader
+                          label="Faculty Beneficiary"
+                          sortKey="name"
+                          sortConfig={sortConfig}
+                          onSort={requestSort}
+                          className="py-3 px-6"
+                        />
                         <th className="py-3 px-4">Submitted By (HoD)</th>
-                        <th className="py-3 px-4">Contract Type</th>
-                        <th className="py-3 px-4">Approved Rate</th>
-                        <th className="py-3 px-4">Billed Hours</th>
-                        <th className="py-3 px-4">Calculated Gross</th>
-                        <th className="py-3 px-4">Status</th>
+                        <SortableHeader
+                          label="Contract Type"
+                          sortKey="contractType"
+                          sortConfig={sortConfig}
+                          onSort={requestSort}
+                          className="py-3 px-4"
+                        />
+                        <SortableHeader
+                          label="Approved Rate"
+                          sortKey="approvedRate"
+                          sortConfig={sortConfig}
+                          onSort={requestSort}
+                          className="py-3 px-4"
+                        />
+                        <SortableHeader
+                          label="Billed Hours"
+                          sortKey="billedHours"
+                          sortConfig={sortConfig}
+                          onSort={requestSort}
+                          className="py-3 px-4"
+                        />
+                        <SortableHeader
+                          label="Calculated Gross"
+                          sortKey="calculatedGross"
+                          sortConfig={sortConfig}
+                          onSort={requestSort}
+                          className="py-3 px-4"
+                        />
+                        <SortableHeader
+                          label="Status"
+                          sortKey="status"
+                          sortConfig={sortConfig}
+                          onSort={requestSort}
+                          className="py-3 px-4"
+                        />
                         <th className="py-3 px-6 text-right">Details</th>
                       </tr>
                     </thead>

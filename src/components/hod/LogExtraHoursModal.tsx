@@ -40,6 +40,7 @@ interface LogExtraHoursModalProps {
   departmentObjects?: Array<{ id: string; name: string }>;
   activeDepartmentId?: string;
   initialData?: Timesheet | null;
+  preselectedTeacherId?: string | null;
   onSubmit: (data: {
     teacher_id: string;
     submitted_by_id?: string;
@@ -69,6 +70,7 @@ export function LogExtraHoursModal({
   departmentObjects,
   activeDepartmentId,
   initialData,
+  preselectedTeacherId,
   onSubmit,
 }: LogExtraHoursModalProps) {
   const currentHod = hodUser || teachers.find((t) => t.id === hodId || isHodUser(t));
@@ -322,8 +324,13 @@ export function LogExtraHoursModal({
         } else if (userDepartments.length > 0) {
           setTargetDepartment(userDepartments[0]);
         }
-        setSelectedTeacherId(targetHodId);
-        setTargetMode('self');
+        if (preselectedTeacherId && preselectedTeacherId !== targetHodId) {
+          setSelectedTeacherId(preselectedTeacherId);
+          setTargetMode('teacher');
+        } else {
+          setSelectedTeacherId(targetHodId);
+          setTargetMode('self');
+        }
         setCourseCode('');
         setCourseName('');
         setActivityDescription('');
@@ -333,7 +340,7 @@ export function LogExtraHoursModal({
         setSpecialConditionReason('');
       }
     }
-  }, [isOpen, initialData, departmentName, userDepartments, targetHodId]);
+  }, [isOpen, initialData, preselectedTeacherId, departmentName, userDepartments, targetHodId]);
 
   // Reset exception fields whenever teacher changes
   useEffect(() => {

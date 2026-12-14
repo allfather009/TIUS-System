@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Search, ChevronLeft, ChevronRight, AlertCircle, Eye } from 'lucide-react';
 import { TeacherLog, UniversityUser } from '@/types/database';
 import { RequestDetailsModal, RequestDetailsClaim } from '@/components/modals/RequestDetailsModal';
 import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
+import { SortableHeader } from '@/components/ui/SortableHeader';
+import { useTableSort } from '@/hooks/useTableSort';
 
 interface TeacherLogsTableProps {
   logs: TeacherLog[];
@@ -95,9 +97,9 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
     },
   });
 
-  // Filtered & Sorted (Newest on Top)
+  // Filtered Logs
   const filteredLogs = useMemo(() => {
-    const list = logs.filter((log) => {
+    return logs.filter((log) => {
       // Tab filter
       if (activeTab === 'APPROVED' && log.status !== 'APPROVED') return false;
       if (activeTab === 'PENDING' && log.status !== 'PENDING' && log.status !== 'PENDING_HOD_APPROVAL') return false;
@@ -114,19 +116,65 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
         log.date.toLowerCase().includes(s)
       );
     });
-
-    return [...list].sort((a, b) => {
-      const timeA = new Date(a.created_at || a.rawDate || a.date).getTime();
-      const timeB = new Date(b.created_at || b.rawDate || b.date).getTime();
-      return timeB - timeA; // Descending: newest on top
-    });
   }, [logs, activeTab, search]);
 
-  const totalPages = Math.ceil(filteredLogs.length / pageSize) || 1;
+  const teacherSortComparators = useMemo(
+    () => ({
+      course: {
+        accessor: (l: TeacherLog) => l.courseCode || '',
+        type: 'string' as const,
+      },
+      hours: {
+        accessor: (l: TeacherLog) => Number(l.duration),
+        type: 'number' as const,
+      },
+      submittedBy: {
+        accessor: (l: TeacherLog) => l.submittedByName || l.loggedByName || '',
+        type: 'string' as const,
+      },
+      date: {
+        accessor: (l: TeacherLog) => l.rawDate || l.date,
+        tieBreaker: (l: TeacherLog) => l.created_at,
+        type: 'date' as const,
+      },
+      status: {
+        accessor: (l: TeacherLog) => {
+          if (l.status === 'APPROVED') return 'Approved';
+          if (l.status === 'REJECTED') return 'Rejected';
+          if (l.status === 'EXPIRED') return 'Expired (Cycle Closed)';
+          return 'Pending Review';
+        },
+        type: 'string' as const,
+      },
+    }),
+    []
+  );
+
+  const teacherDefaultSort = useMemo(
+    () => ({ key: 'date' as const, direction: 'desc' as const }),
+    []
+  );
+
+  const handleSortPageReset = useCallback(() => {
+    setCurrentPage(1);
+  }, []);
+
+  const {
+    sortedData: sortedLogs,
+    sortConfig,
+    requestSort,
+  } = useTableSort({
+    data: filteredLogs,
+    defaultSort: teacherDefaultSort,
+    comparators: teacherSortComparators,
+    onSortChange: handleSortPageReset,
+  });
+
+  const totalPages = Math.ceil(sortedLogs.length / pageSize) || 1;
   const paginatedLogs = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
-    return filteredLogs.slice(start, start + pageSize);
-  }, [filteredLogs, currentPage, pageSize]);
+    return sortedLogs.slice(start, start + pageSize);
+  }, [sortedLogs, currentPage, pageSize]);
 
   const getCourseBadge = (code: string, color: string) => {
     switch (color) {
@@ -243,11 +291,41 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-100 bg-[#eff4ff]/40 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-              <th className="py-3 px-6">COURSE</th>
-              <th className="py-3 px-6">HOURS BREAKDOWN</th>
-              <th className="py-3 px-6">SUBMITTED BY</th>
-              <th className="py-3 px-6">SUBMISSION DATE</th>
-              <th className="py-3 px-6">STATUS</th>
+              <SortableHeader
+                label="COURSE"
+                sortKey="course"
+                sortConfig={sortConfig}
+                onSort={requestSort}
+                className="py-3 px-6"
+              />
+              <SortableHeader
+                label="HOURS BREAKDOWN"
+                sortKey="hours"
+                sortConfig={sortConfig}
+                onSort={requestSort}
+                className="py-3 px-6"
+              />
+              <SortableHeader
+                label="SUBMITTED BY"
+                sortKey="submittedBy"
+                sortConfig={sortConfig}
+                onSort={requestSort}
+                className="py-3 px-6"
+              />
+              <SortableHeader
+                label="SUBMISSION DATE"
+                sortKey="date"
+                sortConfig={sortConfig}
+                onSort={requestSort}
+                className="py-3 px-6"
+              />
+              <SortableHeader
+                label="STATUS"
+                sortKey="status"
+                sortConfig={sortConfig}
+                onSort={requestSort}
+                className="py-3 px-6"
+              />
               <th className="py-3 px-6 text-right">ACTION</th>
             </tr>
           </thead>

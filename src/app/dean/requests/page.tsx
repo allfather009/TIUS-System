@@ -30,6 +30,8 @@ import {
 import Link from 'next/link';
 import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
 import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
+import { SortableHeader } from '@/components/ui/SortableHeader';
+import { useTableSort } from '@/hooks/useTableSort';
 import { getUniversityWeekBounds } from '@/lib/utils';
 import { isDeanUser } from '@/lib/utils/roles';
 
@@ -367,6 +369,52 @@ export default function DeanApprovalsQueuePage() {
       return true;
     });
   }, [requests, activeTab, searchQuery]);
+
+  // 4b. Smart Default & Column Sorting (FIFO oldest-first on Pending, newest-first on other tabs)
+  const deanSortComparators = useMemo(
+    () => ({
+      faculty: {
+        accessor: (r: DeanTimesheetRow) => r.teacher?.name || '',
+        type: 'string' as const,
+      },
+      course: {
+        accessor: (r: DeanTimesheetRow) => r.course?.code || r.course_code || '',
+        type: 'string' as const,
+      },
+      hours: {
+        accessor: (r: DeanTimesheetRow) => Number(r.hours),
+        type: 'number' as const,
+      },
+      department: {
+        accessor: (r: DeanTimesheetRow) => r.department || r.teacher?.department?.name || '',
+        type: 'string' as const,
+      },
+      date: {
+        accessor: (r: DeanTimesheetRow) => r.date,
+        tieBreaker: (r: DeanTimesheetRow) => r.created_at,
+        type: 'date' as const,
+      },
+    }),
+    []
+  );
+
+  const deanDefaultSort = useMemo(
+    () => ({
+      key: 'date' as const,
+      direction: (activeTab === 'PENDING' ? 'asc' : 'desc') as 'asc' | 'desc',
+    }),
+    [activeTab]
+  );
+
+  const {
+    sortedData: sortedRequests,
+    sortConfig,
+    requestSort,
+  } = useTableSort({
+    data: filteredRequests,
+    defaultSort: deanDefaultSort,
+    comparators: deanSortComparators,
+  });
 
   // 5. Actions: Endorse Claim
   const handleEndorse = async (rowId: string) => {
@@ -784,16 +832,46 @@ export default function DeanApprovalsQueuePage() {
                           </th>
                         );
                       })()}
-                      <th className="py-3.5 px-5 whitespace-nowrap min-w-[200px]">BENEFICIARY FACULTY</th>
-                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[200px]">COURSE &amp; STAGE</th>
-                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">HOURS &amp; SESSION</th>
-                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">DEPARTMENT</th>
-                      <th className="py-3.5 px-4 whitespace-nowrap min-w-[120px]">DATE</th>
+                      <SortableHeader
+                        label="BENEFICIARY FACULTY"
+                        sortKey="faculty"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3.5 px-5 whitespace-nowrap min-w-[200px]"
+                      />
+                      <SortableHeader
+                        label={<>COURSE &amp; STAGE</>}
+                        sortKey="course"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3.5 px-4 whitespace-nowrap min-w-[200px]"
+                      />
+                      <SortableHeader
+                        label={<>HOURS &amp; SESSION</>}
+                        sortKey="hours"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3.5 px-4 whitespace-nowrap min-w-[130px]"
+                      />
+                      <SortableHeader
+                        label="DEPARTMENT"
+                        sortKey="department"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3.5 px-4 whitespace-nowrap min-w-[140px]"
+                      />
+                      <SortableHeader
+                        label="DATE"
+                        sortKey="date"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3.5 px-4 whitespace-nowrap min-w-[120px]"
+                      />
                       <th className="py-3.5 px-6 whitespace-nowrap min-w-[270px] text-right">ENDORSEMENT ACTION</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredRequests.length === 0 ? (
+                    {sortedRequests.length === 0 ? (
                       <tr>
                         <td
                           colSpan={activeTab === 'PENDING' ? 7 : 6}
@@ -805,7 +883,7 @@ export default function DeanApprovalsQueuePage() {
                         </td>
                       </tr>
                     ) : (
-                      filteredRequests.map((row) => {
+                      sortedRequests.map((row) => {
                         const isPending = row.status === 'PENDING_DEAN';
                         const isDeanSelf =
                           row.teacher?.role === 'DEAN' ||

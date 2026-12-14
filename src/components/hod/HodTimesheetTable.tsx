@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { TimesheetDetailsModal } from './TimesheetDetailsModal';
 import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
+import { SortableHeader } from '@/components/ui/SortableHeader';
+import { useTableSort } from '@/hooks/useTableSort';
 
 interface HodTimesheetTableProps {
   timesheets: Timesheet[];
@@ -153,9 +155,9 @@ export function HodTimesheetTable({
     return Array.from(byId.values());
   }, [timesheets]);
 
-  // Filter and sort timesheets (newest on top)
+  // Filter timesheets (sorting applied cleanly after filtering via useTableSort)
   const filtered = useMemo(() => {
-    const list = uniqueTimesheets.filter((ts) => {
+    return uniqueTimesheets.filter((ts) => {
       // Status filter
       if (statusFilter === 'PENDING') {
         const isPending =
@@ -196,13 +198,71 @@ export function HodTimesheetTable({
 
       return true;
     });
-
-    return [...list].sort((a, b) => {
-      const timeA = new Date(a.created_at || a.date).getTime();
-      const timeB = new Date(b.created_at || b.date).getTime();
-      return timeB - timeA; // Descending: newest on top
-    });
   }, [uniqueTimesheets, search, statusFilter]);
+
+  const getWorkflowStatusLabel = (ts: Timesheet): string => {
+    switch (ts.status) {
+      case 'PENDING_DEAN':
+        return 'Pending Dean Review';
+      case 'PENDING_COORDINATOR':
+        return 'Endorsed by Dean • Pending Coord.';
+      case 'PENDING':
+      case 'PENDING_HOD_APPROVAL':
+        return 'Pending Review';
+      case 'APPROVED':
+        return 'Approved by Coordinator';
+      case 'PAID':
+        return 'Paid / Finalized';
+      case 'REJECTED':
+        return ts.rejected_by_role === 'DEAN' ? 'Rejected by Dean' : 'Rejected by Coordinator';
+      case 'EXPIRED':
+        return 'Expired (Cycle Closed)';
+      default:
+        return String(ts.status || '');
+    }
+  };
+
+  const hodSortComparators = useMemo(
+    () => ({
+      staff: {
+        accessor: (ts: Timesheet) => ts.teacher?.name || '',
+        type: 'string' as const,
+      },
+      course: {
+        accessor: (ts: Timesheet) => (ts.course_code || '').trim().toUpperCase(),
+        type: 'string' as const,
+      },
+      hours: {
+        accessor: (ts: Timesheet) => Number(ts.hours),
+        type: 'number' as const,
+      },
+      date: {
+        accessor: (ts: Timesheet) => ts.date,
+        tieBreaker: (ts: Timesheet) => ts.created_at,
+        type: 'date' as const,
+      },
+      status: {
+        accessor: (ts: Timesheet) => getWorkflowStatusLabel(ts),
+        type: 'string' as const,
+      },
+    }),
+    []
+  );
+
+  const hodDefaultSort = useMemo(
+    () => ({ key: 'date' as const, direction: 'desc' as const }),
+    []
+  );
+
+  const {
+    sortedData: sortedTimesheets,
+    sortConfig,
+    requestSort,
+  } = useTableSort({
+    data: filtered,
+    defaultSort: hodDefaultSort,
+    comparators: hodSortComparators,
+  });
 
   // Counts
   const counts = useMemo(() => {
@@ -446,22 +506,53 @@ export function HodTimesheetTable({
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10 bg-[#eff4ff] border-b border-slate-200 shadow-2xs">
               <tr className="text-[11px] uppercase tracking-wider text-slate-500 font-bold">
-                <th className="py-3.5 px-6 whitespace-nowrap min-w-[200px]">STAFF MEMBER</th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[240px]">COURSE</th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[195px]">HOURS BREAKDOWN</th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">DATE COMPLETED</th>
-                <th className="py-3.5 px-6 whitespace-nowrap min-w-[240px] text-right">WORKFLOW STATUS &amp; ACTION</th>
+                <SortableHeader
+                  label="STAFF MEMBER"
+                  sortKey="staff"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-6 whitespace-nowrap min-w-[200px]"
+                />
+                <SortableHeader
+                  label="COURSE"
+                  sortKey="course"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-4 whitespace-nowrap min-w-[240px]"
+                />
+                <SortableHeader
+                  label="HOURS BREAKDOWN"
+                  sortKey="hours"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-4 whitespace-nowrap min-w-[195px]"
+                />
+                <SortableHeader
+                  label="DATE COMPLETED"
+                  sortKey="date"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-4 whitespace-nowrap min-w-[130px]"
+                />
+                <SortableHeader
+                  label={<>WORKFLOW STATUS &amp; ACTION</>}
+                  sortKey="status"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  align="right"
+                  className="py-3.5 px-6 whitespace-nowrap min-w-[240px] text-right"
+                />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {filtered.length === 0 ? (
+              {sortedTimesheets.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-12 text-center text-slate-400">
                     No submitted request records found for this filter.
                   </td>
                 </tr>
               ) : (
-                filtered.map((ts) => {
+                sortedTimesheets.map((ts) => {
                   const teacher = ts.teacher;
                   const courseInfo = resolveCourseInfo(ts);
                   const initials = teacher?.name

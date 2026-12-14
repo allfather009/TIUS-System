@@ -344,12 +344,13 @@ export async function getPayrollDisbursalSummary(
           });
         });
 
-        // Sort faculty rows by newest entry
-        rows.sort((a, b) => {
-          const timeA = new Date(a.requestedAt || a.approvedAt || '').getTime();
-          const timeB = new Date(b.requestedAt || b.approvedAt || '').getTime();
-          return timeB - timeA;
-        });
+        // Sort faculty rows A -> Z by name to match the A4 Cash Disbursal Sign-Off Roster
+        rows.sort((a, b) =>
+          (a.name || '').localeCompare(b.name || '', undefined, {
+            sensitivity: 'base',
+            numeric: true,
+          })
+        );
 
         const totalDeptHours = rows.reduce((acc, r) => acc + r.billedHours, 0);
         const subtotalGross = rows.reduce((acc, r) => acc + r.calculatedGross, 0);
@@ -367,6 +368,14 @@ export async function getPayrollDisbursalSummary(
           rows,
         });
       });
+
+      // Sort department groups A -> Z
+      departmentGroups.sort((a, b) =>
+        (a.name || '').localeCompare(b.name || '', undefined, {
+          sensitivity: 'base',
+          numeric: true,
+        })
+      );
 
       return {
         cycleName: displayCycleName,

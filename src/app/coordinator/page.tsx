@@ -42,6 +42,8 @@ import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModa
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
 import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
 import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
+import { SortableHeader } from '@/components/ui/SortableHeader';
+import { useTableSort } from '@/hooks/useTableSort';
 import { getUniversityWeekBounds } from '@/lib/utils';
 
 interface CoordinatorRequest {
@@ -320,9 +322,9 @@ export default function CoordinatorPortalPage() {
     };
   }, [requests]);
 
-  // Filtered & Sorted Requests (Newest on Top)
+  // Filtered Requests
   const filteredRequests = useMemo(() => {
-    const list = requests.filter((req) => {
+    return requests.filter((req) => {
       // Hide requests still awaiting Faculty Dean endorsement
       if (req.status === 'PENDING_DEAN') return false;
 
@@ -360,20 +362,65 @@ export default function CoordinatorPortalPage() {
 
       return true;
     });
-
-    return [...list].sort((a, b) => {
-      const timeA = new Date(a.created_at || a.date).getTime();
-      const timeB = new Date(b.created_at || b.date).getTime();
-      return timeB - timeA; // Descending: newest on top
-    });
   }, [requests, activeTab, selectedDeptId, searchQuery, departments]);
 
-  // Pagination
-  const totalPages = Math.ceil(filteredRequests.length / pageSize) || 1;
+  // Smart Default & Column Sorting (FIFO oldest-first on Pending Review, newest-first on other tabs)
+  const coordinatorSortComparators = useMemo(
+    () => ({
+      faculty: {
+        accessor: (r: CoordinatorRequest) => r.teacher?.name || '',
+        type: 'string' as const,
+      },
+      department: {
+        accessor: (r: CoordinatorRequest) => r.department || r.teacher?.department?.name || '',
+        type: 'string' as const,
+      },
+      course: {
+        accessor: (r: CoordinatorRequest) => r.course?.code || r.course_code || '',
+        type: 'string' as const,
+      },
+      hours: {
+        accessor: (r: CoordinatorRequest) => Number(r.hours),
+        type: 'number' as const,
+      },
+      date: {
+        accessor: (r: CoordinatorRequest) => r.date,
+        tieBreaker: (r: CoordinatorRequest) => r.created_at,
+        type: 'date' as const,
+      },
+    }),
+    []
+  );
+
+  const coordinatorDefaultSort = useMemo(
+    () => ({
+      key: 'date' as const,
+      direction: (activeTab === 'PENDING' ? 'asc' : 'desc') as 'asc' | 'desc',
+    }),
+    [activeTab]
+  );
+
+  const handleSortPageReset = useCallback(() => {
+    setCurrentPage(1);
+  }, []);
+
+  const {
+    sortedData: sortedRequests,
+    sortConfig,
+    requestSort,
+  } = useTableSort({
+    data: filteredRequests,
+    defaultSort: coordinatorDefaultSort,
+    comparators: coordinatorSortComparators,
+    onSortChange: handleSortPageReset,
+  });
+
+  // Pagination (runs AFTER filtering and sorting)
+  const totalPages = Math.ceil(sortedRequests.length / pageSize) || 1;
   const paginatedRequests = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
-    return filteredRequests.slice(start, start + pageSize);
-  }, [filteredRequests, currentPage, pageSize]);
+    return sortedRequests.slice(start, start + pageSize);
+  }, [sortedRequests, currentPage, pageSize]);
 
   // Handle Approve (Single or Batch)
   const handleApprove = async (ids: string[]) => {
@@ -931,11 +978,41 @@ export default function CoordinatorPortalPage() {
                           className="w-4 h-4 rounded border-slate-300 text-[#540225] focus:ring-[#721c3b]/30 cursor-pointer disabled:opacity-30"
                         />
                       </th>
-                      <th className="py-3 px-5 align-middle">FACULTY BENEFICIARY</th>
-                      <th className="py-3 px-5 align-middle">DEPARTMENT</th>
-                      <th className="py-3 px-5 align-middle">COURSE &amp; DELIVERABLE</th>
-                      <th className="py-3 px-4 align-middle">HOURS</th>
-                      <th className="py-3 px-5 align-middle">DATE</th>
+                      <SortableHeader
+                        label="FACULTY BENEFICIARY"
+                        sortKey="faculty"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3 px-5 align-middle"
+                      />
+                      <SortableHeader
+                        label="DEPARTMENT"
+                        sortKey="department"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3 px-5 align-middle"
+                      />
+                      <SortableHeader
+                        label={<>COURSE &amp; DELIVERABLE</>}
+                        sortKey="course"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3 px-5 align-middle"
+                      />
+                      <SortableHeader
+                        label="HOURS"
+                        sortKey="hours"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3 px-4 align-middle"
+                      />
+                      <SortableHeader
+                        label="DATE"
+                        sortKey="date"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3 px-5 align-middle"
+                      />
                       <th className="py-3 px-5 text-right align-middle">ACTIONS / STATUS</th>
                     </tr>
                   </thead>

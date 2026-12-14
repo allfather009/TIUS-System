@@ -84,7 +84,7 @@ export function getBaghdadDateStr(date?: Date | string | null): string {
  * Normalizes a date-only string, Date, or parseable timestamp to YYYY-MM-DD in Asia/Baghdad.
  * Returns null for empty, whitespace-only, or unparseable inputs instead of falling back to today.
  */
-function normalizeToBaghdadDateOnly(value?: Date | string | null): string | null {
+export function normalizeToBaghdadDateOnly(value?: Date | string | null): string | null {
   if (value instanceof Date) {
     return isNaN(value.getTime()) ? null : getBaghdadDateStr(value);
   }

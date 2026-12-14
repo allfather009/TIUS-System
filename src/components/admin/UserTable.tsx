@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { UniversityUser, Department, UserRole } from '@/types/database';
 import {
   Search,
@@ -25,6 +25,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useSession } from '@/lib/context/SessionContext';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
+import { SortableHeader } from '@/components/ui/SortableHeader';
+import { useTableSort } from '@/hooks/useTableSort';
 import { getEffectiveRoles, hasAnyRole, hasRole } from '@/lib/utils/roles';
 
 interface UserTableProps {
@@ -156,8 +158,101 @@ export function UserTable({
     };
   }, [directoryUsers]);
 
-  // Pagination
-  const totalPages = Math.ceil(filteredUsers.length / pageSize) || 1;
+  // Department lookup for consistent display & sorting
+  const deptNameById = useMemo(
+    () => new Map(departments.map((d) => [d.id, d.name])),
+    [departments]
+  );
+
+  const resolvePrimaryDepartmentName = useCallback(
+    (user: UniversityUser): string => {
+      const managedIds =
+        user.managed_department_ids && user.managed_department_ids.length > 0
+          ? user.managed_department_ids
+          : user.department_ids && user.department_ids.length > 0
+          ? user.department_ids
+          : user.department_id
+          ? [user.department_id]
+          : [];
+      const resolvedNames = managedIds
+        .map((id) => deptNameById.get(id) || id)
+        .filter(Boolean);
+
+      if (resolvedNames.length > 0) return resolvedNames[0];
+      if (user.departments && user.departments.length > 0) return user.departments[0];
+      if (user.department?.name) return user.department.name;
+      if (typeof (user as any).department === 'string' && (user as any).department.trim()) {
+        return (user as any).department.trim();
+      }
+      if (user.role === 'IT_ADMIN') return 'Information Technology Services';
+      if (user.role === 'ACCOUNTANT') return 'University Finance & Treasury';
+      return 'Central Administration';
+    },
+    [deptNameById]
+  );
+
+  const userSortComparators = useMemo(
+    () => ({
+      name: {
+        accessor: (u: UniversityUser) => u.name || '',
+        type: 'string' as const,
+      },
+      title: {
+        accessor: (u: UniversityUser) => {
+          const cleanTitle =
+            u.academic_title && u.academic_title.toLowerCase().trim() !== 'head of department'
+              ? u.academic_title.trim()
+              : '';
+          if (mode === 'hod') {
+            const contract =
+              u.employment_type === 'PART_TIME' || (u as any).contractType === 'Part-Time'
+                ? 'Part-Time'
+                : 'Full-Time';
+            return cleanTitle ? `${cleanTitle} (${contract})` : '';
+          }
+          return cleanTitle;
+        },
+        type: 'string' as const,
+      },
+      department: {
+        accessor: (u: UniversityUser) => resolvePrimaryDepartmentName(u),
+        type: 'string' as const,
+      },
+      role: {
+        accessor: (u: UniversityUser) => getEffectiveRoles(u).join(' '),
+        type: 'string' as const,
+      },
+      weeklyCap: {
+        accessor: (u: UniversityUser) =>
+          u.max_weekly_hours != null ? Number(u.max_weekly_hours) : 8.0,
+        type: 'number' as const,
+      },
+    }),
+    [mode, resolvePrimaryDepartmentName]
+  );
+
+  const userDefaultSort = useMemo(
+    () => ({ key: 'name' as const, direction: 'asc' as const }),
+    []
+  );
+
+  const handleSortPageReset = useCallback(() => {
+    setCurrentPage(1);
+  }, []);
+
+  const {
+    sortedData: sortedUsers,
+    sortConfig,
+    requestSort,
+  } = useTableSort({
+    data: filteredUsers,
+    defaultSort: userDefaultSort,
+    comparators: userSortComparators,
+    onSortChange: handleSortPageReset,
+  });
+
+  // Pagination (runs AFTER filtering and sorting)
+  const totalPages = Math.ceil(sortedUsers.length / pageSize) || 1;
 
   // Reset currentPage to 1 whenever search or filter options change
   React.useEffect(() => {
@@ -166,8 +261,8 @@ export function UserTable({
 
   const paginatedUsers = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
-    return filteredUsers.slice(start, start + pageSize);
-  }, [filteredUsers, currentPage, pageSize]);
+    return sortedUsers.slice(start, start + pageSize);
+  }, [sortedUsers, currentPage, pageSize]);
 
   // Windowed pagination items with smart ellipsis
   const paginationItems = useMemo(() => {
@@ -570,13 +665,41 @@ export function UserTable({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50/75 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                <th className="py-3.5 px-4 align-middle">Staff Member</th>
-                <th className="py-3.5 px-4 align-middle">
-                  {mode === 'hod' ? 'Academic Title & Contract' : 'Academic Title'}
-                </th>
-                <th className="py-3.5 px-4 align-middle">Department</th>
-                <th className="py-3.5 px-4 align-middle">Assigned Role</th>
-                <th className="py-3.5 px-4 align-middle">Weekly Extra Hours Cap</th>
+                <SortableHeader
+                  label="Staff Member"
+                  sortKey="name"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-4 align-middle"
+                />
+                <SortableHeader
+                  label={mode === 'hod' ? 'Academic Title & Contract' : 'Academic Title'}
+                  sortKey="title"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-4 align-middle"
+                />
+                <SortableHeader
+                  label="Department"
+                  sortKey="department"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-4 align-middle"
+                />
+                <SortableHeader
+                  label="Assigned Role"
+                  sortKey="role"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-4 align-middle"
+                />
+                <SortableHeader
+                  label="Weekly Extra Hours Cap"
+                  sortKey="weeklyCap"
+                  sortConfig={sortConfig}
+                  onSort={requestSort}
+                  className="py-3.5 px-4 align-middle"
+                />
                 {!isReadOnly && <th className="py-3.5 px-4 text-right align-middle">Action</th>}
               </tr>
             </thead>

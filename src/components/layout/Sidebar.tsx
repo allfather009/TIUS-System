@@ -16,6 +16,7 @@ import {
   Archive,
   Download,
   CalendarCog,
+  CalendarRange,
   FileText,
   Coins,
   FileSpreadsheet,
@@ -40,7 +41,7 @@ import { PayrollDisbursalSummary } from '@/types/payroll';
 import { createClient } from '@/lib/supabase/client';
 
 interface SidebarProps {
-  activeItem?: 'teacher' | 'hod' | 'hod-requests' | 'coordinator' | 'superadmin' | 'roles' | 'payroll' | 'payment-archive' | 'departments' | 'reports' | 'settings' | 'rates' | 'structure' | 'audit-logs' | 'import' | '';
+  activeItem?: 'teacher' | 'hod' | 'hod-requests' | 'hod-workload' | 'coordinator' | 'superadmin' | 'roles' | 'payroll' | 'payment-archive' | 'departments' | 'reports' | 'settings' | 'rates' | 'structure' | 'audit-logs' | 'import' | '';
   activeRole?: string;
   pendingRequestsCount?: number;
   onExportCSV?: () => void;
@@ -106,6 +107,7 @@ export function Sidebar({
     if (pathname.startsWith('/dean')) return 'dean-approvals';
     if (pathname.startsWith('/coordinator')) return 'coordinator';
     if (pathname.startsWith('/hod/requests')) return 'hod-requests';
+    if (pathname.startsWith('/hod/workload')) return 'hod-workload';
     if (pathname.startsWith('/hod')) return 'hod';
     if (pathname.startsWith('/teacher')) return 'teacher';
     if (pathname.startsWith('/finance/archive') || pathname.startsWith('/payroll/archive')) return 'payment-archive';
@@ -299,6 +301,13 @@ export function Sidebar({
               href: '/hod/requests',
               icon: FileCheck2,
               active: singleActiveKey === 'hod-requests',
+            },
+            {
+              key: 'hod-workload',
+              label: 'Weekly Workload',
+              href: '/hod/workload',
+              icon: CalendarRange,
+              active: singleActiveKey === 'hod-workload',
             },
           ]
         : []),
