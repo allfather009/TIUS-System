@@ -1,10 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
-import { X, Calendar, Clock, BookOpen, Check } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { X, Calendar, Clock, BookOpen, Check, AlertTriangle, Lock } from 'lucide-react';
 import { Timesheet } from '@/types/database';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
 import { DatePicker } from '@/components/ui/DatePicker';
+import {
+  getActiveCycleSubmissionBounds,
+  isUniversityWeekend,
+} from '@/lib/utils';
+import { getPayrollSettings } from '@/lib/services/payrollSettingsService';
 
 const sessionTypeOptions: CustomSelectOption[] = [
   { value: 'Instructional Lab Session', label: 'Instructional Lab Session' },
@@ -32,6 +37,8 @@ export function EditTimesheetModal({
   const [sessionType, setSessionType] = useState('');
   const [notes, setNotes] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isCycleLocked, setIsCycleLocked] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [prevTimesheetId, setPrevTimesheetId] = useState<string | null>(null);
   if (timesheet && timesheet.id !== prevTimesheetId) {
@@ -41,14 +48,69 @@ export function EditTimesheetModal({
     setCourseCode(timesheet.course_code || '');
     setSessionType(timesheet.session_type || 'Instructional Lab Session');
     setNotes(timesheet.notes || '');
+    setErrorMsg(null);
   }
+
+  const submissionBounds = useMemo(() => {
+    return getActiveCycleSubmissionBounds();
+  }, [isOpen, date]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg(null);
+    let cancelled = false;
+    getPayrollSettings()
+      .then((s) => {
+        if (!cancelled) {
+          setIsCycleLocked(Boolean(s?.is_locked));
+        }
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
+
+  const isDateOutsideActiveCycle = useMemo(() => {
+    if (!date) return true;
+    if (submissionBounds.maxSelectableDate < submissionBounds.startDate) return true;
+    return date < submissionBounds.startDate || date > submissionBounds.maxSelectableDate;
+  }, [date, submissionBounds]);
+
+  const isWeekend = useMemo(() => (date ? isUniversityWeekend(date) : false), [date]);
+  const isExpiredClaim = String(timesheet?.status || '').toUpperCase() === 'EXPIRED';
 
   if (!isOpen || !timesheet) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
+
+    if (isCycleLocked) {
+      setErrorMsg('Submissions and edits for the current billing cycle are temporarily paused by Finance.');
+      return;
+    }
+
+    if (isExpiredClaim) {
+      setErrorMsg('This request expired automatically because its billing cycle has ended.');
+      return;
+    }
+
+    if (isDateOutsideActiveCycle) {
+      setErrorMsg('Extra hours can only be submitted for dates within the current active billing cycle.');
+      return;
+    }
+
+    if (isWeekend) {
+      setErrorMsg('Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).');
+      return;
+    }
+
     const numHours = parseFloat(hours);
-    if (isNaN(numHours) || numHours <= 0) return;
+    if (isNaN(numHours) || numHours <= 0) {
+      setErrorMsg('Hours must be greater than 0.');
+      return;
+    }
 
     setIsSaving(true);
     try {
@@ -62,10 +124,18 @@ export function EditTimesheetModal({
       onClose();
     } catch (err) {
       console.error(err);
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update timesheet.');
     } finally {
       setIsSaving(false);
     }
   };
+
+  const isBlocked =
+    isSaving ||
+    isCycleLocked ||
+    isExpiredClaim ||
+    isDateOutsideActiveCycle ||
+    isWeekend;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-200">
@@ -81,6 +151,7 @@ export function EditTimesheetModal({
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
             aria-label="Close modal"
@@ -93,76 +164,112 @@ export function EditTimesheetModal({
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {/* 2. Scrollable Body */}
           <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3.5">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                Date
-              </label>
-              <DatePicker
-                value={date}
-                onChange={setDate}
-                maxDate={new Date()}
-                disabled={(d) => d > new Date()}
-              />
+            {isCycleLocked && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-800">
+                <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold text-rose-900">Submissions Locked</p>
+                  <p className="mt-0.5 text-rose-700 leading-relaxed">
+                    Submissions and edits for the current billing cycle are temporarily paused by Finance.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {isDateOutsideActiveCycle && !isCycleLocked && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Outside Active Billing Cycle</p>
+                  <p className="mt-0.5 leading-relaxed">
+                    Extra hours can only be submitted or edited for dates within the current active billing cycle ({submissionBounds.startDate} to {submissionBounds.maxSelectableDate}).
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-center gap-2 text-xs text-red-800">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                  Date
+                </label>
+                <DatePicker
+                  value={date}
+                  onChange={setDate}
+                  minDate={submissionBounds.startDate}
+                  maxDate={submissionBounds.maxSelectableDate}
+                  disabled={isCycleLocked}
+                  isWeekend={isWeekend}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-slate-500" />
+                  Duration (Hours)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0.5"
+                  max="12"
+                  value={hours}
+                  onChange={(e) => setHours(e.target.value)}
+                  disabled={isCycleLocked}
+                  required
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 font-mono disabled:opacity-60"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                  <BookOpen className="w-3.5 h-3.5 text-slate-500" />
+                  Course Code
+                </label>
+                <input
+                  type="text"
+                  value={courseCode}
+                  onChange={(e) => setCourseCode(e.target.value)}
+                  disabled={isCycleLocked}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 uppercase disabled:opacity-60"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700">Session Type</label>
+                <CustomSelect
+                  value={sessionType}
+                  onChange={setSessionType}
+                  options={sessionTypeOptions}
+                  disabled={isCycleLocked}
+                  placeholder="Select Session Type..."
+                  searchable={false}
+                  triggerClassName="h-10"
+                />
+              </div>
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5 text-slate-500" />
-                Duration (Hours)
-              </label>
-              <input
-                type="number"
-                step="0.5"
-                min="0.5"
-                max="12"
-                value={hours}
-                onChange={(e) => setHours(e.target.value)}
+              <label className="text-xs font-bold text-slate-700">Activity Description</label>
+              <textarea
+                rows={3}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                disabled={isCycleLocked}
                 required
-                className="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 font-mono"
+                className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 resize-none disabled:opacity-60"
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                <BookOpen className="w-3.5 h-3.5 text-slate-500" />
-                Course Code
-              </label>
-              <input
-                type="text"
-                value={courseCode}
-                onChange={(e) => setCourseCode(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 uppercase"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700">Session Type</label>
-              <CustomSelect
-                value={sessionType}
-                onChange={setSessionType}
-                options={sessionTypeOptions}
-                placeholder="Select Session Type..."
-                searchable={false}
-                triggerClassName="h-10"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700">Activity Description</label>
-            <textarea
-              rows={3}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              required
-              className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 resize-none"
-            />
-          </div>
-
           </div>
 
           {/* 3. Pinned Bottom Footer */}
@@ -176,8 +283,8 @@ export function EditTimesheetModal({
             </button>
             <button
               type="submit"
-              disabled={isSaving}
-              className="px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-sm hover:shadow flex items-center gap-1.5 cursor-pointer"
+              disabled={isBlocked}
+              className="px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-sm hover:shadow flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Check className="w-4 h-4" />
               <span>{isSaving ? 'Saving...' : 'Update Log'}</span>
