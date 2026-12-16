@@ -1,13 +1,17 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Calendar, Clock, BookOpen, User, Check, Building2, AlertTriangle } from 'lucide-react';
+import { X, Calendar, Clock, BookOpen, User, Check, Building2, AlertTriangle, Info } from 'lucide-react';
 import { UniversityUser } from '@/types/database';
 import { useSession } from '@/lib/context/SessionContext';
 import { createClient } from '@/lib/supabase/client';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
 import { DatePicker } from '@/components/ui/DatePicker';
-import { isUniversityWeekend, getDefaultWorkingDate } from '@/lib/utils';
+import {
+  isUniversityWeekend,
+  getDefaultWorkingDate,
+  getPreviousAndActiveSubmissionBounds,
+} from '@/lib/utils';
 
 interface ScopedCourse {
   id: string;
@@ -50,8 +54,17 @@ export function RequestExtraHoursModal({
   const [activityDescription, setActivityDescription] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Weekend check
+  // Weekend & two-cycle submission bounds check
   const isWeekend = useMemo(() => isUniversityWeekend(date), [date]);
+  const submissionBounds = useMemo(() => getPreviousAndActiveSubmissionBounds(), [isOpen]);
+  const isPriorCycleDate = useMemo(
+    () => Boolean(date && date >= submissionBounds.minDate && date < submissionBounds.activeCycle.startDate),
+    [date, submissionBounds]
+  );
+  const isDateOutOfBounds = useMemo(
+    () => Boolean(!date || date < submissionBounds.minDate || date > submissionBounds.maxDate),
+    [date, submissionBounds]
+  );
 
   // Resolve list of affiliated departments for the teacher
   const userDepartments: string[] = useMemo(() => {
@@ -199,6 +212,11 @@ export function RequestExtraHoursModal({
     e.preventDefault();
     const numHours = parseFloat(hours);
     if (isNaN(numHours) || numHours <= 0) return;
+
+    if (isDateOutOfBounds) {
+      alert(`Date Completed must be between ${submissionBounds.minDate} and ${submissionBounds.maxDate}.`);
+      return;
+    }
 
     if (isWeekend) {
       alert('Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).');
@@ -355,8 +373,8 @@ export function RequestExtraHoursModal({
               <DatePicker
                 value={date}
                 onChange={setDate}
-                maxDate={new Date()}
-                disabled={(d) => d > new Date()}
+                minDate={submissionBounds.minDate}
+                maxDate={submissionBounds.maxDate}
                 isWeekend={isWeekend}
               />
             </div>
@@ -380,6 +398,15 @@ export function RequestExtraHoursModal({
               />
             </div>
           </div>
+
+          {isPriorCycleDate && (
+            <div className="p-3 rounded-xl bg-blue-50/90 border border-blue-200 flex items-start gap-2.5 text-xs text-blue-900">
+              <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <p className="leading-relaxed font-medium">
+                Prior-cycle class date: weekly cap is checked against that class&apos;s week, and payout will be included in the current active cycle ({submissionBounds.activeCycle.rangeLabel}) upon approval.
+              </p>
+            </div>
+          )}
 
           {/* Weekend Restriction Error Banner */}
           {isWeekend && (

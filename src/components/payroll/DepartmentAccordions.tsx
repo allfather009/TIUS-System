@@ -349,6 +349,11 @@ export function DepartmentAccordions({
                           <div className="flex flex-col min-w-0">
                             <span className="font-bold text-[#0b1c30] truncate">{row.name}</span>
                             <span className="text-[11px] text-slate-500 truncate">{row.email}</span>
+                            {row.hasPriorCycleEntries && (
+                              <span className="inline-flex items-center w-fit mt-1 text-[11px] font-medium text-slate-600 bg-slate-100 border border-slate-200/80 rounded px-1.5 py-0.5 leading-tight">
+                                Includes prior-cycle hours
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -661,6 +666,11 @@ export function DepartmentAccordions({
                                   <span className="text-[11px] text-slate-500 truncate">
                                     {row.email}
                                   </span>
+                                  {row.hasPriorCycleEntries && (
+                                    <span className="inline-flex items-center w-fit mt-1 text-[11px] font-medium text-slate-600 bg-slate-100 border border-slate-200/80 rounded px-1.5 py-0.5 leading-tight">
+                                      Includes prior-cycle hours
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                             </td>

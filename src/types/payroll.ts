@@ -17,6 +17,9 @@ export interface TimesheetBreakdownEntry {
   deanApprovedAt?: string | null;
   lockedRateIQD?: number | null;
   lockedExchangeRate?: number | null;
+  payrollCycle?: string | null;
+  isPriorCycleClass?: boolean;
+  priorCycleLabel?: string;
 }
 
 export interface PayrollFacultyRow {
@@ -41,6 +44,8 @@ export interface PayrollFacultyRow {
   status: PayrollStatus;
   departmentName?: string;
   academicRank?: string;
+  hasPriorCycleEntries?: boolean;
+  priorCycleLabels?: string[];
 }
 
 export interface DepartmentPayrollGroup {

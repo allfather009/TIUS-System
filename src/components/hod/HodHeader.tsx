@@ -6,7 +6,7 @@ import { Department } from '@/types/database';
 
 interface HodHeaderProps {
   department: Department;
-  onOpenLogModal: () => void;
+  onOpenLogModal?: () => void;
   pendingCount: number;
   onOpenCycleSettings?: () => void;
   isCycleLocked?: boolean;
@@ -47,35 +47,39 @@ export function HodHeader({
       </div>
 
       {/* Primary Action Buttons */}
-      <div className="flex items-center gap-3 shrink-0">
-        {onOpenCycleSettings && (
-          <button
-            type="button"
-            onClick={onOpenCycleSettings}
-            className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-xs sm:text-sm font-semibold transition-all shadow-xs hover:shadow-sm cursor-pointer ${
-              isCycleLocked
-                ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
-            }`}
-          >
-            {isCycleLocked ? (
-              <Lock className="w-4 h-4 text-amber-600" />
-            ) : (
-              <CalendarCog className="w-4 h-4 text-[#540225]" />
-            )}
-            <span>Cycle Settings {isCycleLocked ? '(Locked)' : ''}</span>
-          </button>
-        )}
+      {(onOpenCycleSettings || onOpenLogModal) && (
+        <div className="flex items-center gap-3 shrink-0">
+          {onOpenCycleSettings && (
+            <button
+              type="button"
+              onClick={onOpenCycleSettings}
+              className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-xs sm:text-sm font-semibold transition-all shadow-xs hover:shadow-sm cursor-pointer ${
+                isCycleLocked
+                  ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
+              }`}
+            >
+              {isCycleLocked ? (
+                <Lock className="w-4 h-4 text-amber-600" />
+              ) : (
+                <CalendarCog className="w-4 h-4 text-[#540225]" />
+              )}
+              <span>Cycle Settings {isCycleLocked ? '(Locked)' : ''}</span>
+            </button>
+          )}
 
-        <button
-          type="button"
-          onClick={onOpenLogModal}
-          className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs sm:text-sm font-bold transition-all shadow-md hover:shadow-lg cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Submit Extra Hours Request</span>
-        </button>
-      </div>
+          {onOpenLogModal && (
+            <button
+              type="button"
+              onClick={onOpenLogModal}
+              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs sm:text-sm font-bold transition-all shadow-md hover:shadow-lg cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Submit Extra Hours Request</span>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

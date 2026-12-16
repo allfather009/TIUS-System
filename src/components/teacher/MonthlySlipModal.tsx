@@ -5,6 +5,7 @@ import { X, Printer } from 'lucide-react';
 import { TeacherPortalData } from '@/types/database';
 import { formatCurrencyAmount, formatHourlyRate, getIqdPerUsd, formatSplitCashPayout } from '@/lib/utils/currency';
 import { printTeacherMonthlySlipWindow } from '@/lib/utils/printMonthlySlip';
+import { getActiveTIUPayrollCycle, formatPayrollCycleKey } from '@/lib/utils';
 
 interface MonthlySlipModalProps {
   isOpen: boolean;
@@ -47,12 +48,19 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
   const currentYearMonth = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
   const slipReference = `SLIP #TIUS-${currentYearMonth}-${userShortId || '4119'}`;
 
-  // Filter approved deliverables
-  const approvedLogs = data.logs.filter((l) => l.status === 'APPROVED');
-  const totalApprovedHours =
-    approvedLogs.length > 0
-      ? approvedLogs.reduce((acc, l) => acc + (Number(l.duration) || 0), 0)
-      : data.totalExtraHours || 0;
+  // Filter approved deliverables strictly by active settlement payrollCycle
+  const fallbackActiveCycle = getActiveTIUPayrollCycle();
+  const activeCycleKey =
+    data.activeCycleKey || formatPayrollCycleKey(fallbackActiveCycle.startDate, fallbackActiveCycle.endDate);
+
+  const approvedLogs = data.logs.filter((l) => {
+    if (l.status !== 'APPROVED') return false;
+    if (activeCycleKey && l.payrollCycle) {
+      return l.payrollCycle === activeCycleKey;
+    }
+    return true;
+  });
+  const totalApprovedHours = approvedLogs.reduce((acc, l) => acc + (Number(l.duration) || 0), 0);
 
   const totalGrossIqd = totalApprovedHours * data.hourlyRate;
   const split = formatSplitCashPayout(totalGrossIqd, baseCurrency, exchangeRate, roundingStep);
@@ -78,6 +86,7 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
       hours: Number(log.duration) || 0,
       hourlyRateFormatted: fmtHourly(data.hourlyRate),
       subtotalFormatted: fmtRate((Number(log.duration) || 0) * data.hourlyRate),
+      priorCycleLabel: 'priorCycleLabel' in log ? log.priorCycleLabel : undefined,
     }));
 
     printTeacherMonthlySlipWindow({
@@ -206,6 +215,11 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
                         <td className="p-2.5">
                           <span className="text-slate-700 font-medium">{log.date}</span>
                           <div className="text-[11px] text-slate-400">{log.sessionType}</div>
+                          {log.isPriorCycleClass && log.priorCycleLabel && (
+                            <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-medium">
+                              {log.priorCycleLabel}
+                            </span>
+                          )}
                         </td>
                         <td className="p-2.5 text-center font-bold text-[#721c3b] whitespace-nowrap">
                           {log.duration.toFixed(1)} hrs

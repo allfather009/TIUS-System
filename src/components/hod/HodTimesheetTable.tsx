@@ -13,7 +13,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { TimesheetDetailsModal } from './TimesheetDetailsModal';
-import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
+import { getPriorCycleClassInfo } from '@/lib/utils';
 import { SortableHeader } from '@/components/ui/SortableHeader';
 import { useTableSort } from '@/hooks/useTableSort';
 
@@ -215,8 +215,6 @@ export function HodTimesheetTable({
         return 'Paid / Finalized';
       case 'REJECTED':
         return ts.rejected_by_role === 'DEAN' ? 'Rejected by Dean' : 'Rejected by Coordinator';
-      case 'EXPIRED':
-        return 'Expired (Cycle Closed)';
       default:
         return String(ts.status || '');
     }
@@ -241,6 +239,11 @@ export function HodTimesheetTable({
         tieBreaker: (ts: Timesheet) => ts.created_at,
         type: 'date' as const,
       },
+      created: {
+        accessor: (ts: Timesheet) => ts.created_at || ts.date,
+        tieBreaker: (ts: Timesheet) => ts.date,
+        type: 'date' as const,
+      },
       status: {
         accessor: (ts: Timesheet) => getWorkflowStatusLabel(ts),
         type: 'string' as const,
@@ -249,8 +252,9 @@ export function HodTimesheetTable({
     []
   );
 
+  // Default sort: newest submission first (created_at descending) so freshly submitted prior-cycle claims appear immediately at the top
   const hodDefaultSort = useMemo(
-    () => ({ key: 'date' as const, direction: 'desc' as const }),
+    () => ({ key: 'created' as const, direction: 'desc' as const }),
     []
   );
 
@@ -386,13 +390,6 @@ export function HodTimesheetTable({
             <CheckCheck className="w-3.5 h-3.5 text-indigo-600" />
             Paid / Finalized
           </span>
-        );
-      case 'EXPIRED':
-        return (
-          <ExpiredStatusBadge
-            compact
-            title={ts?.expiration_reason || 'Expired automatically when billing cycle closed prior to final approval.'}
-          />
         );
       default:
         return (
@@ -624,18 +621,31 @@ export function HodTimesheetTable({
 
                       {/* 4. Date Completed */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex flex-col">
-                          <span className="font-semibold text-slate-800">
-                            {new Date(ts.date).toLocaleDateString('en-US', {
-                              month: 'short',
-                              day: '2-digit',
-                              year: 'numeric',
-                            })}
-                          </span>
-                          <span className="text-[10px] text-slate-400">
-                            {new Date(ts.date).toLocaleDateString('en-US', { weekday: 'short' })}
-                          </span>
-                        </div>
+                        {(() => {
+                          const priorInfo = getPriorCycleClassInfo(ts.date, ts.payroll_cycle || null);
+                          return (
+                            <div className="flex flex-col items-start">
+                              <span className="font-semibold text-slate-800">
+                                {new Date(ts.date).toLocaleDateString('en-US', {
+                                  month: 'short',
+                                  day: '2-digit',
+                                  year: 'numeric',
+                                })}
+                              </span>
+                              <span className="text-[10px] text-slate-400">
+                                {new Date(ts.date).toLocaleDateString('en-US', { weekday: 'short' })}
+                              </span>
+                              {priorInfo.isPriorCycle && (
+                                <span
+                                  className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-medium leading-none"
+                                  title={`Class taught in prior cycle (${priorInfo.teachingCycleRange}) — queued for settlement in ${priorInfo.settlementCycleRange}`}
+                                >
+                                  Prior Cycle &bull; {priorInfo.shortDateLabel}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* 5. Workflow Status & Action (Resubmit beside flush-right View Details Eye icon) */}

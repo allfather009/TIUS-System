@@ -425,6 +425,14 @@ export function WeeklyWorkloadMatrixTable({
                           >
                             {row.cycleTotalHours.toFixed(1)}h
                           </span>
+                          {row.priorCycleCarryover && row.priorCycleCarryover.totalHours > 0 && (
+                            <span
+                              className="text-[10px] font-mono font-semibold text-indigo-600"
+                              title={`Includes ${row.priorCycleCarryover.totalHours.toFixed(1)}h rolled over from prior-cycle teaching dates (${row.priorCycleCarryover.dates.join(', ')})`}
+                            >
+                              incl. {row.priorCycleCarryover.totalHours.toFixed(1)}h prior cycle
+                            </span>
+                          )}
                           {row.hasOverCap && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold font-mono">
                               +{formatOverageHours(row.totalOverCapHours)} over
@@ -506,13 +514,100 @@ export function WeeklyWorkloadMatrixTable({
                               </span>
                             </div>
 
-                            {/* Active Week Cards OR Empty Message */}
-                            {activeWeeks.length === 0 ? (
+                            {/* Active Week Cards + Prior-Cycle Carryover Card OR Empty Message */}
+                            {activeWeeks.length === 0 &&
+                            (!row.priorCycleCarryover || row.priorCycleCarryover.totalHours === 0) ? (
                               <p className="text-xs text-slate-500 italic py-1">
                                 No extra hours recorded in this billing cycle.
                               </p>
                             ) : (
                               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {row.priorCycleCarryover && row.priorCycleCarryover.totalHours > 0 && (
+                                  <div className="p-3.5 rounded-xl border bg-indigo-50/50 border-indigo-200 shadow-2xs space-y-2.5 transition-all">
+                                    {/* Carryover Card Top Row */}
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="flex flex-col gap-1">
+                                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                                          <span className="px-1.5 py-0.5 rounded bg-indigo-700 text-white font-mono text-[10px]">
+                                            Prior-Cycle Carryover
+                                          </span>
+                                        </span>
+                                        {row.priorCycleCarryover.dates.length > 0 && (
+                                          <span className="text-[11px] text-indigo-700 font-semibold">
+                                            Taught: {row.priorCycleCarryover.dates.join(', ')}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex flex-col items-end">
+                                        <span className="font-mono tabular-nums text-xs font-extrabold text-indigo-950">
+                                          {row.priorCycleCarryover.totalHours.toFixed(1)} hrs
+                                        </span>
+                                        <span className="font-mono tabular-nums text-xs font-extrabold text-emerald-700 mt-0.5">
+                                          {fmtPay(row.priorCycleCarryover.totalPay)}
+                                          {isUsdMode && row.priorCycleCarryover.totalPay > 0 && (
+                                            <span className="text-[10px] font-medium text-slate-400 ml-1">
+                                              ({fmtIqd(row.priorCycleCarryover.totalPay)})
+                                            </span>
+                                          )}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {/* Hourly Rate Verification Math */}
+                                    <div className="text-[11px] font-mono tabular-nums text-slate-600 flex items-center justify-between bg-white/90 px-2.5 py-1 rounded-lg border border-indigo-200/70">
+                                      <span>
+                                        {row.priorCycleCarryover.totalHours.toFixed(1)}h × {fmtCompactRate(row.hourlyRate)}
+                                      </span>
+                                      <span className="font-bold text-slate-800">
+                                        {fmtPay(row.priorCycleCarryover.totalPay)}
+                                      </span>
+                                    </div>
+
+                                    {row.priorCycleCarryover.pendingHours > 0 && (
+                                      <div className="flex items-center gap-2 text-[11px] font-mono text-slate-600">
+                                        <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                                        <span>
+                                          Approved: <strong>{row.priorCycleCarryover.approvedHours.toFixed(1)}h</strong> &bull; Pending:{' '}
+                                          <strong className="text-amber-800">{row.priorCycleCarryover.pendingHours.toFixed(1)}h</strong>
+                                        </span>
+                                      </div>
+                                    )}
+
+                                    {/* Theoretical vs Practical split */}
+                                    <div className="text-[11px] text-slate-600 font-medium flex items-center gap-1.5">
+                                      <span>
+                                        Theo: <strong className="font-mono text-slate-800">{row.priorCycleCarryover.theoreticalHours.toFixed(1)}h</strong>
+                                      </span>
+                                      <span className="text-slate-300">&bull;</span>
+                                      <span>
+                                        Prac: <strong className="font-mono text-slate-800">{row.priorCycleCarryover.practicalHours.toFixed(1)}h</strong>
+                                      </span>
+                                    </div>
+
+                                    {row.priorCycleCarryover.courseCodes.length > 0 && (
+                                      <div className="pt-1.5 border-t border-indigo-200/70 space-y-1">
+                                        <span className="text-[10px] uppercase tracking-wider font-bold text-indigo-500 flex items-center gap-1">
+                                          <BookOpen className="w-3 h-3" />
+                                          COURSES TAUGHT
+                                        </span>
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          {row.priorCycleCarryover.courseCodes.map((code) => (
+                                            <span
+                                              key={code}
+                                              className="px-2 py-0.5 rounded-md bg-white text-indigo-800 border border-indigo-200 font-mono font-bold text-[10px]"
+                                            >
+                                              {code}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    <p className="text-[10px] text-indigo-700/90 font-medium">
+                                      Weekly cap checked against prior teaching week &bull; Billed in this cycle
+                                    </p>
+                                  </div>
+                                )}
                                 {activeWeeks.map((wk) => (
                                   <div
                                     key={wk.weekNumber}

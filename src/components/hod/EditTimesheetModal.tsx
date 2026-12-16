@@ -1,12 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Calendar, Clock, BookOpen, Check, AlertTriangle, Lock } from 'lucide-react';
+import { X, Calendar, Clock, BookOpen, Check, AlertTriangle, Lock, Info } from 'lucide-react';
 import { Timesheet } from '@/types/database';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
 import { DatePicker } from '@/components/ui/DatePicker';
 import {
-  getActiveCycleSubmissionBounds,
+  getPreviousAndActiveSubmissionBounds,
   isUniversityWeekend,
 } from '@/lib/utils';
 import { getPayrollSettings } from '@/lib/services/payrollSettingsService';
@@ -52,7 +52,7 @@ export function EditTimesheetModal({
   }
 
   const submissionBounds = useMemo(() => {
-    return getActiveCycleSubmissionBounds();
+    return getPreviousAndActiveSubmissionBounds();
   }, [isOpen, date]);
 
   useEffect(() => {
@@ -71,14 +71,21 @@ export function EditTimesheetModal({
     };
   }, [isOpen]);
 
-  const isDateOutsideActiveCycle = useMemo(() => {
+  const isDateOutOfWindow = useMemo(() => {
     if (!date) return true;
-    if (submissionBounds.maxSelectableDate < submissionBounds.startDate) return true;
-    return date < submissionBounds.startDate || date > submissionBounds.maxSelectableDate;
+    return date < submissionBounds.minDate || date > submissionBounds.maxDate;
+  }, [date, submissionBounds]);
+
+  const isPriorCycleDate = useMemo(() => {
+    return Boolean(
+      date &&
+        date >= submissionBounds.minDate &&
+        date < submissionBounds.activeCycle.startDate
+    );
   }, [date, submissionBounds]);
 
   const isWeekend = useMemo(() => (date ? isUniversityWeekend(date) : false), [date]);
-  const isExpiredClaim = String(timesheet?.status || '').toUpperCase() === 'EXPIRED';
+  const isPaidClaim = String(timesheet?.status || '').toUpperCase() === 'PAID';
 
   if (!isOpen || !timesheet) return null;
 
@@ -91,13 +98,13 @@ export function EditTimesheetModal({
       return;
     }
 
-    if (isExpiredClaim) {
-      setErrorMsg('This request expired automatically because its billing cycle has ended.');
+    if (isPaidClaim) {
+      setErrorMsg('Finalized Paid claims are permanently sealed in the Payment Archive and cannot be edited.');
       return;
     }
 
-    if (isDateOutsideActiveCycle) {
-      setErrorMsg('Extra hours can only be submitted for dates within the current active billing cycle.');
+    if (isDateOutOfWindow) {
+      setErrorMsg(`Date Completed must be between ${submissionBounds.minDate} (previous cycle start) and ${submissionBounds.maxDate} (today).`);
       return;
     }
 
@@ -133,8 +140,8 @@ export function EditTimesheetModal({
   const isBlocked =
     isSaving ||
     isCycleLocked ||
-    isExpiredClaim ||
-    isDateOutsideActiveCycle ||
+    isPaidClaim ||
+    isDateOutOfWindow ||
     isWeekend;
 
   return (
@@ -176,13 +183,22 @@ export function EditTimesheetModal({
               </div>
             )}
 
-            {isDateOutsideActiveCycle && !isCycleLocked && (
+            {isPriorCycleDate && !isCycleLocked && (
+              <div className="p-3 rounded-xl bg-blue-50/90 border border-blue-200 flex items-start gap-2.5 text-xs text-blue-900">
+                <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                <p className="leading-relaxed font-medium">
+                  Prior-cycle class date: weekly cap is checked against that class&apos;s week, and payout will be included in the current active cycle ({submissionBounds.activeCycle.rangeLabel}) upon approval.
+                </p>
+              </div>
+            )}
+
+            {isDateOutOfWindow && !isCycleLocked && (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold">Outside Active Billing Cycle</p>
+                  <p className="font-bold">Outside Allowed Submission Window</p>
                   <p className="mt-0.5 leading-relaxed">
-                    Extra hours can only be submitted or edited for dates within the current active billing cycle ({submissionBounds.startDate} to {submissionBounds.maxSelectableDate}).
+                    Extra hours can only be submitted or edited for dates between {submissionBounds.minDate} (start of previous cycle) and {submissionBounds.maxDate} (today).
                   </p>
                 </div>
               </div>
@@ -204,8 +220,8 @@ export function EditTimesheetModal({
                 <DatePicker
                   value={date}
                   onChange={setDate}
-                  minDate={submissionBounds.startDate}
-                  maxDate={submissionBounds.maxSelectableDate}
+                  minDate={submissionBounds.minDate}
+                  maxDate={submissionBounds.maxDate}
                   disabled={isCycleLocked}
                   isWeekend={isWeekend}
                 />

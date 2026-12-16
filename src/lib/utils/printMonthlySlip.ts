@@ -18,6 +18,7 @@ export interface TeacherMonthlySlipPrintData {
     hours: number;
     hourlyRateFormatted: string;
     subtotalFormatted: string;
+    priorCycleLabel?: string;
   }>;
   totalApprovedHours: number;
   totalGrossFormatted: string;
@@ -57,6 +58,11 @@ export function printTeacherMonthlySlipWindow(slip: TeacherMonthlySlipPrintData)
             <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0;">
               <div style="color: #334155; font-size: 11px; font-weight: 500;">${item.date}</div>
               <div style="font-size: 9.5px; color: #94a3b8; margin-top: 1px;">${item.sessionType}</div>
+              ${
+                item.priorCycleLabel
+                  ? `<div style="margin-top: 3px;"><span style="display:inline-block;padding:1px 6px;border-radius:4px;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;font-size:8.5px;font-weight:600;">${item.priorCycleLabel}</span></div>`
+                  : ''
+              }
             </td>
             <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700; color: #721c3b; font-size: 11.5px;">
               ${item.hours.toFixed(1)} hrs

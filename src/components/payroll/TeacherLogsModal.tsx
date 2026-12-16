@@ -145,7 +145,12 @@ export function TeacherLogsModal({
                         <tr key={entry.id} className="hover:bg-slate-50/70 transition-colors">
                           {/* Date */}
                           <td className="py-3 px-4 font-semibold text-slate-800 whitespace-nowrap">
-                            {formattedDate}
+                            <div>{formattedDate}</div>
+                            {entry.isPriorCycleClass && entry.priorCycleLabel && (
+                              <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-medium">
+                                {entry.priorCycleLabel}
+                              </span>
+                            )}
                           </td>
 
                           {/* Duration */}

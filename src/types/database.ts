@@ -161,6 +161,7 @@ export interface Request {
   was_rejected_by_coordinator?: boolean | null;
   billing_cycle_id?: string | null;
   billing_cycle?: BillingCycle | null;
+  payroll_cycle?: string | null;
   expiration_reason?: string | null;
   expired_at?: string | null;
   locked_rate_iqd?: number | null;
@@ -201,6 +202,7 @@ export interface Timesheet {
   was_rejected_by_coordinator?: boolean | null;
   billing_cycle_id?: string | null;
   billing_cycle?: BillingCycle | null;
+  payroll_cycle?: string | null;
   expiration_reason?: string | null;
   expired_at?: string | null;
   locked_rate_iqd?: number | null;
@@ -265,6 +267,9 @@ export interface TeacherLog {
   expirationReason?: string | null;
   expiredAt?: string | null;
   billingCycleId?: string | null;
+  payrollCycle?: string | null;
+  isPriorCycleClass?: boolean;
+  priorCycleLabel?: string;
   isSpecialCondition?: boolean;
   specialConditionReason?: string;
   created_at?: string;
@@ -302,6 +307,7 @@ export interface TeacherPortalData {
   }>;
   logs: TeacherLog[];
   activeCycleName?: string;
+  activeCycleKey?: string;
   weeklyCapHours?: number;
   systemSettings: SystemSettings;
 }

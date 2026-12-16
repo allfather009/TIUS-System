@@ -41,10 +41,9 @@ import {
 import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModal';
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
 import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
-import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 import { SortableHeader } from '@/components/ui/SortableHeader';
 import { useTableSort } from '@/hooks/useTableSort';
-import { getUniversityWeekBounds } from '@/lib/utils';
+import { getUniversityWeekBounds, getPriorCycleClassInfo, formatPayrollCycleKey } from '@/lib/utils';
 
 interface CoordinatorRequest {
   id: string;
@@ -52,6 +51,7 @@ interface CoordinatorRequest {
   submitted_by_id: string;
   hod_id?: string | null;
   date: string;
+  payroll_cycle?: string | null;
   hours: number;
   status: 'PENDING' | 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'APPROVED' | 'REJECTED' | 'REJECTED_BY_DEAN' | 'PAID' | 'EXPIRED';
   expiration_reason?: string | null;
@@ -1156,18 +1156,41 @@ export default function CoordinatorPortalPage() {
 
                             {/* Date */}
                             <td className="py-3.5 px-5 whitespace-nowrap align-middle">
-                              <div className="flex flex-col">
-                                <span className="font-semibold text-slate-800 text-xs">
-                                  {new Date(req.date).toLocaleDateString('en-US', {
-                                    month: 'short',
-                                    day: '2-digit',
-                                    year: 'numeric',
-                                  })}
-                                </span>
-                                <span className="text-[10px] text-slate-400">
-                                  {new Date(req.date).toLocaleDateString('en-US', { weekday: 'short' })}
-                                </span>
-                              </div>
+                              {(() => {
+                                const activeCycleKey =
+                                  payrollSettings?.start_date && payrollSettings?.end_date
+                                    ? formatPayrollCycleKey(payrollSettings.start_date, payrollSettings.end_date) || null
+                                    : null;
+                                const byActive = getPriorCycleClassInfo(req.date, activeCycleKey);
+                                const byStamped = getPriorCycleClassInfo(req.date, req.payroll_cycle || null);
+                                const priorCycleInfo = isPending
+                                  ? (byActive.isPriorCycle ? byActive : byStamped)
+                                  : byStamped;
+                                return (
+                                  <div className="flex flex-col">
+                                    <span className="font-semibold text-slate-800 text-xs">
+                                      {new Date(req.date).toLocaleDateString('en-US', {
+                                        month: 'short',
+                                        day: '2-digit',
+                                        year: 'numeric',
+                                      })}
+                                    </span>
+                                    <div className="flex items-center gap-1.5 mt-0.5">
+                                      <span className="text-[10px] text-slate-400">
+                                        {new Date(req.date).toLocaleDateString('en-US', { weekday: 'short' })}
+                                      </span>
+                                      {priorCycleInfo.isPriorCycle && (
+                                        <span
+                                          className="inline-flex items-center text-[10px] font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 leading-none"
+                                          title={`Prior-cycle teaching date (${priorCycleInfo.teachingCycleRange}); settles in ${priorCycleInfo.settlementCycleRange}.`}
+                                        >
+                                          Prior Cycle
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             {/* Actions / Status */}
@@ -1270,22 +1293,6 @@ export default function CoordinatorPortalPage() {
                                         dynamic_exceeds_cap: isSpecial,
                                       });
                                     }}
-                                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 transition-all shadow-2xs hover:border-slate-300 cursor-pointer shrink-0"
-                                    title="View full claim details"
-                                    aria-label="View Details"
-                                  >
-                                    <Eye className="w-3.5 h-3.5 text-slate-500" />
-                                  </button>
-                                </div>
-                              ) : req.status === 'EXPIRED' ? (
-                                <div className="flex items-center justify-end gap-2 w-full">
-                                  <ExpiredStatusBadge
-                                    compact
-                                    title={req.expiration_reason || undefined}
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedDetailClaim({ ...req })}
                                     className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200 transition-all shadow-2xs hover:border-slate-300 cursor-pointer shrink-0"
                                     title="View full claim details"
                                     aria-label="View Details"

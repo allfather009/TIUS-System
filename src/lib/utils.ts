@@ -486,6 +486,181 @@ export function getClosedTIUPayrollCycles(
   return closedCycles;
 }
 
+export interface TwoCycleSubmissionBounds {
+  minDate: string; // previousCycle.startDate
+  maxDate: string; // todayStr (Asia/Baghdad)
+  todayStr: string;
+  activeCycle: TIUPayrollCycle;
+  previousCycle: TIUPayrollCycle;
+}
+
+/**
+ * Canonical financial payroll cycle key format: 'YYYY-MM-DD_YYYY-MM-DD'
+ */
+export function formatPayrollCycleKey(startDate?: string | null, endDate?: string | null): string {
+  const s = normalizeToBaghdadDateOnly(startDate);
+  const e = normalizeToBaghdadDateOnly(endDate);
+  if (!s || !e) return '';
+  return `${s}_${e}`;
+}
+
+export function parsePayrollCycleKey(key?: string | null): {
+  key: string;
+  startDate: string;
+  endDate: string;
+  rangeLabel: string;
+  label: string;
+} | null {
+  if (!key || typeof key !== 'string') return null;
+  const trimmed = key.trim();
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})$/);
+  if (!match) return null;
+  const startDate = match[1];
+  const endDate = match[2];
+  const rangeLabel = formatTIUCycleDateRange(startDate, endDate) || `${startDate} – ${endDate}`;
+  return {
+    key: `${startDate}_${endDate}`,
+    startDate,
+    endDate,
+    rangeLabel,
+    label: `Cycle: ${rangeLabel}`,
+  };
+}
+
+/**
+ * Maps a teaching date (dateCompleted) to the canonical TIU cycle key containing it.
+ */
+export function getPayrollCycleKeyForDate(dateInput?: Date | string | null): string {
+  const clean = normalizeToBaghdadDateOnly(dateInput);
+  if (!clean) return '';
+  const cycle = getTIUPayrollCycleForDate(clean);
+  return formatPayrollCycleKey(cycle.startDate, cycle.endDate);
+}
+
+/**
+ * Resolves the governing financial payrollCycle key for any timesheet/claim:
+ * 1. Persisted `payroll_cycle` column (stamped on Coordinator approval / backfilled for legacy rows)
+ * 2. Persisted `billing_cycle` relation (`start_date`..`end_date`) if present on settled/approved rows
+ * 3. Fallback to the TIU cycle containing `date` (dateCompleted)
+ */
+export function resolveEffectivePayrollCycleKey(row?: {
+  payroll_cycle?: string | null;
+  billing_cycle?: ClaimBillingCycleLike | ClaimBillingCycleLike[] | null;
+  date?: string | null;
+  status?: string | null;
+} | null): string {
+  if (!row) return '';
+  if (row.payroll_cycle && parsePayrollCycleKey(row.payroll_cycle)) {
+    return row.payroll_cycle.trim();
+  }
+  const rawStatus = String(row.status || '').trim().toUpperCase();
+  const isSettledOrApproved = rawStatus === 'APPROVED' || rawStatus === 'PAID';
+  const rawCycle = row.billing_cycle;
+  const cycleObj = Array.isArray(rawCycle) ? (rawCycle[0] ?? null) : (rawCycle ?? null);
+  if (isSettledOrApproved && cycleObj?.start_date && cycleObj?.end_date) {
+    const k = formatPayrollCycleKey(cycleObj.start_date, cycleObj.end_date);
+    if (k) return k;
+  }
+  if (row.date) {
+    return getPayrollCycleKeyForDate(row.date);
+  }
+  return '';
+}
+
+/**
+ * Returns formatted short month/day label (e.g. "Nov 25" or "Dec 29") for a YYYY-MM-DD date.
+ */
+export function formatShortMonthDay(dateInput?: Date | string | null): string {
+  const clean = normalizeToBaghdadDateOnly(dateInput);
+  if (!clean) return '';
+  const [, m, d] = clean.split('-').map(Number);
+  const monthName = MONTH_SHORT_NAMES[(m || 1) - 1] || '';
+  return monthName ? `${monthName} ${d}` : clean;
+}
+
+/**
+ * Determines whether a class taught on `dateCompleted` belongs to an earlier TIU cycle
+ * than the financial settlement cycle (`payrollCycleKey`, or the current active cycle if pending).
+ */
+export function getPriorCycleClassInfo(
+  dateCompleted?: string | null,
+  payrollCycleKey?: string | null,
+  referenceDate?: Date | string | null
+): {
+  isPriorCycle: boolean;
+  shortDateLabel: string;
+  teachingCycleRange: string;
+  settlementCycleRange: string;
+  auditLabel: string;
+} {
+  const cleanDate = normalizeToBaghdadDateOnly(dateCompleted);
+  if (!cleanDate) {
+    return {
+      isPriorCycle: false,
+      shortDateLabel: '',
+      teachingCycleRange: '',
+      settlementCycleRange: '',
+      auditLabel: '',
+    };
+  }
+
+  const parsedSettlement = parsePayrollCycleKey(payrollCycleKey);
+  const activeCycle = getActiveTIUPayrollCycle(referenceDate);
+  const settlementStart = parsedSettlement ? parsedSettlement.startDate : activeCycle.startDate;
+  const settlementRange = parsedSettlement ? parsedSettlement.rangeLabel : activeCycle.rangeLabel;
+
+  const isPriorCycle = cleanDate < settlementStart;
+  const shortDateLabel = formatShortMonthDay(cleanDate);
+  const teachingCycle = getTIUPayrollCycleForDate(cleanDate);
+
+  return {
+    isPriorCycle,
+    shortDateLabel,
+    teachingCycleRange: teachingCycle.rangeLabel,
+    settlementCycleRange: settlementRange,
+    auditLabel: isPriorCycle ? `Prior Cycle Class • ${shortDateLabel}` : '',
+  };
+}
+
+/**
+ * Returns HoD submission/edit date bounds:
+ * Allows any working day from the start of the 1 previous TIU cycle up through today (Asia/Baghdad).
+ * Disables future dates and dates older than 1 previous cycle.
+ */
+export function getPreviousAndActiveSubmissionBounds(
+  referenceDate?: Date | string | null,
+  overrideActiveStartEnd?: { startDate?: string | null; endDate?: string | null; label?: string | null } | null
+): TwoCycleSubmissionBounds {
+  const todayStr = getBaghdadDateStr(referenceDate);
+  let activeCycle = getActiveTIUPayrollCycle(todayStr);
+
+  if (overrideActiveStartEnd?.startDate && overrideActiveStartEnd?.endDate) {
+    const oStart = normalizeToBaghdadDateOnly(overrideActiveStartEnd.startDate);
+    const oEnd = normalizeToBaghdadDateOnly(overrideActiveStartEnd.endDate);
+    if (oStart && oEnd && (oStart !== activeCycle.startDate || oEnd !== activeCycle.endDate)) {
+      const refCycle = getTIUPayrollCycleForDate(oEnd);
+      activeCycle = {
+        ...refCycle,
+        startDate: oStart,
+        endDate: oEnd,
+        rangeLabel: formatTIUCycleDateRange(oStart, oEnd) || refCycle.rangeLabel,
+        label: overrideActiveStartEnd.label || `Active Cycle: ${formatTIUCycleDateRange(oStart, oEnd)}`,
+      };
+    }
+  }
+
+  const prevDt = new Date(activeCycle.year, activeCycle.monthIndex - 1, 1, 12, 0, 0);
+  const previousCycle = getTIUPayrollCycleForMonth(prevDt.getFullYear(), prevDt.getMonth());
+
+  return {
+    minDate: previousCycle.startDate,
+    maxDate: todayStr,
+    todayStr,
+    activeCycle,
+    previousCycle,
+  };
+}
+
 /**
  * Computes active-cycle submission date bounds in Asia/Baghdad.
  * On Fri/Sat gaps prior to Sunday start, maxSelectableDate < startDate (no selectable dates until Sunday opens).
@@ -534,59 +709,21 @@ export interface ClaimExpirationInput {
 }
 
 /**
- * Pure defense-in-depth expiration predicate:
- * - True if status is already 'EXPIRED'
- * - Or if claim is in a pending approval status AND its billing cycle is CLOSED,
- *   or its billing cycle end_date has passed (< today in Asia/Baghdad),
- *   or its claim date precedes the current active cycle's startDate.
+ * Pending claims never auto-expire when a billing cycle ends under the two-date payroll architecture.
+ * Retained as a no-op helper for backward compatibility.
  */
 export function isClaimCycleExpired(
-  claim: ClaimExpirationInput | null | undefined,
-  referenceDate?: Date | string | null
+  _claim: ClaimExpirationInput | null | undefined,
+  _referenceDate?: Date | string | null
 ): boolean {
-  if (!claim) return false;
-
-  const normStatus = String(claim.status || '').trim().toUpperCase();
-  if (normStatus === 'EXPIRED') return true;
-  if (!isPendingApprovalStatus(normStatus)) return false;
-
-  const todayStr = getBaghdadDateStr(referenceDate);
-  const activeCycle = getActiveTIUPayrollCycle(todayStr);
-
-  const rawCycle = claim.billing_cycle;
-  const cycleObj = Array.isArray(rawCycle) ? (rawCycle[0] ?? null) : (rawCycle ?? null);
-
-  if (cycleObj) {
-    const cycleStatus = String(cycleObj.status || '').trim().toUpperCase();
-    if (cycleStatus === 'CLOSED') {
-      return true;
-    }
-    if (cycleObj.end_date) {
-      const cycleEnd = normalizeToBaghdadDateOnly(cycleObj.end_date);
-      if (cycleEnd && cycleEnd < todayStr) {
-        return true;
-      }
-    }
-  }
-
-  if (claim.date) {
-    const claimDate = normalizeToBaghdadDateOnly(claim.date);
-    if (claimDate && claimDate < activeCycle.startDate) {
-      return true;
-    }
-  }
-
   return false;
 }
 
 export function resolveEffectiveStatus(
   claim: ClaimExpirationInput | null | undefined,
-  referenceDate?: Date | string | null
+  _referenceDate?: Date | string | null
 ): string {
   if (!claim) return '';
-  if (isClaimCycleExpired(claim, referenceDate)) {
-    return 'EXPIRED';
-  }
   return String(claim.status || '').trim().toUpperCase();
 }
 

@@ -13,13 +13,20 @@ import {
   Layers,
   AlertTriangle,
   RotateCcw,
+  Info,
 } from 'lucide-react';
 import { UniversityUser, Timesheet } from '@/types/database';
 import { formatRolesSummaryLabel, getEffectiveRoles, isHodUser } from '@/lib/utils/roles';
 import { createClient } from '@/lib/supabase/client';
 import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
-import { getUniversityWeekBounds, isUniversityWeekend, getDefaultWorkingDate, getActiveTIUPayrollCycle } from '@/lib/utils';
-import { isDateInLockedPayrollCycle, getPayrollSettings } from '@/lib/services/payrollSettingsService';
+import {
+  getUniversityWeekBounds,
+  isUniversityWeekend,
+  getDefaultWorkingDate,
+  getActiveTIUPayrollCycle,
+  getPreviousAndActiveSubmissionBounds,
+} from '@/lib/utils';
+import { getPayrollSettings } from '@/lib/services/payrollSettingsService';
 import { DatePicker } from '@/components/ui/DatePicker';
 
 interface ScopedCourse {
@@ -104,7 +111,7 @@ export function LogExtraHoursModal({
   const [courseName, setCourseName] = useState<string>('');
   const [stage, setStage] = useState<string>('Stage 3');
 
-  // Active cycle metadata
+  // Active cycle metadata & two-cycle submission bounds (Previous Cycle Start -> Today)
   const [activeCycleInfo, setActiveCycleInfo] = useState<{
     startDate: string;
     endDate: string;
@@ -118,16 +125,39 @@ export function LogExtraHoursModal({
     };
   });
 
-  // Fetch active cycle settings
+  const submissionBounds = useMemo(() => {
+    return getPreviousAndActiveSubmissionBounds(undefined, activeCycleInfo);
+  }, [activeCycleInfo]);
+
+  const isPriorCycleDate = useMemo(() => {
+    return Boolean(
+      date &&
+        date >= submissionBounds.minDate &&
+        date < submissionBounds.activeCycle.startDate
+    );
+  }, [date, submissionBounds]);
+
+  const isDateOutOfBounds = useMemo(() => {
+    if (!date) return true;
+    return date < submissionBounds.minDate || date > submissionBounds.maxDate;
+  }, [date, submissionBounds]);
+
+  // Fetch active cycle settings & active-cycle lock flag
   useEffect(() => {
     let isCancelled = false;
     getPayrollSettings()
       .then((settings) => {
-        if (!isCancelled && settings?.start_date && settings?.end_date) {
-          setActiveCycleInfo({
-            startDate: settings.start_date,
-            endDate: settings.end_date,
-            label: settings.cycle_name || `${settings.start_date} – ${settings.end_date}`,
+        if (!isCancelled && settings) {
+          if (settings.start_date && settings.end_date) {
+            setActiveCycleInfo({
+              startDate: settings.start_date,
+              endDate: settings.end_date,
+              label: settings.cycle_name || `${settings.start_date} – ${settings.end_date}`,
+            });
+          }
+          setCycleLock({
+            isLocked: Boolean(settings.is_locked),
+            cycleLabel: settings.cycle_name || '',
           });
         }
       })
@@ -137,7 +167,7 @@ export function LogExtraHoursModal({
     return () => {
       isCancelled = true;
     };
-  }, []);
+  }, [isOpen]);
 
   // Formatted Active Cycle string: [Start Date] – [End Date]
   const formattedCycleRange = useMemo(() => {
@@ -254,19 +284,8 @@ export function LogExtraHoursModal({
     };
   }, [chosenTeacherId, date]);
 
-  // Live Date Lockout Verification: Check if selected date is in a locked payroll cycle
-  useEffect(() => {
-    if (!date) return;
-    let isCancelled = false;
-    isDateInLockedPayrollCycle(date).then((res) => {
-      if (!isCancelled) {
-        setCycleLock(res);
-      }
-    });
-    return () => {
-      isCancelled = true;
-    };
-  }, [date]);
+  // Active-cycle lock is resolved via getPayrollSettings() above so prior-cycle dates
+  // are allowed when the current active payroll cycle is open.
 
   // Sync initialData (Revise & Resubmit) or defaults on modal open
   useEffect(() => {
@@ -507,6 +526,13 @@ export function LogExtraHoursModal({
 
     if (cycleLock.isLocked) {
       alert('Payroll Cycle Locked: Finance has frozen submissions for this billing window while disbursals are finalized.');
+      return;
+    }
+
+    if (isDateOutOfBounds) {
+      alert(
+        `Date Completed must be between ${submissionBounds.minDate} (start of previous cycle) and ${submissionBounds.maxDate} (today).`
+      );
       return;
     }
 
@@ -820,13 +846,32 @@ export function LogExtraHoursModal({
                 <DatePicker
                   value={date}
                   onChange={setDate}
-                  maxDate={new Date()}
-                  disabled={(d) => d > new Date()}
+                  minDate={submissionBounds.minDate}
+                  maxDate={submissionBounds.maxDate}
                   isWeekend={isWeekend}
                   align="right"
                 />
               </div>
             </div>
+
+            {/* Prior-Cycle Teaching Date Inline Info Banner */}
+            {isPriorCycleDate && (
+              <div className="p-3 rounded-xl bg-blue-50/90 border border-blue-200 flex items-start gap-2.5 text-xs text-blue-900">
+                <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                <p className="leading-relaxed font-medium">
+                  Prior-cycle class date: weekly cap is checked against that class&apos;s week, and payout will be included in the current active cycle ({submissionBounds.activeCycle.rangeLabel}) upon approval.
+                </p>
+              </div>
+            )}
+
+            {isDateOutOfBounds && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <p className="leading-relaxed font-medium">
+                  Extra hours can only be logged between {submissionBounds.minDate} (start of previous cycle) and {submissionBounds.maxDate} (today).
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Weekend Restriction Error Banner */}
@@ -1019,6 +1064,7 @@ export function LogExtraHoursModal({
               disabled={
                 isSubmitting ||
                 isWeekend ||
+                isDateOutOfBounds ||
                 cycleLock.isLocked ||
                 newHours <= 0 ||
                 !courseCode ||

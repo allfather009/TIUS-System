@@ -78,6 +78,7 @@ export function PayrollReportModal({
           hours: r.billedHours,
           amountFormatted: amountStr,
           cashSplitFormatted: cashSplitStr,
+          priorCycleLabels: r.priorCycleLabels,
         };
       });
 
@@ -418,6 +419,11 @@ export function PayrollReportModal({
                                 <td className="py-2 px-4 border-r border-slate-200">
                                   <div className="font-bold text-slate-900">{t.name}</div>
                                   <div className="text-[10px] text-slate-500">{t.academicTitle}</div>
+                                  {t.priorCycleLabels && t.priorCycleLabels.length > 0 && (
+                                    <span className="inline-flex items-center w-fit mt-1 text-[9.5px] font-medium text-slate-600 bg-slate-100 border border-slate-200/80 rounded px-1.5 py-0.5 leading-tight">
+                                      Includes prior-cycle hours
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="py-2 px-3 text-center font-bold text-[#721c3b] border-r border-slate-200">
                                   {t.hours.toFixed(1)} hrs

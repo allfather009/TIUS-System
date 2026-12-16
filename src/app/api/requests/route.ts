@@ -1,7 +1,14 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { isDateInLockedPayrollCycle } from '@/lib/services/payrollSettingsService';
-import { getUniversityWeekBounds, isUniversityWeekend } from '@/lib/utils';
+import {
+  getBaghdadDateStr,
+  getPayrollCycleKeyForDate,
+  getPreviousAndActiveSubmissionBounds,
+  getUniversityWeekBounds,
+  isUniversityWeekend,
+  normalizeToBaghdadDateOnly,
+} from '@/lib/utils';
+import { resolveServerActivePayrollCycle } from '@/lib/services/serverBillingCycleService';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
 import { resolveSmartApprovalRouting } from '@/lib/services/hierarchyService';
 import { getEffectiveRoles, hasAnyRole } from '@/lib/utils/roles';
@@ -167,8 +174,16 @@ export async function POST(req: Request) {
 
     // 3. Validate required fields
     const targetTeacherId = body.teacher_id || body.user_id || submittedById;
-    const date = body.date || new Date().toISOString().split('T')[0];
+    const rawDate = body.date || getBaghdadDateStr();
+    const date = normalizeToBaghdadDateOnly(rawDate);
     const hours = Number(body.hours);
+
+    if (!date) {
+      return NextResponse.json(
+        { success: false, error: 'Invalid teaching date format. Expected YYYY-MM-DD.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
 
     if (isNaN(hours) || hours <= 0) {
       return NextResponse.json(
@@ -177,15 +192,41 @@ export async function POST(req: Request) {
       );
     }
 
-    // 4. Validate against locked payroll cycle
-    const lockCheck = await isDateInLockedPayrollCycle(date);
-    if (lockCheck.isLocked && !submitterRoles.includes('SUPER_ADMIN')) {
+    // 4. Resolve authoritative server-side active cycle & enforce Current + 1 Previous Cycle date bounds
+    const serverCycle = await resolveServerActivePayrollCycle(admin);
+    if (serverCycle.settings.is_locked && !submitterRoles.includes('SUPER_ADMIN')) {
       return NextResponse.json(
         {
           success: false,
-          error: `Submission blocked: The payroll cycle (${lockCheck.cycleLabel}) is currently locked by Finance.`,
+          error: `Submission blocked: The active payroll cycle (${serverCycle.activeCycle.label}) is currently locked by Finance.`,
         },
         { status: 423, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const submissionBounds = getPreviousAndActiveSubmissionBounds(undefined, {
+      startDate: serverCycle.activeCycle.startDate,
+      endDate: serverCycle.activeCycle.endDate,
+      label: serverCycle.activeCycle.label,
+    });
+
+    if (date > submissionBounds.maxDate) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Future teaching dates are not allowed. Please select a date on or before ${submissionBounds.maxDate}.`,
+        },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    if (date < submissionBounds.minDate) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Submission date (${date}) is older than the allowed submission window (${submissionBounds.previousCycle.rangeLabel} through today). Extra hours can only be submitted for the current cycle or the immediately preceding cycle.`,
+        },
+        { status: 400, headers: NO_CACHE_HEADERS }
       );
     }
 
@@ -318,29 +359,10 @@ export async function POST(req: Request) {
       }
     }
 
-    // Resolve active billing cycle so this request is permanently tied to it at submission
-    let activeBillingCycleId: string | null = body.billing_cycle_id || null;
-    if (!activeBillingCycleId) {
-      const { data: activeCycle } = await admin
-        .from('billing_cycles')
-        .select('id, cycle_name, start_date, end_date, status')
-        .eq('status', 'ACTIVE')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (activeCycle?.id) {
-        activeBillingCycleId = activeCycle.id;
-      } else {
-        const { data: psRow } = await admin
-          .from('payroll_settings')
-          .select('active_cycle_id')
-          .order('updated_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        activeBillingCycleId = psRow?.active_cycle_id || null;
-      }
-    }
+    // Stamp payroll_cycle = currentActiveCycle on creation (even when dateCompleted falls in the previous cycle).
+    // Coordinator approval will re-stamp the active cycle if a cycle rollover occurs before final approval.
+    // Never create a request with status EXPIRED.
+    const activeBillingCycleId: string | null = serverCycle.activeCycleRow?.id || null;
 
     const newRequest = {
       teacher_id: targetTeacherId,
@@ -350,6 +372,7 @@ export async function POST(req: Request) {
       hours,
       status: initialStatus,
       billing_cycle_id: activeBillingCycleId,
+      payroll_cycle: serverCycle.activeCycleKey,
       dean_approved_by: smartRouting.deanApprovedBy,
       dean_approved_at: smartRouting.deanApprovedAt,
       dean_endorsement_note: smartRouting.deanEndorsementNote,
@@ -524,10 +547,10 @@ export async function PATCH(req: Request) {
       );
     }
 
-    // 2.1 Fetch target records to check expiration, cycle lock, departments, and historical rates
+    // 2.1 Fetch target records to check paid immutability, departments, and historical rates
     const { data: targetRows, error: fetchTargetError } = await admin
       .from('timesheets')
-      .select('id, date, status, hours, course_code, session_type, notes, teacher_id, submitted_by_id, department_id, billing_cycle_id, expiration_reason, expired_at, locked_rate_iqd, locked_exchange_rate, rejected_by_role, rejection_reason, previous_coordinator_rejection_reason, previous_coordinator_rejected_at, was_rejected_by_coordinator, billing_cycle:billing_cycles(id, cycle_name, status, start_date, end_date), teacher:users!timesheets_teacher_id_fkey(id, name, email, role, academic_title, hourly_rate, department_id)')
+      .select('id, date, status, hours, course_code, session_type, notes, teacher_id, submitted_by_id, department_id, billing_cycle_id, payroll_cycle, expiration_reason, expired_at, locked_rate_iqd, locked_exchange_rate, rejected_by_role, rejection_reason, previous_coordinator_rejection_reason, previous_coordinator_rejected_at, was_rejected_by_coordinator, billing_cycle:billing_cycles(id, cycle_name, status, start_date, end_date), teacher:users!timesheets_teacher_id_fkey(id, name, email, role, academic_title, hourly_rate, department_id)')
       .in('id', targetIds);
 
     if (fetchTargetError || !targetRows || targetRows.length === 0) {
@@ -537,23 +560,14 @@ export async function PATCH(req: Request) {
       );
     }
 
-    // 2.15 Strict Expiration & Closed Billing Cycle Guard:
-    // Any request marked EXPIRED — or linked to a CLOSED billing cycle (for review/approval/resubmit actions) —
-    // must be blocked with 400 Bad Request so claims can never silently roll over across cycles.
-    const hasExpiredStatus = targetRows.some((r: any) => String(r.status || '').toUpperCase() === 'EXPIRED');
+    // 2.15 Protect finalized PAID archive rows from mutation (sealed historical archives)
     const isDisbursalOnly = newStatus === 'PAID';
-    const hasClosedCycleForReview =
-      !isDisbursalOnly &&
-      targetRows.some((r: any) => {
-        const cycleObj = Array.isArray(r.billing_cycle) ? r.billing_cycle[0] : r.billing_cycle;
-        return cycleObj && String(cycleObj.status || '').toUpperCase() === 'CLOSED';
-      });
-
-    if (hasExpiredStatus || hasClosedCycleForReview) {
+    const hasAlreadyPaid = targetRows.some((r: any) => String(r.status || '').toUpperCase() === 'PAID');
+    if (hasAlreadyPaid && !isDisbursalOnly) {
       return NextResponse.json(
         {
           success: false,
-          error: 'This request has expired because its billing cycle is already closed.',
+          error: 'This request has already been finalized and Paid in Finance. Archived payroll records cannot be modified.',
         },
         { status: 400, headers: NO_CACHE_HEADERS }
       );
@@ -645,23 +659,16 @@ export async function PATCH(req: Request) {
       }
     }
 
-    // 2.2 Enforce Cycle Lockout (Skip only if SUPER_ADMIN)
-    if (!reviewerRoles.includes('SUPER_ADMIN')) {
-      const datesToCheck = targetRows.map((r) => r.date).filter(Boolean);
-      if (body.date) datesToCheck.push(body.date);
-
-      for (const d of datesToCheck) {
-        const lockCheck = await isDateInLockedPayrollCycle(d);
-        if (lockCheck.isLocked) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: `Action blocked: The payroll cycle (${lockCheck.cycleLabel}) is currently locked by Finance while disbursals are finalized.`,
-            },
-            { status: 423, headers: NO_CACHE_HEADERS }
-          );
-        }
-      }
+    // 2.2 Resolve authoritative server-side active payroll cycle & enforce active-cycle lock
+    const serverCycle = await resolveServerActivePayrollCycle(admin);
+    if (!reviewerRoles.includes('SUPER_ADMIN') && !isDisbursalOnly && serverCycle.settings.is_locked) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Action blocked: The active payroll cycle (${serverCycle.activeCycle.label}) is currently locked by Finance while disbursals are finalized.`,
+        },
+        { status: 423, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const rejectionReason = (body.reason || body.rejection_reason || '').trim();
@@ -689,7 +696,30 @@ export async function PATCH(req: Request) {
       // One-Click Revise & Resubmit: update record, reset status using smart dual Dean + HoD routing
       const targetId = targetIds[0];
       const existingRow = targetRows[0];
-      const resubmitDate = body.date || existingRow.date;
+      const resubmitDate = normalizeToBaghdadDateOnly(body.date || existingRow.date) || existingRow.date;
+      const resubmitBounds = getPreviousAndActiveSubmissionBounds(undefined, {
+        startDate: serverCycle.activeCycle.startDate,
+        endDate: serverCycle.activeCycle.endDate,
+        label: serverCycle.activeCycle.label,
+      });
+      if (resubmitDate > resubmitBounds.maxDate || resubmitDate < resubmitBounds.minDate) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Resubmission date (${resubmitDate}) must be between ${resubmitBounds.minDate} and ${resubmitBounds.maxDate}.`,
+          },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      if (isUniversityWeekend(resubmitDate)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).',
+          },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
       const resubmitHours = body.hours !== undefined ? Number(body.hours) : Number(existingRow.hours);
       const resubmitCourse = (body.course_code || existingRow.course_code || 'GEN').trim().toUpperCase();
       const resubmitSessionType = body.session_type || existingRow.session_type || 'Instructional Extra Session';
@@ -721,6 +751,10 @@ export async function PATCH(req: Request) {
       const resubmitPayload: Record<string, unknown> = {
         status: resubmitRouting.status,
         approved_at: null,
+        payroll_cycle: serverCycle.activeCycleKey,
+        billing_cycle_id: serverCycle.activeCycleRow?.id || existingRow.billing_cycle_id || null,
+        expiration_reason: null,
+        expired_at: null,
         dean_approved_by: resubmitRouting.deanApprovedBy,
         dean_approved_at: resubmitRouting.deanApprovedAt,
         dean_endorsement_note: resubmitRouting.deanEndorsementNote,
@@ -777,13 +811,36 @@ export async function PATCH(req: Request) {
         updatePayload.rejected_by_role = 'DEAN';
         updatePayload.rejection_reason = rejectionReason || 'Rejected by Dean';
       } else if (newStatus === 'APPROVED') {
+        // Two-Date Payroll Architecture:
+        // Stamp the authoritative server-side active payrollCycle upon final Coordinator approval
+        // (never trusting any client-supplied cycle) so late approvals & prior-cycle classes roll cleanly
+        // into the active settlement cycle without altering closed Finance totals or archives.
         updatePayload.approved_at = nowIso;
         updatePayload.rejection_reason = null;
+        updatePayload.payroll_cycle = serverCycle.activeCycleKey;
+        if (serverCycle.activeCycleRow?.id) {
+          updatePayload.billing_cycle_id = serverCycle.activeCycleRow.id;
+        }
       } else if (newStatus === 'REJECTED') {
         updatePayload.rejected_by_role = 'COORDINATOR';
         updatePayload.rejection_reason = rejectionReason || null;
         updatePayload.previous_coordinator_rejection_reason = rejectionReason || null;
         updatePayload.previous_coordinator_rejected_at = nowIso;
+      }
+
+      // If marking PAID, backfill payroll_cycle ONLY for legacy APPROVED rows missing it,
+      // and never overwrite an existing stamped payroll_cycle.
+      if (newStatus === 'PAID') {
+        for (const r of targetRows) {
+          if (!r.payroll_cycle) {
+            const fallbackKey = getPayrollCycleKeyForDate(r.date) || serverCycle.activeCycleKey;
+            await admin
+              .from('timesheets')
+              .update({ payroll_cycle: fallbackKey })
+              .eq('id', r.id)
+              .is('payroll_cycle', null);
+          }
+        }
       }
 
       // Update records in timesheets

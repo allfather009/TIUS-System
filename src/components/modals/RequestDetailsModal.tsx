@@ -22,9 +22,13 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
-import { getUniversityWeekBounds, getActiveTIUPayrollCycle } from '@/lib/utils';
+import {
+  getUniversityWeekBounds,
+  getActiveTIUPayrollCycle,
+  getPriorCycleClassInfo,
+  parsePayrollCycleKey,
+} from '@/lib/utils';
 import { isDeanUser, isDualDeanHod } from '@/lib/utils/roles';
-import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 
 export interface RequestDetailsClaim {
   id: string;
@@ -59,6 +63,7 @@ export interface RequestDetailsClaim {
   previous_coordinator_rejection_reason?: string | null;
   previous_coordinator_rejected_at?: string | null;
   billing_cycle_id?: string | null;
+  payroll_cycle?: string | null;
   expiration_reason?: string | null;
   expired_at?: string | null;
   billing_cycle?: {
@@ -251,22 +256,44 @@ export function RequestDetailsModal({
     };
   }, [isOpen, claim?.id, teacherId, weekBounds.startDate, weekBounds.endDate, teacher?.max_weekly_hours, approvedStatuses]);
 
-  // Billing cycle calculation (prefer persisted billing_cycle relation, fallback to TIU calendar rule)
+  // Settlement payroll cycle (prefer stamped payroll_cycle, then billing_cycle for settled claims, then current active TIU cycle)
   const activeCycle = useMemo(() => {
-    if (claim?.billing_cycle?.start_date && claim?.billing_cycle?.end_date) {
+    const parsedKey = parsePayrollCycleKey(claim?.payroll_cycle);
+    if (parsedKey) {
+      return {
+        startDate: parsedKey.startDate,
+        endDate: parsedKey.endDate,
+        label: parsedKey.label,
+      };
+    }
+    const rawStatus = String(claim?.status || '').toUpperCase();
+    if ((rawStatus === 'APPROVED' || rawStatus === 'PAID') && claim?.billing_cycle?.start_date && claim?.billing_cycle?.end_date) {
       return {
         startDate: String(claim.billing_cycle.start_date).split('T')[0],
         endDate: String(claim.billing_cycle.end_date).split('T')[0],
         label: claim.billing_cycle.cycle_name,
       };
     }
-    if (!claim?.date) return null;
     try {
-      return getActiveTIUPayrollCycle(claim.date);
+      return getActiveTIUPayrollCycle();
     } catch {
       return null;
     }
-  }, [claim?.billing_cycle, claim?.date]);
+  }, [claim?.payroll_cycle, claim?.billing_cycle, claim?.status]);
+
+  // Prior-cycle class audit check (declared before early return to preserve Hooks order)
+  const priorCycleInfo = useMemo(() => {
+    if (!claim?.date) {
+      return {
+        isPriorCycle: false,
+        shortDateLabel: '',
+        teachingCycleRange: '',
+        settlementCycleRange: '',
+        auditLabel: '',
+      };
+    }
+    return getPriorCycleClassInfo(claim.date, claim.payroll_cycle || null);
+  }, [claim?.date, claim?.payroll_cycle]);
 
   const formattedCycleRange = useMemo(() => {
     if (!activeCycle) return '';
@@ -296,7 +323,7 @@ export function RequestDetailsModal({
         : claim.prior_approved_hours != null
           ? Number(claim.prior_approved_hours)
           : 0;
-  const isTerminalInactive = claim.status === 'EXPIRED' || claim.status === 'REJECTED';
+  const isTerminalInactive = claim.status === 'REJECTED';
   const newWeeklyTotal = isTerminalInactive
     ? Number(priorWeekHours.toFixed(1))
     : Number((priorWeekHours + thisRequestHours).toFixed(1));
@@ -479,10 +506,7 @@ export function RequestDetailsModal({
                     Rejected by {claim.rejected_by_role === 'DEAN' ? 'Faculty Dean' : 'Coordinator'}
                   </span>
                 )}
-                {claim.status === 'EXPIRED' && (
-                  <ExpiredStatusBadge title={claim.expiration_reason || undefined} />
-                )}
-                {!['PENDING_DEAN', 'PENDING_COORDINATOR', 'APPROVED', 'PAID', 'REJECTED', 'EXPIRED'].includes(claim.status) && (
+                {!['PENDING_DEAN', 'PENDING_COORDINATOR', 'APPROVED', 'PAID', 'REJECTED'].includes(claim.status) && (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">
                     {claim.status}
                   </span>
@@ -500,28 +524,22 @@ export function RequestDetailsModal({
             </div>
           </div>
 
-          {/* Expired (Cycle Closed) Neutral Info Banner */}
-          {claim.status === 'EXPIRED' && (
-            <div className="p-3.5 rounded-2xl bg-slate-100/90 border border-slate-300 text-xs space-y-1 shadow-2xs">
-              <div className="flex items-center gap-2 text-slate-800 font-bold">
-                <Clock className="w-4 h-4 text-slate-500 shrink-0" />
-                <span className="uppercase tracking-wide">
-                  Expired (Cycle Closed) &bull; Actions Locked
+          {/* Prior-Cycle Claim Formal Institutional Banner */}
+          {priorCycleInfo.isPriorCycle && (
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
+                  <Calendar className="w-3 h-3 text-slate-500" />
+                  <span>Prior-Cycle Claim</span>
+                </span>
+                <span className="text-[11px] font-medium text-slate-500">
+                  Settlement Cycle: {priorCycleInfo.settlementCycleRange}
                 </span>
               </div>
-              <p className="text-slate-600 leading-relaxed font-medium">
-                {claim.expiration_reason ||
-                  'This claim expired because its billing cycle closed prior to final approval and cannot roll over into a newer payroll cycle.'}
+              <p className="text-slate-600 leading-relaxed">
+                <strong className="text-slate-800 font-semibold">Prior-Cycle Claim</strong> — Teaching date falls in the previous cycle ({priorCycleInfo.teachingCycleRange}); weekly hour caps are checked against that teaching week, and approved payout settles in{' '}
+                <strong className="text-slate-800 font-semibold">{priorCycleInfo.settlementCycleRange}</strong> so closed archives remain sealed.
               </p>
-              {claim.expired_at && (
-                <p className="text-[10px] text-slate-500 font-mono pt-0.5">
-                  Cutoff Recorded:{' '}
-                  {new Date(claim.expired_at).toLocaleString('en-US', {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  })}
-                </p>
-              )}
             </div>
           )}
 

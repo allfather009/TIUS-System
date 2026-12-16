@@ -257,6 +257,12 @@ export function CashSlipsModal({
                           <span className="font-bold text-emerald-700">{row.approvedByName || 'Academic Coordinator'}</span>
                         </div>
                       </div>
+
+                      {row.hasPriorCycleEntries && (
+                        <div className="border-t border-slate-200 pt-2 mt-2 text-[10px] text-slate-600 tracking-tight">
+                          Note: Includes prior-cycle approved hours.
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

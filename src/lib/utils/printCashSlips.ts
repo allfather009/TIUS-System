@@ -120,6 +120,11 @@ export function printCashSlipsWindow(
                 <span class="meta-value font-bold" style="color: #047857;">${row.approvedByName || 'Academic Coordinator'}</span>
               </div>
             </div>
+            ${
+              row.hasPriorCycleEntries
+                ? `<div style="border-top: 1px solid #e2e8f0; padding-top: 6px; margin-top: 6px; font-size: 9.5px; color: #475569; letter-spacing: -0.01em;">Note: Includes prior-cycle approved hours.</div>`
+                : ''
+            }
           </div>
         </div>
       </div>

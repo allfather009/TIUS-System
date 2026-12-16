@@ -4,7 +4,6 @@ import React, { useState, useMemo, useCallback } from 'react';
 import { Search, ChevronLeft, ChevronRight, AlertCircle, Eye } from 'lucide-react';
 import { TeacherLog, UniversityUser } from '@/types/database';
 import { RequestDetailsModal, RequestDetailsClaim } from '@/components/modals/RequestDetailsModal';
-import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 import { SortableHeader } from '@/components/ui/SortableHeader';
 import { useTableSort } from '@/hooks/useTableSort';
 
@@ -436,11 +435,6 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
                             </div>
                           )}
                         </div>
-                      ) : log.status === 'EXPIRED' ? (
-                        <ExpiredStatusBadge
-                          compact
-                          title={log.expirationReason || undefined}
-                        />
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-900 text-[11px] font-bold border border-amber-200">
                           <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />

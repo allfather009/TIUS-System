@@ -22,7 +22,6 @@ import {
 } from 'lucide-react';
 import { Timesheet } from '@/types/database';
 import { isDeanUser, isDualDeanHod } from '@/lib/utils/roles';
-import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 
 interface TimesheetDetailsModalProps {
   timesheet: Timesheet | null;
@@ -162,10 +161,6 @@ export function TimesheetDetailsModal({
             <CheckCheck className="w-4 h-4 text-indigo-600" />
             Paid / Finalized by Finance
           </span>
-        );
-      case 'EXPIRED':
-        return (
-          <ExpiredStatusBadge title={timesheet.expiration_reason || undefined} />
         );
       default:
         return (
@@ -419,25 +414,6 @@ export function TimesheetDetailsModal({
                     Note: Stage 1 Dean endorsement was completed prior to Stage 2 Coordinator rejection.
                   </div>
                 )}
-            </div>
-          )}
-
-          {/* Expired (Cycle Closed) Neutral Info Banner */}
-          {timesheet.status === 'EXPIRED' && (
-            <div className="p-3.5 rounded-xl bg-slate-100/90 border border-slate-300 space-y-1">
-              <span className="text-[10px] uppercase font-bold tracking-wider text-slate-700 flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-slate-500" />
-                Expired (Cycle Closed) &bull; Actions Locked
-              </span>
-              <p className="text-xs text-slate-700 font-medium leading-relaxed">
-                {timesheet.expiration_reason ||
-                  'This claim expired because its billing cycle closed prior to final approval and cannot be resubmitted or rolled over into the new cycle.'}
-              </p>
-              {timesheet.expired_at && (
-                <div className="pt-1 text-[10px] text-slate-500 font-mono">
-                  Closed on {new Date(timesheet.expired_at).toLocaleString()}
-                </div>
-              )}
             </div>
           )}
 

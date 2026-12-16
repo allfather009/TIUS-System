@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  formatPayrollCycleKey,
   getActiveTIUPayrollCycle,
   getBaghdadDateStr,
   PENDING_APPROVAL_STATUSES,
@@ -37,6 +38,7 @@ export interface SyncedPayrollSettingsRow {
 
 export interface SyncedBillingCycleState {
   activeCycle: TIUPayrollCycle;
+  activeCycleKey: string;
   activeCycleRow: SyncedBillingCycleRow;
   settings: SyncedPayrollSettingsRow;
   expiredCount: number;
@@ -344,92 +346,17 @@ export async function ensureActiveCycleAndExpirePending(
     }
   }
 
-  // 5. Re-link unclosed current-cycle claims and expire past-cycle pending claims
-  const { data: allCyclesRaw } = await admin
-    .from('billing_cycles')
-    .select('id, start_date, end_date, status');
-
-  const allCycles = (allCyclesRaw || []) as Array<Record<string, unknown>>;
-  const pastCycleIdSet = new Set(
-    allCycles
-      .filter((c) => toDateOnly(c.end_date) < activeCycle.startDate)
-      .map((c) => String(c.id))
-  );
-
-  // Re-link all non-EXPIRED current-cycle claims with null or mismatched billing_cycle_id
-  const { error: relinkNullErr } = await admin
-    .from('timesheets')
-    .update({ billing_cycle_id: activeCycleRow.id, updated_at: nowIso })
-    .is('billing_cycle_id', null)
-    .neq('status', 'EXPIRED')
-    .gte('date', activeCycle.startDate)
-    .lte('date', activeCycle.endDate);
-
-  if (relinkNullErr) {
-    throw new Error(`Failed to link unassociated current-cycle timesheets: ${relinkNullErr.message}`);
-  }
-
-  const { error: relinkMismatchErr } = await admin
-    .from('timesheets')
-    .update({ billing_cycle_id: activeCycleRow.id, updated_at: nowIso })
-    .neq('billing_cycle_id', activeCycleRow.id)
-    .neq('status', 'EXPIRED')
-    .gte('date', activeCycle.startDate)
-    .lte('date', activeCycle.endDate);
-
-  if (relinkMismatchErr) {
-    throw new Error(`Failed to re-link mismatched current-cycle timesheets: ${relinkMismatchErr.message}`);
-  }
-
-  // Expire past-cycle unapproved claims (never expire current-cycle claims date >= activeCycle.startDate)
-  const { data: pendingCandidates, error: pendingErr } = await admin
-    .from('timesheets')
-    .select('id, date, billing_cycle_id, status')
-    .in('status', [...PENDING_EXPIRABLE_STATUSES]);
-
-  if (pendingErr) {
-    throw new Error(`Failed to inspect pending timesheets for expiration: ${pendingErr.message}`);
-  }
-
-  const idsToExpire: string[] = [];
-  for (const row of (pendingCandidates || []) as Array<Record<string, unknown>>) {
-    const rowDate = toDateOnly(row.date);
-    const cycleId = row.billing_cycle_id ? String(row.billing_cycle_id) : null;
-
-    if (rowDate && rowDate >= activeCycle.startDate) {
-      continue;
-    }
-
-    if (
-      (rowDate && rowDate < activeCycle.startDate) ||
-      (!rowDate && cycleId && pastCycleIdSet.has(cycleId))
-    ) {
-      idsToExpire.push(String(row.id));
-    }
-  }
-
-  let expiredCount = 0;
-  if (idsToExpire.length > 0) {
-    const { data: expiredRows, error: expireErr } = await admin
-      .from('timesheets')
-      .update({
-        status: 'EXPIRED',
-        expired_at: nowIso,
-        expiration_reason: AUTO_EXPIRATION_REASON,
-        updated_at: nowIso,
-      })
-      .in('id', idsToExpire)
-      .in('status', [...PENDING_EXPIRABLE_STATUSES])
-      .select('id');
-
-    if (expireErr) {
-      throw new Error(`Failed to auto-expire past-cycle pending timesheets: ${expireErr.message}`);
-    }
-    expiredCount = Array.isArray(expiredRows) ? expiredRows.length : idsToExpire.length;
-  }
+  // 5. Two-Date Payroll Architecture:
+  // Pending requests do NOT auto-expire when a cycle ends—late Dean/Coordinator approvals
+  // stamp the current active payroll_cycle upon final Coordinator approval so closed
+  // Finance totals and Payment Archives remain permanently sealed.
+  // Never overwrite billing_cycle_id or payroll_cycle on already APPROVED or PAID records.
+  const activeCycleKey = formatPayrollCycleKey(activeCycle.startDate, activeCycle.endDate);
+  const expiredCount = 0;
 
   return {
     activeCycle,
+    activeCycleKey,
     activeCycleRow,
     settings: {
       id: targetSettingsId,
@@ -444,4 +371,15 @@ export async function ensureActiveCycleAndExpirePending(
     },
     expiredCount,
   };
+}
+
+/**
+ * Authoritative server-side active payroll cycle resolver.
+ * Never trusts client-supplied cycle values.
+ */
+export async function resolveServerActivePayrollCycle(
+  admin: SupabaseClient,
+  referenceDate?: Date | string
+): Promise<SyncedBillingCycleState> {
+  return ensureActiveCycleAndExpirePending(admin, referenceDate);
 }

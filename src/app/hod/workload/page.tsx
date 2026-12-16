@@ -7,7 +7,6 @@ import { createTimesheet } from '@/lib/services/hodService';
 import { getPayrollSettings } from '@/lib/services/payrollSettingsService';
 import { getAcademicRates } from '@/lib/services/rateService';
 import { getSystemSettings } from '@/lib/services/systemSettingsService';
-import { formatCurrencyAmount } from '@/lib/utils/currency';
 import {
   AcademicRate,
   UniversityUser,
@@ -16,17 +15,12 @@ import {
   PayrollSettings,
 } from '@/types/database';
 import {
-  Clock,
-  AlertTriangle,
-  Users,
   Search,
   CheckCircle2,
   CalendarRange,
   Building2,
   Layers,
-  Hourglass,
   Lock,
-  Banknote,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useSession } from '@/lib/context/SessionContext';
@@ -309,7 +303,7 @@ export default function HodWeeklyWorkloadPage() {
           let tsQuery = supabase
             .from('timesheets')
             .select(
-              `id, teacher_id, submitted_by_id, hod_id, department_id, department, date, hours, status, course_code, course_activity, session_type, notes, is_special_condition, special_condition_reason, billing_cycle_id, created_at, teacher:users!timesheets_teacher_id_fkey(${FACULTY_SAFE_SELECT})`
+              `id, teacher_id, submitted_by_id, hod_id, department_id, department, date, hours, status, course_code, course_activity, session_type, notes, is_special_condition, special_condition_reason, billing_cycle_id, payroll_cycle, created_at, teacher:users!timesheets_teacher_id_fkey(${FACULTY_SAFE_SELECT})`
             )
             .order('created_at', { ascending: false })
             .order('date', { ascending: false });
@@ -510,7 +504,7 @@ export default function HodWeeklyWorkloadPage() {
         />
 
         <main className="w-full pt-20 pb-20 px-3 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto space-y-6">
+          <div className="max-w-7xl mx-auto space-y-5">
             {/* Page Header + Read-Only Billing Cycle Switcher */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pt-1">
               <div className="space-y-1">
@@ -586,177 +580,6 @@ export default function HodWeeklyWorkloadPage() {
                 </div>
               </div>
             )}
-
-            {/* Top KPI Row (5 Responsive Cards including Est. Cycle Payout) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-              {/* Card 1: Department Cycle Hours */}
-              <div className="p-5 rounded-2xl bg-white shadow-xs border border-slate-100 flex flex-col justify-between space-y-3 hover:shadow-md transition-shadow">
-                <div className="flex items-start justify-between">
-                  <div className="space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-                      Department Cycle Hours
-                    </span>
-                    <div className="font-headline text-2xl sm:text-3xl font-bold text-[#0b1c30] leading-none pt-1 font-mono">
-                      {matrix.summary.departmentCycleHours.toFixed(1)}{' '}
-                      <span className="text-sm text-slate-400 font-normal font-sans">hrs</span>
-                    </div>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-pink-50 flex items-center justify-center text-[#540225] border border-pink-100">
-                    <Clock className="w-5 h-5 text-[#721c3b]" />
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500">
-                  {matrix.summary.departmentApprovedHours.toFixed(1)}h approved &bull;{' '}
-                  {matrix.summary.departmentPendingHours.toFixed(1)}h pending
-                </p>
-              </div>
-
-              {/* Card 2: Pending Review */}
-              <div
-                className={`p-5 rounded-2xl shadow-xs border flex flex-col justify-between space-y-3 transition-shadow hover:shadow-md ${
-                  matrix.summary.departmentPendingHours > 0
-                    ? 'bg-amber-50/60 border-amber-200'
-                    : 'bg-white border-slate-100'
-                }`}
-              >
-                <div className="flex items-start justify-between">
-                  <div className="space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider text-slate-500 font-bold">
-                      Pending Review
-                    </span>
-                    <div
-                      className={`font-headline text-2xl sm:text-3xl font-bold leading-none pt-1 font-mono ${
-                        matrix.summary.departmentPendingHours > 0 ? 'text-[#7c5800]' : 'text-[#0b1c30]'
-                      }`}
-                    >
-                      {matrix.summary.departmentPendingHours.toFixed(1)}{' '}
-                      <span className="text-sm text-slate-400 font-normal font-sans">hrs</span>
-                    </div>
-                  </div>
-                  <div
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center border ${
-                      matrix.summary.departmentPendingHours > 0
-                        ? 'bg-amber-100 text-amber-800 border-amber-300'
-                        : 'bg-slate-50 text-slate-400 border-slate-200'
-                    }`}
-                  >
-                    <Hourglass className="w-5 h-5" />
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-600">
-                  Awaiting Dean or Academic Coordinator approval.
-                </p>
-              </div>
-
-              {/* Card 3: Over-Cap Staff */}
-              <div
-                className={`p-5 rounded-2xl shadow-xs border flex flex-col justify-between space-y-3 transition-shadow hover:shadow-md ${
-                  matrix.summary.overCapStaffCount > 0
-                    ? 'bg-rose-50/50 border-rose-200'
-                    : 'bg-white border-slate-100'
-                }`}
-              >
-                <div className="flex items-start justify-between">
-                  <div className="space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider text-slate-500 font-bold">
-                      Over-Cap Staff
-                    </span>
-                    <div
-                      className={`font-headline text-2xl sm:text-3xl font-bold leading-none pt-1 font-mono ${
-                        matrix.summary.overCapStaffCount > 0 ? 'text-rose-700' : 'text-[#0b1c30]'
-                      }`}
-                    >
-                      {matrix.summary.overCapStaffCount}{' '}
-                      <span className="text-sm text-slate-400 font-normal font-sans">
-                        {matrix.summary.overCapStaffCount === 1 ? 'faculty' : 'staff'}
-                      </span>
-                    </div>
-                  </div>
-                  <div
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center border ${
-                      matrix.summary.overCapStaffCount > 0
-                        ? 'bg-rose-100 text-rose-700 border-rose-200'
-                        : 'bg-slate-50 text-slate-400 border-slate-200'
-                    }`}
-                  >
-                    <AlertTriangle className="w-5 h-5" />
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-600">
-                  {matrix.summary.totalOverCapHours > 0
-                    ? `+${matrix.summary.totalOverCapHours.toFixed(1)}h total over weekly caps`
-                    : 'All staff currently within weekly caps.'}
-                </p>
-              </div>
-
-              {/* Card 4: Available Staff (0h) */}
-              <div className="p-5 rounded-2xl bg-white shadow-xs border border-slate-100 flex flex-col justify-between space-y-3 hover:shadow-md transition-shadow">
-                <div className="flex items-start justify-between">
-                  <div className="space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-                      Available Staff (0h)
-                    </span>
-                    <div className="font-headline text-2xl sm:text-3xl font-bold text-emerald-700 leading-none pt-1 font-mono">
-                      {matrix.summary.availableStaffCount}{' '}
-                      <span className="text-sm text-slate-400 font-normal font-sans">
-                        / {matrix.summary.totalStaffCount}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-700 border border-emerald-100">
-                    <Users className="w-5 h-5 text-emerald-600" />
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500">
-                  Department faculty with 0 hours logged this cycle.
-                </p>
-              </div>
-
-              {/* Card 5: Est. Cycle Payout */}
-              <div className="p-5 rounded-2xl bg-gradient-to-br from-[#540225]/[0.03] to-white shadow-xs border border-[#540225]/15 flex flex-col justify-between space-y-3 hover:shadow-md transition-shadow">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="space-y-1 min-w-0">
-                    <span className="text-[11px] uppercase tracking-wider text-[#540225]/80 font-bold">
-                      Est. Cycle Payout
-                    </span>
-                    <div className="font-headline text-xl sm:text-2xl font-extrabold text-[#0b1c30] leading-tight pt-1 font-mono tabular-nums truncate">
-                      {formatCurrencyAmount(
-                        matrix.summary.departmentCyclePay,
-                        currency,
-                        exchangeRate
-                      )}
-                    </div>
-                    {currency === 'USD' && matrix.summary.departmentCyclePay > 0 && (
-                      <div className="text-[11px] font-mono tabular-nums text-slate-500 font-medium">
-                        {formatCurrencyAmount(
-                          matrix.summary.departmentCyclePay,
-                          'IQD',
-                          exchangeRate
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-[#540225]/10 flex items-center justify-center text-[#540225] border border-[#540225]/15 shrink-0">
-                    <Banknote className="w-5 h-5 text-[#540225]" />
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  {formatCurrencyAmount(
-                    matrix.summary.departmentApprovedPay,
-                    currency,
-                    exchangeRate
-                  )}{' '}
-                  approved
-                  {matrix.summary.departmentPendingPay > 0
-                    ? ` • ${formatCurrencyAmount(
-                        matrix.summary.departmentPendingPay,
-                        currency,
-                        exchangeRate
-                      )} pend.`
-                    : ''}
-                </p>
-              </div>
-            </div>
 
             {/* Filter Toolbar */}
             <div className="p-4 rounded-2xl bg-white shadow-xs border border-slate-200/80 flex flex-col md:flex-row md:items-center justify-between gap-3">

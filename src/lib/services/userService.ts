@@ -5,6 +5,11 @@ import { getSystemSettings } from './systemSettingsService';
 import { getAcademicRates, getRateForTitle, getRateIqdForTitle } from './rateService';
 import { recordAuditLog, resolveClientActor } from './auditService';
 import { getEffectiveRoles, hasRole, normalizeRolesArray, resolveCanonicalPrimaryRole } from '@/lib/utils/roles';
+import {
+  formatPayrollCycleKey,
+  getPriorCycleClassInfo,
+  resolveEffectivePayrollCycleKey,
+} from '@/lib/utils';
 
 const STORAGE_USERS_KEY = 'tius_local_users_v2';
 
@@ -917,18 +922,28 @@ function isTimesheetInActiveCycle(
   payrollSettings: { id?: string; active_cycle_id?: string | null; start_date?: string; end_date?: string } | null
 ): boolean {
   if (!payrollSettings) return true;
+  const activeCycleKey = formatPayrollCycleKey(payrollSettings.start_date, payrollSettings.end_date);
+  const rawStatus = String(ts.status || '').toUpperCase();
 
-  // Match strictly via active billing_cycle_id when both sides carry it
-  if (payrollSettings.active_cycle_id && ts.billing_cycle_id) {
-    return String(ts.billing_cycle_id) === String(payrollSettings.active_cycle_id);
+  // Settled / Approved payouts are governed strictly by their stamped `payroll_cycle`
+  if (rawStatus === 'APPROVED' || rawStatus === 'PAID') {
+    const tsCycleKey = resolveEffectivePayrollCycleKey(ts as any);
+    if (activeCycleKey && tsCycleKey) {
+      return tsCycleKey === activeCycleKey;
+    }
   }
 
-  // Fallback legacy cycle_id check
-  if (payrollSettings.id && ts.cycle_id && String(ts.cycle_id) === String(payrollSettings.id)) {
+  // Pending claims belong to the active review pipeline (including prior-cycle classes awaiting approval)
+  if (
+    rawStatus === 'PENDING' ||
+    rawStatus === 'PENDING_DEAN' ||
+    rawStatus === 'PENDING_COORDINATOR' ||
+    rawStatus === 'PENDING_HOD_APPROVAL'
+  ) {
     return true;
   }
 
-  // Fallback date filter for legacy rows without billing_cycle_id
+  // Fallback date filter for non-settled rows
   if (ts.date) {
     const logDate = String(ts.date).split('T')[0];
     const startDate = payrollSettings.start_date ? String(payrollSettings.start_date).split('T')[0] : '';
@@ -1172,6 +1187,20 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
           expirationReason: (ts.expiration_reason as string) || null,
           expiredAt: (ts.expired_at as string) || null,
           billingCycleId: (ts.billing_cycle_id as string) || null,
+          payrollCycle: resolveEffectivePayrollCycleKey(ts as any) || null,
+          ...(() => {
+            const activeKey = formatPayrollCycleKey(payrollSettings?.start_date, payrollSettings?.end_date);
+            const settlementKey =
+              (ts.payroll_cycle as string | null) ||
+              (rawStatus === 'APPROVED' || rawStatus === 'PAID'
+                ? resolveEffectivePayrollCycleKey(ts as any)
+                : activeKey);
+            const priorInfo = getPriorCycleClassInfo(ts.date as string, settlementKey);
+            return {
+              isPriorCycleClass: priorInfo.isPriorCycle,
+              priorCycleLabel: priorInfo.auditLabel || undefined,
+            };
+          })(),
           isSpecialCondition: Boolean(ts.is_special_condition),
           specialConditionReason: (ts.special_condition_reason as string) || undefined,
           created_at: (ts.created_at as string) || undefined,
@@ -1254,6 +1283,7 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
         courseBreakdown,
         logs: mappedLogs,
         activeCycleName,
+        activeCycleKey: formatPayrollCycleKey(payrollSettings?.start_date, payrollSettings?.end_date) || undefined,
         systemSettings,
       };
     }
@@ -1273,6 +1303,7 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
       weeklyCapHours: currentTeacher.max_weekly_hours != null ? Number(currentTeacher.max_weekly_hours) : 8.0,
       departmentHod,
       activeCycleName,
+      activeCycleKey: formatPayrollCycleKey(payrollSettings?.start_date, payrollSettings?.end_date) || undefined,
       systemSettings,
     };
   } catch (err) {

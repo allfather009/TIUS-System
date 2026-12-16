@@ -6,16 +6,15 @@ import { Header } from '@/components/layout/Header';
 import { HodHeader } from '@/components/hod/HodHeader';
 import { HodMetricCards } from '@/components/hod/HodMetricCards';
 import { UserTable } from '@/components/admin/UserTable';
-import { LogExtraHoursModal } from '@/components/hod/LogExtraHoursModal';
 import { EditTimesheetModal } from '@/components/hod/EditTimesheetModal';
 import {
-  getDepartmentTeachers,
   getTeachersForHodDepartments,
   getDepartmentTimesheets,
-  createTimesheet,
   updateTimesheet,
   deleteTimesheet,
 } from '@/lib/services/hodService';
+import { getActiveTIUPayrollCycle } from '@/lib/utils';
+import { isTimesheetInWorkloadCycle } from '@/lib/utils/workloadMatrix';
 import { UniversityUser, Department, Timesheet } from '@/types/database';
 import { Building2, Layers, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
@@ -64,7 +63,6 @@ export default function HodPage() {
   const [isLoading, setIsLoading] = useState(true);
 
   // Modals state
-  const [isLogModalOpen, setIsLogModalOpen] = useState(false);
   const [editingTimesheet, setEditingTimesheet] = useState<Timesheet | null>(null);
   const [isCurrencyModalOpen, setIsCurrencyModalOpen] = useState(false);
   const [isCycleModalOpen, setIsCycleModalOpen] = useState(false);
@@ -305,90 +303,49 @@ export default function HodPage() {
     });
   }, [timesheets, selectedDeptId, managedDepartments]);
 
-  // Aggregate metric calculations for the active scope (exclude REJECTED and EXPIRED from active totals)
+  // Aggregate metric calculations strictly scoped to the current active billing cycle
+  // (matching /hod/workload: excludes closed historical cycles, REJECTED, and EXPIRED rows)
   const metrics = useMemo(() => {
-    const totalHours = scopedTimesheets
-      .filter((t) => t.status !== 'EXPIRED' && t.status !== 'REJECTED')
-      .reduce((acc, t) => acc + Number(t.hours), 0);
-    const pendingCount = scopedTimesheets.filter(
-      (t) => t.status === 'PENDING' || t.status === 'PENDING_HOD_APPROVAL'
-    ).length;
-    const approvedCount = scopedTimesheets.filter(
-      (t) => t.status === 'APPROVED' || t.status === 'PAID'
-    ).length;
-    const rejectedCount = scopedTimesheets.filter(
-      (t) => t.status === 'REJECTED'
+    const activeCycle = getActiveTIUPayrollCycle();
+    const seenIds = new Set<string>();
+    const activeCycleTimesheets = scopedTimesheets.filter((t) => {
+      if (!t?.id || seenIds.has(t.id)) return false;
+      seenIds.add(t.id);
+      return isTimesheetInWorkloadCycle(t, activeCycle, true);
+    });
+
+    const isPendingStatus = (status?: string | null) => {
+      const s = String(status || '').toUpperCase();
+      return (
+        s === 'PENDING' ||
+        s === 'PENDING_HOD_APPROVAL' ||
+        s === 'PENDING_DEAN' ||
+        s === 'PENDING_COORDINATOR'
+      );
+    };
+
+    const isApprovedStatus = (status?: string | null) => {
+      const s = String(status || '').toUpperCase();
+      return s === 'APPROVED' || s === 'PAID';
+    };
+
+    const totalHours = activeCycleTimesheets
+      .filter((t) => isApprovedStatus(t.status) || isPendingStatus(t.status))
+      .reduce((acc, t) => acc + Number(t.hours || 0), 0);
+    const pendingCount = activeCycleTimesheets.filter((t) => isPendingStatus(t.status)).length;
+    const approvedCount = activeCycleTimesheets.filter((t) => isApprovedStatus(t.status)).length;
+    const rejectedCount = activeCycleTimesheets.filter(
+      (t) => String(t.status || '').toUpperCase() === 'REJECTED'
     ).length;
 
     return {
-      totalHours,
+      totalHours: Math.round(totalHours * 10) / 10,
       activeTeachersCount: scopedTeachers.length,
       pendingCount,
       approvedCount,
       rejectedCount,
     };
   }, [scopedTimesheets, scopedTeachers]);
-
-  // Handle Log/Submit Extra Hours (Optimistic Insert)
-  const handleLogExtraHours = async (data: {
-    teacher_id: string;
-    submitted_by_id?: string;
-    date: string;
-    hours: number;
-    course_code?: string;
-    course_activity?: string;
-    session_type?: string;
-    notes?: string;
-    hod_id: string;
-    department?: string;
-    department_id?: string;
-    is_special_condition?: boolean;
-    special_condition_reason?: string;
-  }) => {
-    const res = await createTimesheet({
-      ...data,
-      submitted_by_id: data.submitted_by_id || hodUser.id,
-      department_id: data.department_id || (selectedDeptId !== 'ALL' ? selectedDeptId : undefined),
-    });
-
-    if (res.success && res.timesheet) {
-      const teacherObj =
-        (data.teacher_id === hodUser.id ? hodUser : teachers.find((t) => t.id === data.teacher_id)) || hodUser;
-
-      const enrichedTimesheet: Timesheet = {
-        ...res.timesheet,
-        teacher: teacherObj || null,
-        submitted_by: {
-          id: hodUser.id,
-          name: hodUser.name,
-          email: hodUser.email,
-          role: hodUser.role,
-          roles: hodUser.roles,
-        },
-        created_at: res.timesheet?.created_at || new Date().toISOString(),
-      };
-
-      // Optimistic state update: Prepend cleanly without duplicating realtime inserts
-      setTimesheets((prev) => [
-        enrichedTimesheet,
-        ...prev.filter((item) => item.id !== enrichedTimesheet.id),
-      ]);
-      const routingHint = res.timesheet?.dean_endorsement_note
-        ? ` (${res.timesheet.dean_endorsement_note} → Coordinator queue)`
-        : res.timesheet?.status === 'PENDING_DEAN'
-        ? ' Routed to Faculty Dean for Stage 1 endorsement.'
-        : ' Request is now pending institutional review.';
-      showToast(
-        'Request Submitted for Review',
-        `Successfully logged ${data.hours} hrs for ${teacherObj?.name || 'Faculty Member'}.${routingHint}`
-      );
-    } else {
-      showToast(
-        'Submission Blocked',
-        res.error || 'Failed to submit extra hours request.'
-      );
-    }
-  };
 
   // Handle Edit Timesheet
   const handleSaveEdit = async (id: string, updates: Partial<Timesheet>) => {
@@ -448,11 +405,10 @@ export default function HodPage() {
               title="Department Faculty Hub"
               subtitle={
                 <>
-                  Manage faculty instructional workloads and submit extra teaching hours for faculty in{' '}
+                  Manage faculty instructional workloads and review department staffing in{' '}
                   <strong className="text-slate-800">{activeDepartmentObj.name}</strong>. Requests route through Faculty Dean endorsement followed by Academic Coordinator approval.
                 </>
               }
-              onOpenLogModal={() => setIsLogModalOpen(true)}
               pendingCount={metrics.pendingCount}
               onOpenCycleSettings={canManageCycles ? () => setIsCycleModalOpen(true) : undefined}
               isCycleLocked={Boolean(payrollSettings?.is_locked)}
@@ -535,20 +491,6 @@ export default function HodPage() {
           </div>
         </main>
       </div>
-
-      {/* Submit Extra Hours Request Modal */}
-      <LogExtraHoursModal
-        isOpen={isLogModalOpen}
-        onClose={() => setIsLogModalOpen(false)}
-        teachers={scopedTeachers}
-        hodUser={hodUser}
-        hodId={hodUser.id}
-        departmentName={activeDepartmentObj.name}
-        departments={managedDepartments.map((d) => d.name)}
-        departmentObjects={managedDepartments}
-        activeDepartmentId={selectedDeptId !== 'ALL' ? selectedDeptId : managedDepartments[0]?.id}
-        onSubmit={handleLogExtraHours}
-      />
 
       {/* Edit Timesheet Modal */}
       <EditTimesheetModal

@@ -2,6 +2,8 @@ import { AcademicRate, Timesheet, UniversityUser } from '@/types/database';
 import {
   TIUPayrollCycle,
   TIUWeekBucket,
+  formatPayrollCycleKey,
+  formatShortMonthDay,
   getActiveTIUPayrollCycle,
   getClosedTIUPayrollCycles,
   normalizeToBaghdadDateOnly,
@@ -40,6 +42,20 @@ export interface WorkloadWeekStats {
   weekPay: number;
 }
 
+export interface PriorCycleCarryoverSummary {
+  totalHours: number;
+  approvedHours: number;
+  pendingHours: number;
+  theoreticalHours: number;
+  practicalHours: number;
+  totalPay: number;
+  approvedPay: number;
+  pendingPay: number;
+  courseCodes: string[];
+  dates: string[];
+  claimCount: number;
+}
+
 export interface FacultyWorkloadRow {
   teacherId: string;
   name: string;
@@ -50,10 +66,12 @@ export interface FacultyWorkloadRow {
   /** Canonical hourly rate in IQD resolved via Academic Rates (same as /finance) */
   hourlyRate: number;
   weeks: WorkloadWeekStats[];
+  /** Prior-cycle classes rolled into this cycle's payroll_cycle */
+  priorCycleCarryover: PriorCycleCarryoverSummary;
   cycleApprovedHours: number;
   cyclePendingHours: number;
   cycleTotalHours: number;
-  /** Canonical cycle payout totals in IQD */
+  /** Canonical cycle payout totals in IQD (includes prior-cycle carryover) */
   cycleApprovedPay: number;
   cyclePendingPay: number;
   cyclePay: number;
@@ -251,6 +269,42 @@ export function resolveFacultyHourlyRateIqd(
 }
 
 /**
+ * Single source of truth for whether a timesheet belongs to a given TIU billing cycle:
+ * - In-cycle teaching date (`[cycle.startDate, cycle.endDate]`), OR
+ * - Prior-cycle carryover (`date < cycle.startDate`) explicitly stamped to `cycle`
+ *   (or unstamped pending review when evaluating the current active cycle).
+ */
+export function classifyTimesheetForWorkloadCycle(
+  ts: Pick<Timesheet, 'date' | 'status' | 'payroll_cycle'>,
+  cycle: TIUPayrollCycle,
+  isSelectedCurrentActiveCycle: boolean
+): 'in-cycle' | 'carryover' | 'outside' {
+  const tsDate = normalizeToBaghdadDateOnly(ts.date);
+  if (!tsDate) return 'outside';
+
+  const selectedCycleKey = formatPayrollCycleKey(cycle.startDate, cycle.endDate);
+  const rawStatus = String(ts.status || '').toUpperCase();
+  const isInCycleDate = tsDate >= cycle.startDate && tsDate <= cycle.endDate;
+  if (isInCycleDate) return 'in-cycle';
+
+  const stampedCycle = (ts.payroll_cycle || '').trim();
+  const isPriorCycleCarryover =
+    tsDate < cycle.startDate &&
+    (stampedCycle === selectedCycleKey ||
+      (!stampedCycle && isSelectedCurrentActiveCycle && PENDING_REVIEW_STATUSES.has(rawStatus)));
+
+  return isPriorCycleCarryover ? 'carryover' : 'outside';
+}
+
+export function isTimesheetInWorkloadCycle(
+  ts: Pick<Timesheet, 'date' | 'status' | 'payroll_cycle'>,
+  cycle: TIUPayrollCycle,
+  isSelectedCurrentActiveCycle = true
+): boolean {
+  return classifyTimesheetForWorkloadCycle(ts, cycle, isSelectedCurrentActiveCycle) !== 'outside';
+}
+
+/**
  * Aggregates department faculty weekly extra-hours workload and payouts for a billing cycle.
  * Uses the exact same official Academic Rates lookup and active-hours filtering as Finance
  * (strictly excluding REJECTED and EXPIRED claims).
@@ -288,8 +342,17 @@ export function buildDepartmentWorkloadMatrix(
     }
   }
 
-  // Group eligible claims by teacherId
+  const selectedCycleKey = formatPayrollCycleKey(cycle.startDate, cycle.endDate);
+  const currentActiveCycle = getActiveTIUPayrollCycle();
+  const isSelectedCurrentActiveCycle =
+    formatPayrollCycleKey(currentActiveCycle.startDate, currentActiveCycle.endDate) === selectedCycleKey;
+
+  // Group eligible claims by teacherId:
+  // - inCycleClaims: dateCompleted falls inside [cycle.startDate, cycle.endDate] -> placed into W1-W5 buckets
+  // - carryoverClaims: dateCompleted < cycle.startDate AND billed in this cycle (payroll_cycle === selectedCycleKey,
+  //   or pending without explicit payroll_cycle when viewing the current active cycle)
   const claimsByTeacher = new Map<string, Timesheet[]>();
+  const carryoverByTeacher = new Map<string, Timesheet[]>();
   uniqueTimesheets.forEach((ts) => {
     const rawStatus = String(ts.status || '').toUpperCase();
     if (EXCLUDED_STATUSES.has(rawStatus)) return;
@@ -297,23 +360,25 @@ export function buildDepartmentWorkloadMatrix(
       return;
     }
 
-    const tsDate = normalizeToBaghdadDateOnly(ts.date);
-    if (!tsDate) return;
-    if (tsDate < cycle.startDate || tsDate > cycle.endDate) return;
-
     const tid = ts.teacher_id || ts.teacher?.id;
     if (!tid) return;
+
+    const classification = classifyTimesheetForWorkloadCycle(ts, cycle, isSelectedCurrentActiveCycle);
+    if (classification === 'outside') return;
 
     // Ensure faculty member exists if claim belongs to department scope
     if (!facultyById.has(tid) && ts.teacher && ts.teacher.role !== 'SUPER_ADMIN') {
       facultyById.set(tid, ts.teacher);
     }
 
-    const bucket = claimsByTeacher.get(tid);
-    if (bucket) {
-      bucket.push(ts);
-    } else {
-      claimsByTeacher.set(tid, [ts]);
+    if (classification === 'in-cycle') {
+      const bucket = claimsByTeacher.get(tid);
+      if (bucket) bucket.push(ts);
+      else claimsByTeacher.set(tid, [ts]);
+    } else if (classification === 'carryover') {
+      const bucket = carryoverByTeacher.get(tid);
+      if (bucket) bucket.push(ts);
+      else carryoverByTeacher.set(tid, [ts]);
     }
   });
 
@@ -338,6 +403,7 @@ export function buildDepartmentWorkloadMatrix(
     );
 
     const teacherClaims = claimsByTeacher.get(teacherId) || [];
+    const teacherCarryoverClaims = carryoverByTeacher.get(teacherId) || [];
 
     const weekStats: WorkloadWeekStats[] = weeks.map((w) => {
       let approvedHours = 0;
@@ -406,8 +472,61 @@ export function buildDepartmentWorkloadMatrix(
       };
     });
 
-    const cycleApprovedHours = round1(weekStats.reduce((s, w) => s + w.approvedHours, 0));
-    const cyclePendingHours = round1(weekStats.reduce((s, w) => s + w.pendingHours, 0));
+    // Aggregate prior-cycle carryover claims rolled into this settlement cycle
+    let carryApproved = 0;
+    let carryPending = 0;
+    let carryTheo = 0;
+    let carryPrac = 0;
+    let carryCount = 0;
+    const carryCourseSet = new Set<string>();
+    const carryDateSet = new Set<string>();
+
+    for (const ts of teacherCarryoverClaims) {
+      const hrs = Number(ts.hours) || 0;
+      if (hrs <= 0) continue;
+      const rawStatus = String(ts.status || '').toUpperCase();
+      if (APPROVED_OR_PAID_STATUSES.has(rawStatus)) {
+        carryApproved += hrs;
+      } else if (PENDING_REVIEW_STATUSES.has(rawStatus)) {
+        carryPending += hrs;
+      } else {
+        continue;
+      }
+      carryCount++;
+      const split = parseSessionTheoPracHours(ts.session_type, hrs);
+      carryTheo += split.theoretical;
+      carryPrac += split.practical;
+      const code = extractCourseCode(ts);
+      if (code) carryCourseSet.add(code);
+      const shortDate = formatShortMonthDay(ts.date);
+      if (shortDate) carryDateSet.add(shortDate);
+    }
+
+    carryApproved = round1(carryApproved);
+    carryPending = round1(carryPending);
+    const carryTotal = round1(carryApproved + carryPending);
+    const priorCycleCarryover: PriorCycleCarryoverSummary = {
+      totalHours: carryTotal,
+      approvedHours: carryApproved,
+      pendingHours: carryPending,
+      theoreticalHours: round1(carryTheo),
+      practicalHours: round1(carryPrac),
+      totalPay: Math.round(carryTotal * hourlyRate),
+      approvedPay: Math.round(carryApproved * hourlyRate),
+      pendingPay: Math.round(carryPending * hourlyRate),
+      courseCodes: Array.from(carryCourseSet).sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+      ),
+      dates: Array.from(carryDateSet),
+      claimCount: carryCount,
+    };
+
+    const cycleApprovedHours = round1(
+      weekStats.reduce((s, w) => s + w.approvedHours, 0) + priorCycleCarryover.approvedHours
+    );
+    const cyclePendingHours = round1(
+      weekStats.reduce((s, w) => s + w.pendingHours, 0) + priorCycleCarryover.pendingHours
+    );
     const cycleTotalHours = round1(cycleApprovedHours + cyclePendingHours);
     const cycleApprovedPay = Math.round(cycleApprovedHours * hourlyRate);
     const cyclePendingPay = Math.round(cyclePendingHours * hourlyRate);
@@ -424,6 +543,7 @@ export function buildDepartmentWorkloadMatrix(
       weeklyCap: cap,
       hourlyRate,
       weeks: weekStats,
+      priorCycleCarryover,
       cycleApprovedHours,
       cyclePendingHours,
       cycleTotalHours,

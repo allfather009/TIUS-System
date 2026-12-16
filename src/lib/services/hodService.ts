@@ -1,7 +1,14 @@
 import { createClient } from '@/lib/supabase/client';
 import { Timesheet, UniversityUser } from '@/types/database';
 import { isDateInLockedPayrollCycle, getPayrollSettings } from './payrollSettingsService';
-import { getUniversityWeekBounds, isUniversityWeekend } from '@/lib/utils';
+import {
+  formatPayrollCycleKey,
+  getActiveTIUPayrollCycle,
+  getPreviousAndActiveSubmissionBounds,
+  getUniversityWeekBounds,
+  isUniversityWeekend,
+  normalizeToBaghdadDateOnly,
+} from '@/lib/utils';
 import { recordAuditLog, resolveClientActor } from './auditService';
 import { resolveSmartApprovalRouting } from './hierarchyService';
 
@@ -294,19 +301,29 @@ export async function createTimesheet(data: {
     }
   }
 
-  // Validate against cycle lock
-  const lockCheck = await isDateInLockedPayrollCycle(data.date);
-  if (lockCheck.isLocked) {
+  // Validate against active-cycle Finance freeze (never block prior-cycle dates when active cycle is open)
+  const activeSettings = await getPayrollSettings();
+  if (activeSettings?.is_locked) {
     return {
       success: false,
-      error: `Submission blocked: The payroll cycle (${lockCheck.cycleLabel}) is currently locked by Finance.`,
+      error: `Submission blocked: The active payroll cycle (${activeSettings.cycle_name || 'Current Cycle'}) is currently locked by Finance.`,
     };
   }
+  // Enforce current + 1 previous cycle date bounds (no future dates, max 1 cycle back)
+  const cleanSubmitDate = normalizeToBaghdadDateOnly(data.date);
+  const submitBounds = getPreviousAndActiveSubmissionBounds();
+  if (!cleanSubmitDate || cleanSubmitDate > submitBounds.maxDate || cleanSubmitDate < submitBounds.minDate) {
+    return {
+      success: false,
+      error: `Teaching date must fall between ${submitBounds.minDate} and ${submitBounds.maxDate}.`,
+    };
+  }
+
   try {
     const supabase = createClient();
 
     // Weekend Validation (Friday & Saturday are official university weekend)
-    if (isUniversityWeekend(data.date)) {
+    if (isUniversityWeekend(cleanSubmitDate)) {
       return {
         success: false,
         error: 'Friday and Saturday are official university weekend days. Extra hours can only be logged for active working days (Sunday – Thursday).',
@@ -375,6 +392,9 @@ export async function createTimesheet(data: {
       .limit(1)
       .maybeSingle();
 
+    const activeCycle = getActiveTIUPayrollCycle();
+    const activeCycleKey = formatPayrollCycleKey(activeCycle.startDate, activeCycle.endDate);
+
     const newRecord: Record<string, any> = {
       teacher_id: data.teacher_id,
       submitted_by_id: submitterId,
@@ -383,6 +403,7 @@ export async function createTimesheet(data: {
       hours: Number(data.hours),
       status: initialStatus,
       billing_cycle_id: activeCycleRow?.id || null,
+      payroll_cycle: activeCycleKey,
       dean_approved_by: smartRouting.deanApprovedBy,
       dean_approved_at: smartRouting.deanApprovedAt,
       dean_endorsement_note: smartRouting.deanEndorsementNote,
@@ -477,10 +498,33 @@ export async function updateTimesheet(
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const supabase = createClient();
+
+    // Enforce current + 1 previous cycle date bounds if date is being edited
+    if (updates.date) {
+      const cleanDate = normalizeToBaghdadDateOnly(updates.date);
+      const bounds = getPreviousAndActiveSubmissionBounds();
+      if (!cleanDate || cleanDate > bounds.maxDate || cleanDate < bounds.minDate) {
+        return {
+          success: false,
+          error: `Teaching date must fall between ${bounds.minDate} and ${bounds.maxDate}.`,
+        };
+      }
+      if (isUniversityWeekend(cleanDate)) {
+        return {
+          success: false,
+          error: 'Friday and Saturday are official university weekend days.',
+        };
+      }
+    }
+
+    // Never allow client-side edits to overwrite payroll_cycle
+    const safeUpdates = { ...updates };
+    delete (safeUpdates as Partial<Timesheet>).payroll_cycle;
+
     const { error } = await supabase
       .from('timesheets')
       .update({
-        ...updates,
+        ...safeUpdates,
         updated_at: new Date().toISOString(),
       })
       .eq('id', id);
@@ -539,24 +583,13 @@ export async function approveTimesheet(
       .eq('id', id)
       .maybeSingle();
 
-    if (
-      targetTs?.status === 'EXPIRED' ||
-      (targetTs as any)?.billing_cycle?.status === 'CLOSED'
-    ) {
+    // Only block if Finance has locked the current active cycle (never expire or block past teaching dates)
+    const activeApproveSettings = await getPayrollSettings();
+    if (activeApproveSettings?.is_locked) {
       return {
         success: false,
-        error: 'This request has expired because its billing cycle is already closed.',
+        error: `Approval blocked: The active payroll cycle (${activeApproveSettings.cycle_name || 'Current Cycle'}) is currently locked by Finance.`,
       };
-    }
-
-    if (targetTs?.date) {
-      const lockCheck = await isDateInLockedPayrollCycle(targetTs.date);
-      if (lockCheck.isLocked) {
-        return {
-          success: false,
-          error: `Approval blocked: This timesheet falls within a locked payroll cycle (${lockCheck.cycleLabel}). Approvals are frozen by Finance.`,
-        };
-      }
     }
 
     // Historical Rate Locking: snapshot locked_rate_iqd and locked_exchange_rate
@@ -800,27 +833,15 @@ export async function resubmitTimesheet(
       return { success: false, error: 'Timesheet claim not found.' };
     }
 
-    if (
-      existingTs.status === 'EXPIRED' ||
-      (existingTs as any)?.billing_cycle?.status === 'CLOSED'
-    ) {
-      return {
-        success: false,
-        error: 'This request has expired because its billing cycle is already closed.',
-      };
-    }
-
     const targetDate = data.date || existingTs.date;
 
-    // Check locked cycle
-    if (targetDate) {
-      const lockCheck = await isDateInLockedPayrollCycle(targetDate);
-      if (lockCheck.isLocked) {
-        return {
-          success: false,
-          error: `Resubmission blocked: The payroll cycle (${lockCheck.cycleLabel}) is currently locked by Finance.`,
-        };
-      }
+    // Only block if Finance has locked the current active cycle (never expire or block prior-cycle dates)
+    const activeResubmitSettings = await getPayrollSettings();
+    if (activeResubmitSettings?.is_locked) {
+      return {
+        success: false,
+        error: `Resubmission blocked: The active payroll cycle (${activeResubmitSettings.cycle_name || 'Current Cycle'}) is currently locked by Finance.`,
+      };
     }
 
     // Check weekend

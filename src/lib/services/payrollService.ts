@@ -10,6 +10,12 @@ import { getPayrollSettings, formatCycleDates } from './payrollSettingsService';
 import { getSystemSettings } from './systemSettingsService';
 import { getRateForTitle, getRateIqdForTitle } from './rateService';
 import { formatSplitCashPayout, getIqdPerUsd } from '@/lib/utils/currency';
+import {
+  formatPayrollCycleKey,
+  getPriorCycleClassInfo,
+  parsePayrollCycleKey,
+  resolveEffectivePayrollCycleKey,
+} from '@/lib/utils';
 
 export interface GetPayrollOptions {
   status?: 'APPROVED' | 'PAID' | ('APPROVED' | 'PAID')[];
@@ -42,7 +48,9 @@ export async function getPayrollDisbursalSummary(
     ]);
     const iqdPerUsd = getIqdPerUsd(sysSettings.exchange_rate);
     const activeCycleLabel = formatCycleDates(settings.start_date, settings.end_date);
-    const displayCycleName = options.overrideCycleName || activeCycleLabel;
+    const parsedOptionCycle = options.month ? parsePayrollCycleKey(options.month) : null;
+    const displayCycleName =
+      options.overrideCycleName || (parsedOptionCycle ? parsedOptionCycle.label : activeCycleLabel);
     const supabase = createClient();
 
     // Enforce strict Finance & Payroll Visibility Gate:
@@ -68,7 +76,10 @@ export async function getPayrollDisbursalSummary(
     if (options.startDate && options.endDate) {
       filterStartDate = options.startDate;
       filterEndDate = options.endDate;
-    } else if (options.month && options.month !== 'all' && options.month !== 'active') {
+    } else if (parsedOptionCycle) {
+      filterStartDate = parsedOptionCycle.startDate;
+      filterEndDate = parsedOptionCycle.endDate;
+    } else if (options.month && options.month !== 'all' && options.month !== 'active' && /^\d{4}-\d{2}$/.test(options.month)) {
       const [yearStr, monthStr] = options.month.split('-');
       const year = parseInt(yearStr, 10);
       const monthIdx = parseInt(monthStr, 10) - 1;
@@ -78,11 +89,11 @@ export async function getPayrollDisbursalSummary(
     }
 
     // Build Supabase query strictly gated to coordinator-approved / paid requests.
-    // We fetch timesheets, academic rates, and registered departments concurrently.
+    // We fetch timesheets (including payroll_cycle & billing_cycle), academic rates, and departments concurrently.
     const [timesheetsRes, academicRatesRes, departmentsRes] = await Promise.all([
       supabase
         .from('timesheets')
-        .select('*, teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)')
+        .select('*, billing_cycle:billing_cycles(id, cycle_name, start_date, end_date, status), teacher:users!timesheets_teacher_id_fkey(*, department:departments(*)), submitted_by:users!timesheets_submitted_by_id_fkey(id, name, email, role, academic_title), dean_approver:users!timesheets_dean_approved_by_fkey(id, name, email, role, academic_title)')
         .in('status', safeStatus)
         .order('created_at', { ascending: false })
         .order('date', { ascending: false }),
@@ -95,55 +106,46 @@ export async function getPayrollDisbursalSummary(
     const dbRates = (academicRatesRes.data || []) as { title: string; hourly_rate: number; hourly_rate_iqd?: number; is_active?: boolean }[];
     const dbDepartments = (departmentsRes.data || []) as { id: string; name: string; code?: string }[];
 
-    // Resilient Date / Cycle Filtering:
-    // Approved requests tied to a billing_cycle_id remain strictly bound to their originating cycle
-    // and can never shift cycles based on a later approval timestamp.
+    // Strict Two-Date Payroll Cycle Filtering:
+    // Finance Disbursal and Payment Archive filter & group strictly by `payroll_cycle`
+    // (stamped on final Coordinator approval, backfilled for legacy rows) instead of `dateCompleted`.
+    const activeCycleKey = formatPayrollCycleKey(settings.start_date, settings.end_date);
+    const explicitKey =
+      options.month && parsePayrollCycleKey(options.month)
+        ? options.month.trim()
+        : filterStartDate && filterEndDate
+        ? formatPayrollCycleKey(filterStartDate, filterEndDate)
+        : '';
+
     const isMatchingCycleOrMonth = (ts: any) => {
       // 1. If 'all' or no month filter, include all approved/paid requests
       if (!options.month || options.month === 'all') return true;
 
-      // 2. If 'active' cycle filter
+      const tsCycleKey = resolveEffectivePayrollCycleKey(ts);
+
+      // 2. If 'active' cycle filter -> strictly match active payroll_cycle key
       if (options.month === 'active') {
+        if (activeCycleKey && tsCycleKey) {
+          return tsCycleKey === activeCycleKey;
+        }
         if (settings.active_cycle_id && ts.billing_cycle_id) {
           return String(ts.billing_cycle_id) === String(settings.active_cycle_id);
         }
-        if (!settings.start_date || !settings.end_date) return true;
-        const startMs = new Date(settings.start_date).getTime();
-        const endMs = new Date(settings.end_date).getTime();
-        const bufferMs = 14 * 60 * 60 * 1000; // 14-hour buffer to comfortably span UTC vs GMT+3 boundaries
-        const datesToCheck = [ts.date, ts.created_at].filter(Boolean);
-        return datesToCheck.some((dStr) => {
-          const t = new Date(dStr).getTime();
-          return !isNaN(t) && t >= startMs - bufferMs && t <= endMs + bufferMs;
-        });
-      }
-
-      // 3. If explicit start/end dates specified
-      if (filterStartDate && filterEndDate) {
-        const startMs = new Date(filterStartDate).getTime();
-        const endMs = new Date(filterEndDate).getTime();
-        const bufferMs = 14 * 60 * 60 * 1000;
-        const datesToCheck = [ts.date, ts.created_at].filter(Boolean);
-        return datesToCheck.some((dStr) => {
-          const t = new Date(dStr).getTime();
-          return !isNaN(t) && t >= startMs - bufferMs && t <= endMs + bufferMs;
-        });
-      }
-
-      // 4. If month is a specific calendar month, e.g. '2026-11'
-      const targetMonth = options.month;
-      const datesToCheck = [ts.date, ts.created_at].filter(Boolean);
-      return datesToCheck.some((dStr) => {
-        const d = new Date(dStr);
-        if (isNaN(d.getTime())) return false;
-        const utcMonth = d.toISOString().slice(0, 7);
-        if (utcMonth === targetMonth) return true;
-        try {
-          const baghdadDate = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Baghdad' });
-          if (baghdadDate.slice(0, 7) === targetMonth) return true;
-        } catch {}
         return false;
-      });
+      }
+
+      // 3. If canonical cycle key ('YYYY-MM-DD_YYYY-MM-DD') or explicit start/end dates
+      if (explicitKey && tsCycleKey) {
+        return tsCycleKey === explicitKey;
+      }
+
+      // 4. If legacy calendar month filter ('YYYY-MM'), match against the settlement payroll_cycle's end month
+      const targetMonth = options.month;
+      const parsedCycle = parsePayrollCycleKey(tsCycleKey);
+      if (parsedCycle) {
+        return parsedCycle.endDate.slice(0, 7) === targetMonth;
+      }
+      return false;
     };
 
     const timesheets = rawTimesheets.filter(isMatchingCycleOrMonth);
@@ -279,6 +281,8 @@ export async function getPayrollDisbursalSummary(
             status: ts.status === 'PAID' ? 'Paid' : 'Approved',
             departmentName: deptName,
             academicRank: teacher.academic_title || 'Lecturer',
+            hasPriorCycleEntries: false,
+            priorCycleLabels: [],
           });
         }
 
@@ -293,6 +297,16 @@ export async function getPayrollDisbursalSummary(
         if (!teacherRow.endorsedByDeanName && deanApproverName) {
           teacherRow.endorsedByDeanName = deanApproverName;
           teacherRow.deanApprovedAt = ts.dean_approved_at || null;
+        }
+
+        const tsCycleKey = resolveEffectivePayrollCycleKey(ts);
+        const priorInfo = getPriorCycleClassInfo(ts.date, tsCycleKey);
+        if (priorInfo.isPriorCycle && priorInfo.auditLabel) {
+          teacherRow.hasPriorCycleEntries = true;
+          if (!teacherRow.priorCycleLabels) teacherRow.priorCycleLabels = [];
+          if (!teacherRow.priorCycleLabels.includes(priorInfo.auditLabel)) {
+            teacherRow.priorCycleLabels.push(priorInfo.auditLabel);
+          }
         }
 
         const breakdownEntry: TimesheetBreakdownEntry = {
@@ -312,6 +326,9 @@ export async function getPayrollDisbursalSummary(
           deanApprovedAt: ts.dean_approved_at || null,
           lockedRateIQD: ts.locked_rate_iqd != null ? Number(ts.locked_rate_iqd) : null,
           lockedExchangeRate: ts.locked_exchange_rate != null ? Number(ts.locked_exchange_rate) : null,
+          payrollCycle: tsCycleKey || null,
+          isPriorCycleClass: priorInfo.isPriorCycle,
+          priorCycleLabel: priorInfo.auditLabel || undefined,
         };
         teacherRow.timesheetEntries.push(breakdownEntry);
 
@@ -414,8 +431,10 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
     const settings = await getPayrollSettings();
     const activeCycleLabel = formatCycleDates(settings.start_date, settings.end_date);
 
-    // Query dates & cycle IDs of timesheets strictly restricted to approved/paid states
-    let query = supabase.from('timesheets').select('date, created_at, approved_at, billing_cycle_id');
+    // Query dates, payroll_cycle & cycle IDs strictly restricted to approved/paid states
+    let query = supabase
+      .from('timesheets')
+      .select('date, created_at, approved_at, status, billing_cycle_id, payroll_cycle, billing_cycle:billing_cycles(id, start_date, end_date)');
     if (status === 'PAID') {
       query = query.eq('status', 'PAID');
     } else if (status === 'APPROVED') {
@@ -426,57 +445,27 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
     }
     const { data: timesheets } = await query;
 
-    const startMs = settings.start_date ? new Date(settings.start_date).getTime() : 0;
-    const endMs = settings.end_date ? new Date(settings.end_date).getTime() : 0;
-    const bufferMs = 14 * 60 * 60 * 1000;
-
+    const activeCycleKey = formatPayrollCycleKey(settings.start_date, settings.end_date);
     let activeCount = 0;
-    const monthMap = new Map<string, number>();
+    const cycleMap = new Map<string, number>();
     let totalCount = 0;
 
     if (timesheets) {
       for (const t of timesheets) {
         totalCount++;
-
-        // Check if belongs to active cycle strictly via billing_cycle_id first
-        let inActive = false;
-        if (settings.active_cycle_id && t.billing_cycle_id) {
-          inActive = String(t.billing_cycle_id) === String(settings.active_cycle_id);
-        } else {
-          const dates = [t.date, t.created_at].filter(Boolean);
-          inActive = Boolean(
-            startMs &&
-              endMs &&
-              dates.some((dStr) => {
-                const ms = new Date(dStr).getTime();
-                return !isNaN(ms) && ms >= startMs - bufferMs && ms <= endMs + bufferMs;
-              })
-          );
-        }
-        if (inActive) activeCount++;
-
-        // Add to month map with Iraq/local timezone awareness
-        const primaryDate = t.date || t.created_at || t.approved_at;
-        if (primaryDate) {
-          const d = new Date(primaryDate);
-          if (!isNaN(d.getTime())) {
-            let key = d.toISOString().slice(0, 7);
-            try {
-              const bgDate = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Baghdad' });
-              if (bgDate && bgDate.length >= 7) key = bgDate.slice(0, 7);
-            } catch {}
-            monthMap.set(key, (monthMap.get(key) || 0) + 1);
+        const cycleKey = resolveEffectivePayrollCycleKey(t as any);
+        if (cycleKey) {
+          cycleMap.set(cycleKey, (cycleMap.get(cycleKey) || 0) + 1);
+          if (activeCycleKey && cycleKey === activeCycleKey) {
+            activeCount++;
           }
         }
       }
     }
 
-    // Include the current/active month from payroll settings if not already present
-    if (settings.end_date) {
-      const activeKey = settings.end_date.slice(0, 7);
-      if (!monthMap.has(activeKey)) {
-        monthMap.set(activeKey, activeCount);
-      }
+    // Ensure active cycle appears in map even if 0 records so far
+    if (activeCycleKey && !cycleMap.has(activeCycleKey)) {
+      cycleMap.set(activeCycleKey, activeCount);
     }
 
     const options: HistoricalCycleOption[] = [];
@@ -489,7 +478,7 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
         endDate: '',
         count: totalCount,
       });
-      if (activeCount > 0 || settings.start_date) {
+      if (activeCycleKey) {
         options.push({
           label: `${activeCycleLabel} (Settled)`,
           value: 'active',
@@ -517,25 +506,19 @@ export async function getHistoricalPayrollCycles(status: 'PAID' | 'APPROVED' | '
       );
     }
 
-    const monthNames = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
-    ];
-
-    const sortedKeys = Array.from(monthMap.keys()).sort().reverse();
-
-    for (const key of sortedKeys) {
-      const [yearStr, monthStr] = key.split('-');
-      const year = parseInt(yearStr, 10);
-      const monthIdx = parseInt(monthStr, 10) - 1;
-      const label = `${monthNames[monthIdx] || monthStr} ${year}`;
-      const lastDay = new Date(year, monthIdx + 1, 0).getDate();
+    // Add individual historical TIU cycles keyed by canonical payroll_cycle (newest first)
+    const sortedCycleKeys = Array.from(cycleMap.keys()).sort().reverse();
+    for (const key of sortedCycleKeys) {
+      if (key === activeCycleKey) continue; // Already represented by 'active' option above
+      const parsed = parsePayrollCycleKey(key);
+      if (!parsed) continue;
+      const endYear = parsed.endDate.slice(0, 4);
       options.push({
-        label,
+        label: `${parsed.rangeLabel}, ${endYear}`,
         value: key,
-        startDate: `${key}-01`,
-        endDate: `${key}-${String(lastDay).padStart(2, '0')}`,
-        count: monthMap.get(key) || 0,
+        startDate: parsed.startDate,
+        endDate: parsed.endDate,
+        count: cycleMap.get(key) || 0,
       });
     }
 
@@ -664,6 +647,7 @@ export function exportPayrollToCSV(
     isUsd ? 'CALCULATED GROSS (USD)' : 'CALCULATED GROSS (IQD)',
     ...(isUsd ? ['SPLIT CASH DISBURSAL ($100 BILLS + IQD)'] : []),
     'TOTAL SESSIONS',
+    'PRIOR CYCLE AUDIT',
     'STATUS',
   ];
 
@@ -694,6 +678,7 @@ export function exportPayrollToCSV(
         `"${displayGross}"`,
         ...(isUsd ? [`"${split?.formattedDisplay || ''}"`] : []),
         `"${row.timesheetEntries?.length || row.timesheetIds.length}"`,
+        `"${row.priorCycleLabels && row.priorCycleLabels.length > 0 ? row.priorCycleLabels.join('; ') : ''}"`,
         `"${row.status}"`,
       ];
 

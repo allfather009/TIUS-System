@@ -29,10 +29,9 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
-import { ExpiredStatusBadge } from '@/components/ui/ExpiredStatusBadge';
 import { SortableHeader } from '@/components/ui/SortableHeader';
 import { useTableSort } from '@/hooks/useTableSort';
-import { getUniversityWeekBounds } from '@/lib/utils';
+import { getUniversityWeekBounds, getPriorCycleClassInfo } from '@/lib/utils';
 import { isDeanUser } from '@/lib/utils/roles';
 
 interface DeanTimesheetRow {
@@ -41,6 +40,7 @@ interface DeanTimesheetRow {
   submitted_by_id: string;
   hod_id?: string | null;
   date: string;
+  payroll_cycle?: string | null;
   hours: number;
   status: 'PENDING_DEAN' | 'PENDING_COORDINATOR' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'PAID' | 'EXPIRED';
   expiration_reason?: string | null;
@@ -394,15 +394,20 @@ export default function DeanApprovalsQueuePage() {
         tieBreaker: (r: DeanTimesheetRow) => r.created_at,
         type: 'date' as const,
       },
+      created: {
+        accessor: (r: DeanTimesheetRow) => r.created_at || r.date,
+        tieBreaker: (r: DeanTimesheetRow) => r.date,
+        type: 'date' as const,
+      },
     }),
     []
   );
 
   const deanDefaultSort = useMemo(
-    () => ({
-      key: 'date' as const,
-      direction: (activeTab === 'PENDING' ? 'asc' : 'desc') as 'asc' | 'desc',
-    }),
+    () =>
+      activeTab === 'PENDING'
+        ? { key: 'date' as const, direction: 'asc' as const }
+        : { key: 'created' as const, direction: 'desc' as const },
     [activeTab]
   );
 
@@ -1019,19 +1024,38 @@ export default function DeanApprovalsQueuePage() {
                               </td>
 
                               {/* 5. Date */}
-                              <td className="py-3.5 px-4">
-                                <div className="flex flex-col">
-                                  <span className="font-semibold text-slate-800">
-                                    {new Date(row.date).toLocaleDateString('en-US', {
-                                      month: 'short',
-                                      day: '2-digit',
-                                      year: 'numeric',
-                                    })}
-                                  </span>
-                                  <span className="text-[10px] text-slate-400">
-                                    {new Date(row.date).toLocaleDateString('en-US', { weekday: 'short' })}
-                                  </span>
-                                </div>
+                              <td className="py-3.5 px-4 whitespace-nowrap">
+                                {(() => {
+                                  const byActive = getPriorCycleClassInfo(row.date, null);
+                                  const byStamped = getPriorCycleClassInfo(row.date, row.payroll_cycle || null);
+                                  const priorCycleInfo = isPending
+                                    ? (byActive.isPriorCycle ? byActive : byStamped)
+                                    : byStamped;
+                                  return (
+                                    <div className="flex flex-col">
+                                      <span className="font-semibold text-slate-800">
+                                        {new Date(row.date).toLocaleDateString('en-US', {
+                                          month: 'short',
+                                          day: '2-digit',
+                                          year: 'numeric',
+                                        })}
+                                      </span>
+                                      <div className="flex items-center gap-1.5 mt-0.5">
+                                        <span className="text-[10px] text-slate-400">
+                                          {new Date(row.date).toLocaleDateString('en-US', { weekday: 'short' })}
+                                        </span>
+                                        {priorCycleInfo.isPriorCycle && (
+                                          <span
+                                            className="inline-flex items-center text-[10px] font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 leading-none"
+                                            title={`Prior-cycle teaching date (${priorCycleInfo.teachingCycleRange}); settles in ${priorCycleInfo.settlementCycleRange}.`}
+                                          >
+                                            Prior Cycle
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
                               </td>
 
                               {/* 6. Status & Actions */}
@@ -1086,11 +1110,6 @@ export default function DeanApprovalsQueuePage() {
                                       <XCircle className="w-3.5 h-3.5 text-rose-600" />
                                       <span>Rejected by {row.rejected_by_role === 'DEAN' ? 'Dean' : 'Coordinator'}</span>
                                     </span>
-                                  ) : row.status === 'EXPIRED' ? (
-                                    <ExpiredStatusBadge
-                                      compact
-                                      title={row.expiration_reason || undefined}
-                                    />
                                   ) : (
                                     <span className="px-2 h-7 rounded bg-slate-100 text-slate-700 text-xs font-semibold shrink-0 inline-flex items-center">
                                       {row.status}

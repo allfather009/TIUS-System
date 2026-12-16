@@ -7,6 +7,7 @@ export interface DepartmentTeacherRow {
   hours: number;
   amountFormatted: string;
   cashSplitFormatted: string;
+  priorCycleLabels?: string[];
 }
 
 export interface DepartmentRosterGroup {
@@ -81,6 +82,11 @@ export function printDepartmentRosterWindow(data: DepartmentRosterPrintData) {
                 <td>
                   <div style="font-weight: 700; color: #0f172a; font-size: 11px;">${t.name}</div>
                   <div style="font-size: 9.5px; color: #64748b; margin-top: 1px;">${t.academicTitle}</div>
+                  ${
+                    t.priorCycleLabels && t.priorCycleLabels.length > 0
+                      ? `<div style="margin-top: 3px;"><span style="display:inline-block;padding:1px 5px;border-radius:4px;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;font-size:8.5px;font-weight:600;">Includes prior-cycle hours</span></div>`
+                      : ''
+                  }
                 </td>
                 <td style="text-align: center; font-weight: 700; color: #721c3b; font-size: 11px;">
                   ${t.hours.toFixed(1)} hrs
