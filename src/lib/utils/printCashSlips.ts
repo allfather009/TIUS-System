@@ -1,5 +1,5 @@
 import { PayrollFacultyRow } from '@/types/payroll';
-import { getIqdPerUsd, formatSplitCashPayout } from '@/lib/utils/currency';
+import { getIqdPerUsd, formatSplitCashPayout, roundUsd } from '@/lib/utils/currency';
 
 export function printCashSlipsWindow(
   selectedRows: PayrollFacultyRow[],
@@ -25,10 +25,10 @@ export function printCashSlipsWindow(
     .map((row) => {
       const iqdPerUsd = getIqdPerUsd(exchangeRate);
       const split = formatSplitCashPayout(row.calculatedGross, currency, exchangeRate, roundingStep);
-      const formattedRate = exchangeRate.toLocaleString('en-US');
+      const formattedRate = Math.round(iqdPerUsd * 100).toLocaleString('en-US');
 
-      const rateIqd = Math.round(row.approvedRate > 0 && row.approvedRate <= 500 ? row.approvedRate * iqdPerUsd : row.approvedRate);
-      const rateUsd = (row.approvedRate > 0 && row.approvedRate <= 500 ? row.approvedRate : (iqdPerUsd > 0 ? row.approvedRate / iqdPerUsd : 0)).toFixed(2);
+      const rateIqd = Math.round(Number(row.approvedRate) || 0);
+      const rateUsd = (iqdPerUsd > 0 ? roundUsd(rateIqd / iqdPerUsd) : 0).toFixed(2);
       const rateStr =
         currency === 'IQD'
           ? `(IQD ${rateIqd.toLocaleString('en-US')}/hr)`

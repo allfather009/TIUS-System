@@ -1,56 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
+import {
+  hasEffectivePermission,
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+} from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const NO_CACHE_HEADERS = {
-  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  Pragma: 'no-cache',
-  Expires: '0',
-};
-
-function resolveCaller(req: NextRequest) {
-  const cookieHeader = req.headers.get('cookie') || '';
-  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
-  if (simMatch) {
-    try {
-      const decoded = simMatch[1].includes('%') ? decodeURIComponent(simMatch[1]) : simMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
-  if (realMatch) {
-    try {
-      const decoded = realMatch[1].includes('%') ? decodeURIComponent(realMatch[1]) : realMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
-}
-
 export async function POST(req: NextRequest) {
   try {
-    const caller = resolveCaller(req);
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const isAuthorized =
+      session.user.roles.includes('SUPER_ADMIN') ||
+      hasEffectivePermission(session, 'can_batch_import');
+
+    if (!isAuthorized) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: Batch import requires Super Admin or batch import permission.' },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const caller = session.user;
     const body = await req.json();
     const importType = body.type || 'faculty'; // 'faculty' | 'courses'
     const rows: any[] = Array.isArray(body.rows) ? body.rows : [];

@@ -1,12 +1,29 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { NO_CACHE_HEADERS, requireAuthenticatedSession } from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const startTime = Date.now();
 
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const isAdmin =
+      session.user.roles.includes('SUPER_ADMIN') ||
+      session.user.roles.includes('IT_ADMIN');
+
+    if (!isAdmin) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: Only Super Admin or IT Admin can run database diagnostics.' },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     const databaseUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL;
@@ -109,9 +126,7 @@ export async function GET() {
       },
       {
         status: 200,
-        headers: {
-          'Cache-Control': 'no-store, max-age=0',
-        },
+        headers: NO_CACHE_HEADERS,
       }
     );
   } catch (error) {
@@ -122,7 +137,7 @@ export async function GET() {
         error: error instanceof Error ? error.message : String(error),
         latencyMs: Date.now() - startTime,
       },
-      { status: 500 }
+      { status: 500, headers: NO_CACHE_HEADERS }
     );
   }
 }

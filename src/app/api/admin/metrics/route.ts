@@ -1,19 +1,39 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { getRateForTitle } from '@/lib/services/rateService';
+import { resolveCanonicalHourlyRateIqd } from '@/lib/services/rateService';
+import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
+import {
+  hasEffectivePermission,
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+} from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const NO_CACHE_HEADERS = {
-  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  'Pragma': 'no-cache',
-  'Expires': '0',
-};
-
-
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const isAuthorized =
+      session.user.roles.some((r) =>
+        ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(r)
+      ) ||
+      hasEffectivePermission(session, 'can_export_payroll') ||
+      hasEffectivePermission(session, 'can_manage_roles') ||
+      hasEffectivePermission(session, 'can_view_all_departments');
+
+    if (!isAuthorized) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: Insufficient permissions to view institutional metrics.' },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const supabaseAdmin = createAdminClient();
 
     // 1. Fetch timesheets, users, rates, and settings concurrently in a single Promise.all
@@ -23,8 +43,8 @@ export async function GET() {
       { data: rates, error: ratesError },
       { data: settings, error: settingsError },
     ] = await Promise.all([
-      supabaseAdmin.from('timesheets').select('id, teacher_id, hours, status'),
-      supabaseAdmin.from('users').select('id, academic_title'),
+      supabaseAdmin.from('timesheets').select('id, teacher_id, hours, status, locked_rate_iqd'),
+      supabaseAdmin.from('users').select('id, academic_title, role, hourly_rate'),
       supabaseAdmin.from('academic_rates').select('*'),
       supabaseAdmin.from('system_settings').select('*'),
     ]);
@@ -40,70 +60,48 @@ export async function GET() {
       return s === 'APPROVED' || s === 'PAID' || s.includes('APPROVED');
     });
 
-    // 4. Map teacher rates in memory using teacher_id -> users.academic_title -> academic_rates.hourly_rate_usd:
-    const userTitleMap = new Map<string, string>();
+    // 3. Map teacher profiles for canonical hourly rate resolution
+    const userMap = new Map<
+      string,
+      { id: string; academic_title?: string | null; role?: string | null; hourly_rate?: number | null }
+    >();
     (users || []).forEach((u) => {
-      if (u.id && u.academic_title) {
-        userTitleMap.set(u.id, u.academic_title);
+      if (u.id) {
+        userMap.set(String(u.id), {
+          id: String(u.id),
+          academic_title: u.academic_title,
+          role: u.role,
+          hourly_rate: u.hourly_rate,
+        });
       }
     });
 
-    const rateMap = new Map<string, number>();
-    (rates || []).forEach((r) => {
-      const title = String(r.title || '').toLowerCase().trim();
-      const rateVal = Number(r.hourly_rate_usd ?? r.hourly_rate ?? 0);
-      if (title && rateVal > 0) {
-        rateMap.set(title, rateVal);
-      }
-    });
-
-    // 5. System settings for exchange rate (defaulting to 1,500 IQD per $1.00 USD if missing)
+    // 4. System settings for exchange rate (canonical IQD per $1 USD)
     const settingObj = Array.isArray(settings) ? settings[0] : settings;
     const rawExchangeRate = Number(settingObj?.exchange_rate);
     const baseCurrency = (settingObj?.base_currency || 'IQD') as 'USD' | 'IQD';
+    const iqdPerUsd = getIqdPerUsd(isNaN(rawExchangeRate) ? null : rawExchangeRate);
 
-    let exchangeRatePerUSD = 1500;
-    if (rawExchangeRate && !isNaN(rawExchangeRate) && rawExchangeRate > 0) {
-      exchangeRatePerUSD = rawExchangeRate >= 10000 ? rawExchangeRate / 100 : rawExchangeRate;
-    }
-
-    // 6. Calculate Totals:
+    // 5. Calculate canonical per-claim IQD gross and USD total
     let totalHours = 0;
-    let totalCostUSD = 0;
     let estimatedCostIQD = 0;
 
     for (const t of approvedTimesheets) {
-      const hours = Number(t.hours) || 0;
+      const hours = Number(t.hours || 0);
       totalHours += hours;
 
-      const title = String(userTitleMap.get(t.teacher_id) || '').toLowerCase().trim();
-      let rateUSD = rateMap.get(title);
-
-      if (!rateUSD) {
-        for (const [k, v] of rateMap.entries()) {
-          if (title.includes(k) || k.includes(title)) {
-            rateUSD = v;
-            break;
-          }
-        }
-      }
-
-      if (!rateUSD && title && rates && rates.length > 0) {
-        rateUSD = getRateForTitle(title, rates as any);
-      }
-
-      if (!rateUSD || rateUSD <= 0) {
-        rateUSD = 45.0; // Institutional default rate
-      }
-
-      const costUSD = hours * rateUSD;
-      const costIQD = costUSD * exchangeRatePerUSD;
-
-      totalCostUSD += costUSD;
-      estimatedCostIQD += costIQD;
+      const teacher = t.teacher_id ? userMap.get(String(t.teacher_id)) : undefined;
+      const claimRateIqd = resolveCanonicalHourlyRateIqd(
+        teacher,
+        rates || [],
+        isNaN(rawExchangeRate) ? null : rawExchangeRate,
+        t.locked_rate_iqd
+      );
+      estimatedCostIQD += Math.round(hours * claimRateIqd);
     }
 
-    // 7. Add Server-Side Console Logs:
+    const totalCostUSD = iqdPerUsd > 0 ? roundUsd(estimatedCostIQD / iqdPerUsd) : 0;
+
     console.log('[KPI Metrics Debug]', {
       totalRecords: timesheets?.length,
       approvedRecords: approvedTimesheets.length,
@@ -118,7 +116,7 @@ export async function GET() {
           totalHours,
           estimatedCostUSD: totalCostUSD,
           estimatedCostIQD,
-          exchangeRate: rawExchangeRate || 150000,
+          exchangeRate: !isNaN(rawExchangeRate) && rawExchangeRate > 0 ? rawExchangeRate : 152000,
           baseCurrency,
           approvedCount: approvedTimesheets.length,
         },

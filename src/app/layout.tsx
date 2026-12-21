@@ -27,9 +27,9 @@ import { cookies } from 'next/headers';
 import { SessionProvider } from '@/lib/context/SessionContext';
 import { SidebarProvider } from '@/lib/context/SidebarContext';
 import { UserRole, VALID_ROLES } from '@/types/database';
-import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { getEffectiveRoles } from '@/lib/utils/roles';
+import { decodeSessionCookieJson, TIUS_SESSION_COOKIE, TIUS_SIM_USER_COOKIE } from '@/lib/auth/token';
+import { resolveServerSession } from '@/lib/auth/session';
 
 export default async function RootLayout({
   children,
@@ -37,9 +37,8 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const cookieStore = await cookies();
-  const sessionCookie = cookieStore.get('tius_session')?.value;
-  const simRoleCookie = cookieStore.get('simulated_role')?.value;
-  const simUserCookie = cookieStore.get('tius_simulated_user')?.value;
+  const sessionCookie = cookieStore.get(TIUS_SESSION_COOKIE)?.value;
+  const simUserCookie = cookieStore.get(TIUS_SIM_USER_COOKIE)?.value;
 
   let initialRole: UserRole | undefined;
   let initialRealUser: any = null;
@@ -47,117 +46,95 @@ export default async function RootLayout({
   let initialIsSimulating = false;
   let initialRolePermissions: Record<string, Record<string, boolean>> | undefined;
 
-  // Concurrently fetch system_settings for SSR permission hydration
-  try {
-    const admin = createAdminClient();
-    const { data: settingsData } = await admin
-      .from('system_settings')
-      .select('role_permissions')
-      .eq('id', 1)
-      .maybeSingle();
+  const parsedSession = decodeSessionCookieJson(sessionCookie);
+  const parsedSimCookie = decodeSessionCookieJson(simUserCookie);
 
-    if (settingsData?.role_permissions && typeof settingsData.role_permissions === 'object') {
-      initialRolePermissions = settingsData.role_permissions;
+  try {
+    const resolved = await resolveServerSession();
+    if (resolved.ok) {
+      const { session } = resolved;
+      initialRolePermissions = session.rolePermissions;
+      initialIsSimulating = session.isSimulated;
+      if (VALID_ROLES.has(session.user.role)) {
+        initialRole = session.user.role;
+      }
+
+      const matchingDisplaySession =
+        parsedSession &&
+        !parsedSession.isSimulation &&
+        (parsedSession.id === session.realUser.id || parsedSession.userId === session.realUser.id)
+          ? parsedSession
+          : null;
+
+      if (session.isSimulated) {
+        initialRealUser = {
+          ...(matchingDisplaySession || {}),
+          id: session.realUser.id,
+          role: session.realUser.role,
+          roles: session.realUser.roles,
+          isSimulation: false,
+        };
+
+        const matchingSimDisplay =
+          parsedSimCookie &&
+          (parsedSimCookie.id === session.user.id || parsedSimCookie.userId === session.user.id)
+            ? parsedSimCookie
+            : null;
+
+        initialSimulatedUser = {
+          ...(matchingSimDisplay || {}),
+          id: session.user.id,
+          name: session.user.name,
+          email: session.user.email,
+          role: session.user.role,
+          roles: session.user.roles,
+          roleTitle: (matchingSimDisplay?.roleTitle as string) || session.user.role,
+          avatarUrl: (matchingSimDisplay?.avatarUrl as string) || '',
+          staffId: (matchingSimDisplay?.staffId as string) || '',
+          department_id: session.user.department_id,
+          managed_department_ids: session.user.managed_department_ids,
+          managed_faculty_id: session.user.managed_faculty_id,
+          custom_permissions: session.user.custom_permissions,
+          isSimulation: true,
+        };
+      } else {
+        initialRealUser = {
+          ...(matchingDisplaySession || {}),
+          id: session.user.id,
+          name: session.user.name,
+          email: session.user.email,
+          role: session.user.role,
+          roles: session.user.roles,
+          roleTitle: (matchingDisplaySession?.roleTitle as string) || session.user.role,
+          avatarUrl: (matchingDisplaySession?.avatarUrl as string) || '',
+          staffId: (matchingDisplaySession?.staffId as string) || '',
+          department_id: session.user.department_id,
+          managed_department_ids: session.user.managed_department_ids,
+          managed_faculty_id: session.user.managed_faculty_id,
+          custom_permissions: session.user.custom_permissions,
+          isSimulation: false,
+        };
+      }
     }
   } catch {
     // ignore
   }
 
-  if (sessionCookie) {
+  // Ensure role permissions are available even on unauthenticated /login render
+  if (!initialRolePermissions) {
     try {
-      const raw = sessionCookie;
-      const decoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object' && parsed.id && parsed.role) {
-        initialRealUser = parsed;
-        if (parsed?.role && VALID_ROLES.has(parsed.role)) {
-          initialRole = parsed.role as UserRole;
-        }
-      }
-    } catch {
-      // ignore parse error
-    }
-  }
+      const admin = createAdminClient();
+      const { data: settingsData } = await admin
+        .from('system_settings')
+        .select('role_permissions')
+        .eq('id', 1)
+        .maybeSingle();
 
-  // If no cookie session, check if a real authenticated Supabase user exists
-  if (!initialRealUser) {
-    try {
-      const supabase = await createClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const [{ data: dbUser }, { data: dhRows }, { data: facRow }] = await Promise.all([
-          supabase
-            .from('users')
-            .select('id, name, role, roles, email, academic_title, staff_id, avatar_url, custom_permissions, department_id, managed_department_ids, managed_faculty_id, department_ids, departments, department:departments(name)')
-            .eq('id', user.id)
-            .maybeSingle(),
-          supabase.from('department_heads').select('department_id').eq('user_id', user.id),
-          supabase.from('faculties').select('id').eq('dean_user_id', user.id).maybeSingle(),
-        ]);
-
-        if (dbUser) {
-          const managedDeptIds = Array.from(
-            new Set([
-              ...(dbUser.managed_department_ids || []),
-              ...(dhRows || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
-            ])
-          );
-          const managedFacultyId = dbUser.managed_faculty_id || (facRow as any)?.id || null;
-          const effectiveRoles = getEffectiveRoles({
-            role: dbUser.role,
-            roles: dbUser.roles,
-            managed_faculty_id: managedFacultyId,
-            managed_department_ids: managedDeptIds,
-          });
-
-          initialRealUser = {
-            id: dbUser.id,
-            name: dbUser.name,
-            email: dbUser.email,
-            role: dbUser.role as UserRole,
-            roles: effectiveRoles,
-            roleTitle: dbUser.academic_title || dbUser.role,
-            academic_title: dbUser.academic_title || undefined,
-            avatarUrl: dbUser.avatar_url || '',
-            avatar_url: dbUser.avatar_url || null,
-            staffId: dbUser.staff_id || '',
-            departmentName: (dbUser.department as any)?.name || '',
-            department_id: dbUser.department_id || null,
-            managed_department_ids: managedDeptIds,
-            managed_faculty_id: managedFacultyId,
-            department_ids: dbUser.department_ids || [],
-            departments: dbUser.departments || [],
-            custom_permissions: dbUser.custom_permissions || {},
-            isSimulation: false,
-          };
-          initialRole = dbUser.role as UserRole;
-        }
+      if (settingsData?.role_permissions && typeof settingsData.role_permissions === 'object') {
+        initialRolePermissions = settingsData.role_permissions;
       }
     } catch {
       // ignore
-    }
-  }
-
-  // Simulation is strictly gated exclusively to real SUPER_ADMIN
-  if (simRoleCookie && initialRealUser?.role === 'SUPER_ADMIN') {
-    if (simUserCookie) {
-      try {
-        const raw = simUserCookie;
-        const decoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
-        const parsed = JSON.parse(decoded);
-        if (parsed && typeof parsed === 'object') {
-          initialSimulatedUser = parsed;
-          initialIsSimulating = true;
-          if (parsed.role && VALID_ROLES.has(parsed.role)) {
-            initialRole = parsed.role as UserRole;
-          }
-        }
-      } catch {
-        // ignore parse error
-      }
-    } else if (VALID_ROLES.has(simRoleCookie)) {
-      initialRole = simRoleCookie as UserRole;
-      initialIsSimulating = true;
     }
   }
 

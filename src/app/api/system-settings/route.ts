@@ -7,55 +7,66 @@ import {
   SYSTEM_PERMISSIONS,
 } from '@/lib/services/systemSettingsService';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
+import {
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+} from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const NO_CACHE_HEADERS = {
-  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  'Pragma': 'no-cache',
-  'Expires': '0',
-};
-
-function resolveCaller(req: Request) {
-  const cookieHeader = req.headers.get('cookie') || '';
-  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
-  if (simMatch) {
-    try {
-      const decoded = simMatch[1].includes('%') ? decodeURIComponent(simMatch[1]) : simMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
+function mergeRolePermissionsWithDefaults(
+  rawRolePerms: unknown
+): Record<string, Record<string, boolean>> {
+  const merged: Record<string, Record<string, boolean>> = {};
+  for (const [r, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
+    merged[r] = { ...perms };
+  }
+  if (rawRolePerms && typeof rawRolePerms === 'object' && !Array.isArray(rawRolePerms)) {
+    for (const [r, perms] of Object.entries(rawRolePerms as Record<string, unknown>)) {
+      if (perms && typeof perms === 'object' && !Array.isArray(perms)) {
+        merged[r] = {
+          ...(merged[r] || {}),
+          ...(perms as Record<string, boolean>),
         };
       }
-    } catch {}
+    }
   }
-
-  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
-  if (realMatch) {
-    try {
-      const decoded = realMatch[1].includes('%') ? decodeURIComponent(realMatch[1]) : realMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
+  return merged;
 }
 
-export async function GET() {
+const CURRENCY_KEYS = new Set([
+  'exchange_rate',
+  'base_currency',
+  'iqd_cash_rounding_step',
+]);
+
+function isGovernanceKey(key: string): boolean {
+  if (key === 'role_permissions') return true;
+  if (key.startsWith('acting_dean_')) return true;
+  if (key.includes('_can_')) return true;
+  return false;
+}
+
+function normalizeStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val.filter((item): item is string => typeof item === 'string').map((s) => s.trim()).filter(Boolean);
+}
+
+function arraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  return sortedA.every((v, idx) => v === sortedB[idx]);
+}
+
+export async function GET(req: Request) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
     const admin = createAdminClient();
     const { data, error } = await admin
       .from('system_settings')
@@ -65,7 +76,6 @@ export async function GET() {
 
     if (error) {
       if (error.code === 'PGRST116') {
-        // Record not found, insert default with role permissions
         const { data: inserted, error: insertError } = await admin
           .from('system_settings')
           .insert({
@@ -91,7 +101,7 @@ export async function GET() {
             success: true,
             data: {
               ...inserted,
-              role_permissions: inserted?.role_permissions || DEFAULT_ROLE_PERMISSIONS,
+              role_permissions: mergeRolePermissionsWithDefaults(inserted?.role_permissions),
             },
           },
           { headers: NO_CACHE_HEADERS }
@@ -105,25 +115,12 @@ export async function GET() {
       );
     }
 
-    const mergedRolePerms: Record<string, Record<string, boolean>> = {};
-    for (const [r, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
-      mergedRolePerms[r] = { ...perms };
-    }
-    if (data?.role_permissions && typeof data.role_permissions === 'object') {
-      for (const [r, perms] of Object.entries(data.role_permissions)) {
-        mergedRolePerms[r] = {
-          ...(mergedRolePerms[r] || {}),
-          ...(perms as Record<string, boolean>),
-        };
-      }
-    }
-
     return NextResponse.json(
       {
         success: true,
         data: {
           ...data,
-          role_permissions: mergedRolePerms,
+          role_permissions: mergeRolePermissionsWithDefaults(data?.role_permissions),
         },
       },
       { headers: NO_CACHE_HEADERS }
@@ -137,9 +134,196 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+    const { session } = auth;
+
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json(
+        { success: false, error: 'Invalid JSON request body.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return NextResponse.json(
+        { success: false, error: 'Invalid request body: expected a JSON object.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const body = rawBody as Record<string, unknown>;
+    const bodyKeys = Object.keys(body).filter((k) => body[k] !== undefined);
+
+    const hasGovernanceKeys = bodyKeys.some((k) => isGovernanceKey(k));
+    const hasCurrencyKeys = bodyKeys.some((k) => CURRENCY_KEYS.has(k));
+
+    const rolesAsStrings = session.user.roles as string[];
+    const isSuperAdmin = rolesAsStrings.includes('SUPER_ADMIN');
+    const customPerms = session.user.custom_permissions || {};
+    const canManageSettings =
+      isSuperAdmin || customPerms.can_manage_settings === true;
+    const canManageCurrency =
+      canManageSettings ||
+      rolesAsStrings.includes('ACCOUNTANT') ||
+      rolesAsStrings.includes('FINANCE') ||
+      customPerms.can_manage_currency === true;
+
+    // Enforce governance RBAC first so mixed governance + currency payloads from Accountant/can_manage_currency are strictly rejected with 403
+    if (hasGovernanceKeys && !canManageSettings) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Only Super Administrators or users explicitly granted System Settings permission can modify governance settings or role permissions.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    if (hasCurrencyKeys && !canManageCurrency) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Only Finance Officers (Accountants), Super Administrators, or users with Currency Management permission can modify currency settings.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    if (!hasGovernanceKeys && !hasCurrencyKeys) {
+      if (!canManageCurrency && !canManageSettings) {
+        return NextResponse.json(
+          { success: false, error: 'Forbidden: Insufficient permissions to modify system settings.' },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
+      }
+      return NextResponse.json(
+        { success: false, error: 'No valid system setting fields provided.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // Validate field values
+    const updatePayload: Record<string, unknown> = {};
+
+    if (body.base_currency !== undefined) {
+      if (body.base_currency !== 'USD' && body.base_currency !== 'IQD') {
+        return NextResponse.json(
+          { success: false, error: "Invalid base_currency: must be 'USD' or 'IQD'." },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      updatePayload.base_currency = body.base_currency;
+    }
+
+    if (body.exchange_rate !== undefined) {
+      const rateNum =
+        typeof body.exchange_rate === 'boolean' || body.exchange_rate === null || body.exchange_rate === ''
+          ? NaN
+          : Number(body.exchange_rate);
+      if (!Number.isFinite(rateNum) || rateNum <= 0) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid exchange_rate: must be a positive finite number.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      updatePayload.exchange_rate = rateNum;
+    }
+
+    if (body.iqd_cash_rounding_step !== undefined) {
+      const stepNum =
+        typeof body.iqd_cash_rounding_step === 'boolean' ||
+        body.iqd_cash_rounding_step === null ||
+        body.iqd_cash_rounding_step === ''
+          ? NaN
+          : Number(body.iqd_cash_rounding_step);
+      if (!Number.isFinite(stepNum) || stepNum <= 0) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid iqd_cash_rounding_step: must be a positive finite number.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      updatePayload.iqd_cash_rounding_step = Math.round(stepNum);
+    }
+
+    if (body.finance_can_edit_exchange !== undefined) {
+      if (typeof body.finance_can_edit_exchange !== 'boolean') {
+        return NextResponse.json(
+          { success: false, error: 'Invalid finance_can_edit_exchange: must be a boolean.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      updatePayload.finance_can_edit_exchange = body.finance_can_edit_exchange;
+    }
+
+    if (body.coordinator_can_view_currency !== undefined) {
+      if (typeof body.coordinator_can_view_currency !== 'boolean') {
+        return NextResponse.json(
+          { success: false, error: 'Invalid coordinator_can_view_currency: must be a boolean.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      updatePayload.coordinator_can_view_currency = body.coordinator_can_view_currency;
+    }
+
+    if (body.acting_dean_coverage_enabled !== undefined) {
+      if (typeof body.acting_dean_coverage_enabled !== 'boolean') {
+        return NextResponse.json(
+          { success: false, error: 'Invalid acting_dean_coverage_enabled: must be a boolean.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      updatePayload.acting_dean_coverage_enabled = body.acting_dean_coverage_enabled;
+    }
+
+    if (body.acting_dean_covered_faculty_ids !== undefined) {
+      if (
+        !Array.isArray(body.acting_dean_covered_faculty_ids) ||
+        !body.acting_dean_covered_faculty_ids.every((id) => typeof id === 'string')
+      ) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid acting_dean_covered_faculty_ids: must be an array of faculty IDs.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      updatePayload.acting_dean_covered_faculty_ids = normalizeStringArray(
+        body.acting_dean_covered_faculty_ids
+      );
+    }
+
+    if (body.role_permissions !== undefined) {
+      if (
+        !body.role_permissions ||
+        typeof body.role_permissions !== 'object' ||
+        Array.isArray(body.role_permissions)
+      ) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid role_permissions: must be an object.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      updatePayload.role_permissions = body.role_permissions;
+    }
+
+    if (Object.keys(updatePayload).length === 0) {
+      return NextResponse.json(
+        { success: false, error: 'No recognized system setting fields provided.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const admin = createAdminClient();
-    const caller = resolveCaller(req);
+    const actorId = session.user.id;
+    const actorName = session.user.name || 'System Administrator';
+    const actorEmail = session.user.email || null;
+    const actorRole = session.user.roles.join(' + ') || session.user.role;
 
     // Fetch previous settings for diff audit
     const { data: oldSettings } = await admin
@@ -147,16 +331,6 @@ export async function POST(req: Request) {
       .select('*')
       .eq('id', 1)
       .maybeSingle();
-
-    const updatePayload: Record<string, unknown> = {};
-    if (body.base_currency !== undefined) updatePayload.base_currency = body.base_currency;
-    if (body.exchange_rate !== undefined) updatePayload.exchange_rate = body.exchange_rate;
-    if (body.finance_can_edit_exchange !== undefined) updatePayload.finance_can_edit_exchange = body.finance_can_edit_exchange;
-    if (body.coordinator_can_view_currency !== undefined) updatePayload.coordinator_can_view_currency = body.coordinator_can_view_currency;
-    if (body.acting_dean_coverage_enabled !== undefined) updatePayload.acting_dean_coverage_enabled = body.acting_dean_coverage_enabled;
-    if (body.acting_dean_covered_faculty_ids !== undefined) updatePayload.acting_dean_covered_faculty_ids = body.acting_dean_covered_faculty_ids;
-    if (body.iqd_cash_rounding_step !== undefined) updatePayload.iqd_cash_rounding_step = body.iqd_cash_rounding_step;
-    if (body.role_permissions !== undefined) updatePayload.role_permissions = body.role_permissions;
 
     const { data, error } = await admin
       .from('system_settings')
@@ -176,21 +350,23 @@ export async function POST(req: Request) {
       );
     }
 
-    // 1. Audit Currency / Exchange Rate Settings ONLY when they actually change
+    // 1. Audit Currency / Exchange Rate Settings when they change
     try {
       const isRateChange =
-        body.exchange_rate !== undefined && oldSettings?.exchange_rate !== body.exchange_rate;
+        updatePayload.exchange_rate !== undefined &&
+        Number(oldSettings?.exchange_rate) !== Number(updatePayload.exchange_rate);
       const isCurrencyChange =
-        body.base_currency !== undefined && oldSettings?.base_currency !== body.base_currency;
+        updatePayload.base_currency !== undefined &&
+        oldSettings?.base_currency !== updatePayload.base_currency;
 
       if (isRateChange || isCurrencyChange) {
         let summary = '';
         if (isRateChange && isCurrencyChange) {
-          summary = `Exchange Rate: ${Number(oldSettings?.exchange_rate || 0).toLocaleString()} → ${Number(body.exchange_rate).toLocaleString()} IQD/$1.00 USD | Currency: ${oldSettings?.base_currency} → ${body.base_currency}`;
+          summary = `Exchange Rate: ${Number(oldSettings?.exchange_rate || 0).toLocaleString()} → ${Number(updatePayload.exchange_rate).toLocaleString()} IQD/$100 USD | Currency: ${oldSettings?.base_currency} → ${updatePayload.base_currency}`;
         } else if (isRateChange) {
-          summary = `Exchange Rate: ${Number(oldSettings?.exchange_rate || 0).toLocaleString()} → ${Number(body.exchange_rate).toLocaleString()} IQD/$1.00 USD`;
+          summary = `Exchange Rate: ${Number(oldSettings?.exchange_rate || 0).toLocaleString()} → ${Number(updatePayload.exchange_rate).toLocaleString()} IQD/$100 USD`;
         } else {
-          summary = `Base Currency: ${oldSettings?.base_currency} → ${body.base_currency}`;
+          summary = `Base Currency: ${oldSettings?.base_currency} → ${updatePayload.base_currency}`;
         }
 
         await logAuditEvent({
@@ -198,10 +374,10 @@ export async function POST(req: Request) {
           category: 'FINANCE',
           entity_type: 'system_setting',
           entity_id: '1',
-          actor_id: caller.id,
-          actor_name: caller.name,
-          actor_email: caller.email,
-          actor_role: caller.role,
+          actor_id: actorId,
+          actor_name: actorName,
+          actor_email: actorEmail,
+          actor_role: actorRole,
           target_label: 'University Base Currency Exchange',
           summary,
           old_values: {
@@ -220,17 +396,22 @@ export async function POST(req: Request) {
 
     // 2. Audit Role-Level Permissions separately with exact changed keys
     try {
-      if (body.role_permissions && typeof body.role_permissions === 'object') {
-        const oldRolePerms = (oldSettings?.role_permissions || DEFAULT_ROLE_PERMISSIONS) as Record<string, Record<string, boolean>>;
-        const newRolePerms = body.role_permissions as Record<string, Record<string, boolean>>;
+      if (updatePayload.role_permissions && typeof updatePayload.role_permissions === 'object') {
+        const oldRolePerms = (oldSettings?.role_permissions || DEFAULT_ROLE_PERMISSIONS) as Record<
+          string,
+          Record<string, boolean>
+        >;
+        const newRolePerms = updatePayload.role_permissions as Record<string, Record<string, boolean>>;
 
-        // If body.role was specified, focus on that role; otherwise inspect all roles
-        const rolesToCheck = body.role
-          ? [body.role]
+        const requestedRole = typeof body.role === 'string' && body.role.trim() ? body.role.trim() : null;
+        const rolesToCheck = requestedRole
+          ? [requestedRole]
           : Array.from(new Set([...Object.keys(oldRolePerms), ...Object.keys(newRolePerms)]));
 
         for (const roleKey of rolesToCheck) {
-          const oldMap = (oldRolePerms[roleKey] || (DEFAULT_ROLE_PERMISSIONS as Record<string, Record<string, boolean>>)[roleKey] || {}) as Record<string, boolean>;
+          const oldMap = (oldRolePerms[roleKey] ||
+            (DEFAULT_ROLE_PERMISSIONS as Record<string, Record<string, boolean>>)[roleKey] ||
+            {}) as Record<string, boolean>;
           const newMap = (newRolePerms[roleKey] || {}) as Record<string, boolean>;
 
           const roleTitle = ROLE_TITLES[roleKey] || roleKey;
@@ -264,10 +445,10 @@ export async function POST(req: Request) {
               category: 'GOVERNANCE',
               entity_type: 'role_permissions',
               entity_id: roleKey,
-              actor_id: caller.id,
-              actor_name: caller.name,
-              actor_email: caller.email,
-              actor_role: caller.role,
+              actor_id: actorId,
+              actor_name: actorName,
+              actor_email: actorEmail,
+              actor_role: actorRole,
               target_label: `Role Permissions: ${roleTitle}`,
               summary,
               old_values: oldValues,
@@ -280,12 +461,98 @@ export async function POST(req: Request) {
       console.warn('[API /api/system-settings] Role permissions audit notice:', auditErr);
     }
 
+    // 3. Audit Governance & Operational Settings changes (acting_dean_coverage_*, iqd_cash_rounding_step, finance_can_edit_exchange, coordinator_can_view_currency)
+    try {
+      const changedOld: Record<string, unknown> = {};
+      const changedNew: Record<string, unknown> = {};
+      const phrases: string[] = [];
+
+      if (
+        updatePayload.acting_dean_coverage_enabled !== undefined &&
+        Boolean(oldSettings?.acting_dean_coverage_enabled) !== Boolean(updatePayload.acting_dean_coverage_enabled)
+      ) {
+        changedOld.acting_dean_coverage_enabled = Boolean(oldSettings?.acting_dean_coverage_enabled);
+        changedNew.acting_dean_coverage_enabled = Boolean(updatePayload.acting_dean_coverage_enabled);
+        phrases.push(
+          `Acting Dean Coverage: ${changedOld.acting_dean_coverage_enabled ? 'Enabled' : 'Disabled'} → ${changedNew.acting_dean_coverage_enabled ? 'Enabled' : 'Disabled'}`
+        );
+      }
+
+      if (updatePayload.acting_dean_covered_faculty_ids !== undefined) {
+        const oldFacIds = normalizeStringArray(oldSettings?.acting_dean_covered_faculty_ids);
+        const newFacIds = normalizeStringArray(updatePayload.acting_dean_covered_faculty_ids);
+        if (!arraysEqual(oldFacIds, newFacIds)) {
+          changedOld.acting_dean_covered_faculty_ids = oldFacIds;
+          changedNew.acting_dean_covered_faculty_ids = newFacIds;
+          phrases.push(`Acting Dean Covered Faculties updated (${oldFacIds.length} → ${newFacIds.length})`);
+        }
+      }
+
+      if (
+        updatePayload.iqd_cash_rounding_step !== undefined &&
+        Number(oldSettings?.iqd_cash_rounding_step ?? 250) !== Number(updatePayload.iqd_cash_rounding_step)
+      ) {
+        changedOld.iqd_cash_rounding_step = Number(oldSettings?.iqd_cash_rounding_step ?? 250);
+        changedNew.iqd_cash_rounding_step = Number(updatePayload.iqd_cash_rounding_step);
+        phrases.push(
+          `IQD Cash Rounding Step: ${changedOld.iqd_cash_rounding_step} → ${changedNew.iqd_cash_rounding_step} IQD`
+        );
+      }
+
+      if (
+        updatePayload.finance_can_edit_exchange !== undefined &&
+        Boolean(oldSettings?.finance_can_edit_exchange) !== Boolean(updatePayload.finance_can_edit_exchange)
+      ) {
+        changedOld.finance_can_edit_exchange = Boolean(oldSettings?.finance_can_edit_exchange);
+        changedNew.finance_can_edit_exchange = Boolean(updatePayload.finance_can_edit_exchange);
+        phrases.push(
+          `Finance Edit Exchange: ${changedOld.finance_can_edit_exchange ? 'Enabled' : 'Disabled'} → ${changedNew.finance_can_edit_exchange ? 'Enabled' : 'Disabled'}`
+        );
+      }
+
+      if (
+        updatePayload.coordinator_can_view_currency !== undefined &&
+        Boolean(oldSettings?.coordinator_can_view_currency) !== Boolean(updatePayload.coordinator_can_view_currency)
+      ) {
+        changedOld.coordinator_can_view_currency = Boolean(oldSettings?.coordinator_can_view_currency);
+        changedNew.coordinator_can_view_currency = Boolean(updatePayload.coordinator_can_view_currency);
+        phrases.push(
+          `Coordinator View Currency: ${changedOld.coordinator_can_view_currency ? 'Enabled' : 'Disabled'} → ${changedNew.coordinator_can_view_currency ? 'Enabled' : 'Disabled'}`
+        );
+      }
+
+      if (phrases.length > 0) {
+        const hasGovChange =
+          'acting_dean_coverage_enabled' in changedNew ||
+          'acting_dean_covered_faculty_ids' in changedNew ||
+          'finance_can_edit_exchange' in changedNew ||
+          'coordinator_can_view_currency' in changedNew;
+
+        await logAuditEvent({
+          action_type: 'SETTINGS_UPDATED',
+          category: hasGovChange ? 'GOVERNANCE' : 'FINANCE',
+          entity_type: 'system_setting',
+          entity_id: '1',
+          actor_id: actorId,
+          actor_name: actorName,
+          actor_email: actorEmail,
+          actor_role: actorRole,
+          target_label: 'System Governance & Preferences',
+          summary: phrases.join(' | '),
+          old_values: changedOld,
+          new_values: changedNew,
+        });
+      }
+    } catch (auditErr) {
+      console.warn('[API /api/system-settings] Settings audit notice:', auditErr);
+    }
+
     return NextResponse.json(
       {
         success: true,
         data: {
           ...data,
-          role_permissions: data?.role_permissions || body.role_permissions || DEFAULT_ROLE_PERMISSIONS,
+          role_permissions: mergeRolePermissionsWithDefaults(data?.role_permissions),
         },
       },
       { headers: NO_CACHE_HEADERS }

@@ -7,55 +7,44 @@ import {
   SYSTEM_PERMISSIONS,
 } from '@/lib/services/systemSettingsService';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
+import {
+  hasEffectivePermission,
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+} from '@/lib/auth/session';
+import { VALID_ROLES } from '@/types/database';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const NO_CACHE_HEADERS = {
-  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  Pragma: 'no-cache',
-  Expires: '0',
-};
-
-function resolveCaller(req: Request) {
-  const cookieHeader = req.headers.get('cookie') || '';
-  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
-  if (simMatch) {
-    try {
-      const decoded = simMatch[1].includes('%') ? decodeURIComponent(simMatch[1]) : simMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
-  if (realMatch) {
-    try {
-      const decoded = realMatch[1].includes('%') ? decodeURIComponent(realMatch[1]) : realMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
+function isPlainBooleanRecord(val: unknown): val is Record<string, boolean> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  return Object.values(val).every((v) => typeof v === 'boolean');
 }
 
 export async function GET(req: Request) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+    const { session } = auth;
+
+    const isAllowed =
+      session.user.roles.includes('SUPER_ADMIN') ||
+      hasEffectivePermission(session, 'can_manage_settings');
+
+    if (!isAllowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Only Super Administrators or users explicitly granted System Settings permission can view or manage role and user permission overrides.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const { searchParams } = new URL(req.url);
     const query = searchParams.get('q') || '';
     const type = searchParams.get('type') || '';
@@ -77,9 +66,10 @@ export async function GET(req: Request) {
         );
       }
 
-      const rolePerms = settingsData?.role_permissions && Object.keys(settingsData.role_permissions).length > 0
-        ? settingsData.role_permissions
-        : DEFAULT_ROLE_PERMISSIONS;
+      const rolePerms =
+        settingsData?.role_permissions && Object.keys(settingsData.role_permissions).length > 0
+          ? settingsData.role_permissions
+          : DEFAULT_ROLE_PERMISSIONS;
 
       return NextResponse.json(
         { success: true, role_permissions: rolePerms },
@@ -107,16 +97,16 @@ export async function GET(req: Request) {
       );
     }
 
-    // Also include role_permissions for client convenience
     const { data: settingsData } = await admin
       .from('system_settings')
       .select('role_permissions')
       .eq('id', 1)
       .maybeSingle();
 
-    const rolePerms = settingsData?.role_permissions && Object.keys(settingsData.role_permissions).length > 0
-      ? settingsData.role_permissions
-      : DEFAULT_ROLE_PERMISSIONS;
+    const rolePerms =
+      settingsData?.role_permissions && Object.keys(settingsData.role_permissions).length > 0
+        ? settingsData.role_permissions
+        : DEFAULT_ROLE_PERMISSIONS;
 
     return NextResponse.json(
       {
@@ -135,13 +125,68 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+    const { session } = auth;
+
+    const isAllowed =
+      session.user.roles.includes('SUPER_ADMIN') ||
+      hasEffectivePermission(session, 'can_manage_settings');
+
+    if (!isAllowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Only Super Administrators or users explicitly granted System Settings permission can modify role permissions or user overrides.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json(
+        { success: false, error: 'Invalid JSON request body.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return NextResponse.json(
+        { success: false, error: 'Invalid request body: expected a JSON object.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const body = rawBody as Record<string, unknown>;
     const admin = createAdminClient();
-    const caller = resolveCaller(req);
+    const actorId = session.user.id;
+    const actorName = session.user.name || 'System Administrator';
+    const actorEmail = session.user.email || null;
+    const actorRole = session.user.roles.join(' + ') || session.user.role;
 
     // Case 1: Update Role Permissions (Entire Role)
-    if (body.role && body.role_permissions) {
-      const { role, role_permissions } = body;
+    if (body.role !== undefined && body.role_permissions !== undefined) {
+      const roleKey = typeof body.role === 'string' ? body.role.trim() : '';
+      if (!roleKey || !VALID_ROLES.has(roleKey)) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid role specified.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+
+      if (!isPlainBooleanRecord(body.role_permissions)) {
+        return NextResponse.json(
+          { success: false, error: 'Invalid role_permissions: must be a boolean map.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+
       const { data: currentSettings, error: fetchError } = await admin
         .from('system_settings')
         .select('role_permissions')
@@ -156,10 +201,12 @@ export async function POST(req: Request) {
         );
       }
 
-      const existingRolePerms = (currentSettings?.role_permissions || DEFAULT_ROLE_PERMISSIONS) as Record<string, Record<string, boolean>>;
-      const roleKey = String(role);
-      const oldRoleMap = (existingRolePerms[roleKey] || (DEFAULT_ROLE_PERMISSIONS as Record<string, Record<string, boolean>>)[roleKey] || {}) as Record<string, boolean>;
-      const newRoleMap = (role_permissions || {}) as Record<string, boolean>;
+      const existingRolePerms = (currentSettings?.role_permissions ||
+        DEFAULT_ROLE_PERMISSIONS) as Record<string, Record<string, boolean>>;
+      const oldRoleMap = (existingRolePerms[roleKey] ||
+        (DEFAULT_ROLE_PERMISSIONS as Record<string, Record<string, boolean>>)[roleKey] ||
+        {}) as Record<string, boolean>;
+      const newRoleMap = body.role_permissions;
 
       const updatedRolePerms: Record<string, Record<string, boolean>> = {
         ...existingRolePerms,
@@ -204,7 +251,7 @@ export async function POST(req: Request) {
 
         for (const pKey of allPermKeys) {
           const oldVal = !!oldRoleMap[pKey];
-          const newVal = !!newRoleMap[pKey];
+          const newVal = !!updatedRolePerms[roleKey][pKey];
           if (oldVal !== newVal) {
             const moduleTitle = getPermissionModuleTitle(pKey);
             oldValues[moduleTitle] = oldVal;
@@ -220,10 +267,10 @@ export async function POST(req: Request) {
             category: 'GOVERNANCE',
             entity_type: 'role_permissions',
             entity_id: roleKey,
-            actor_id: caller.id,
-            actor_name: caller.name,
-            actor_email: caller.email,
-            actor_role: caller.role,
+            actor_id: actorId,
+            actor_name: actorName,
+            actor_email: actorEmail,
+            actor_role: actorRole,
             target_label: `Role Permissions: ${roleTitle}`,
             summary,
             old_values: oldValues,
@@ -241,8 +288,7 @@ export async function POST(req: Request) {
     }
 
     // Case 2: Update User-Level Permission Overrides (Individual User)
-    const { userId, custom_permissions } = body;
-
+    const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
     if (!userId) {
       return NextResponse.json(
         { success: false, error: 'userId or role is required' },
@@ -250,16 +296,33 @@ export async function POST(req: Request) {
       );
     }
 
-    // Fetch previous user permissions for audit diff
-    const { data: oldUser } = await admin
+    const customPermissions =
+      body.custom_permissions === undefined ? {} : body.custom_permissions;
+
+    if (!isPlainBooleanRecord(customPermissions)) {
+      return NextResponse.json(
+        { success: false, error: 'Invalid custom_permissions: must be a boolean map.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // Fetch previous user permissions for audit diff & verify existence
+    const { data: oldUser, error: oldUserErr } = await admin
       .from('users')
       .select('id, name, email, role, custom_permissions')
       .eq('id', userId)
       .maybeSingle();
 
+    if (oldUserErr || !oldUser) {
+      return NextResponse.json(
+        { success: false, error: 'Target user not found.' },
+        { status: 404, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const { data, error } = await admin
       .from('users')
-      .update({ custom_permissions })
+      .update({ custom_permissions: customPermissions })
       .eq('id', userId)
       .select('id, name, email, role, custom_permissions')
       .single();
@@ -274,8 +337,8 @@ export async function POST(req: Request) {
 
     // Record Audit Event for user-level override
     try {
-      const oldCustom = (oldUser?.custom_permissions || {}) as Record<string, boolean>;
-      const newCustom = (custom_permissions || {}) as Record<string, boolean>;
+      const oldCustom = (oldUser.custom_permissions || {}) as Record<string, boolean>;
+      const newCustom = customPermissions;
       const allKeys = Array.from(new Set([...Object.keys(oldCustom), ...Object.keys(newCustom)]));
 
       const oldValues: Record<string, boolean> = {};
@@ -298,17 +361,17 @@ export async function POST(req: Request) {
       }
 
       if (changePhrases.length > 0) {
-        const userName = data?.name || oldUser?.name || 'User';
+        const userName = data?.name || oldUser.name || 'User';
         const summary = `Permission Override: ${userName} — ${changePhrases.join('; ')}`;
         await logAuditEvent({
           action_type: 'USER_OVERRIDE_UPDATED',
           category: 'GOVERNANCE',
           entity_type: 'user',
           entity_id: userId,
-          actor_id: caller.id,
-          actor_name: caller.name,
-          actor_email: caller.email,
-          actor_role: caller.role,
+          actor_id: actorId,
+          actor_name: actorName,
+          actor_email: actorEmail,
+          actor_role: actorRole,
           target_label: `Permission Override: ${userName}`,
           summary,
           old_values: oldValues,

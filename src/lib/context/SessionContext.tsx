@@ -6,6 +6,7 @@ import { UserRole, ALL_ROLES, VALID_ROLES } from '@/types/database';
 import { createClient } from '@/lib/supabase/client';
 import { DEFAULT_ROLE_PERMISSIONS, resolveEffectivePermissionForRoles } from '@/lib/services/systemSettingsService';
 import { getDefaultPortalForRoles, getEffectiveRoles, isDualDeanHod } from '@/lib/utils/roles';
+import { decodeSessionCookieJson } from '@/lib/auth/token';
 
 export interface SessionUser {
   id: string;
@@ -302,23 +303,17 @@ export function SessionProvider({
     const queryRole = params.get('role');
 
     // 2. Parse primary session cookie (real user)
-    const cookieMatch = document.cookie.match(/tius_session=([^;]+)/);
+    const cookieMatch = document.cookie.match(/(?:^|;\s*)tius_session=([^;]+)/);
     let parsedRealUser: any = null;
     if (cookieMatch) {
-      try {
-        const raw = cookieMatch[1];
-        const decoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
-        const session = JSON.parse(decoded);
-        if (session && typeof session === 'object' && !session.isSimulation && session.id && session.role) {
-          parsedRealUser = session;
-          setRealUser((prev) => ({
-            ...(prev || {}),
-            ...session,
-            isSimulation: false,
-          }));
-        }
-      } catch {
-        // ignore parse error
+      const session = decodeSessionCookieJson(cookieMatch[1]);
+      if (session && !session.isSimulation && session.id && session.role) {
+        parsedRealUser = session;
+        setRealUser((prev) => ({
+          ...(prev || {}),
+          ...(session as Partial<SessionUser>),
+          isSimulation: false,
+        } as SessionUser));
       }
     }
 
@@ -340,19 +335,13 @@ export function SessionProvider({
     }
 
     // 3. Parse simulation cookies (ONLY valid if real user is Super Admin)
-    const simCookieMatch = document.cookie.match(/tius_simulated_user=([^;]+)/);
-    const simRoleMatch = document.cookie.match(/simulated_role=([^;]+)/);
+    const simCookieMatch = document.cookie.match(/(?:^|;\s*)tius_simulated_user=([^;]+)/);
+    const simRoleMatch = document.cookie.match(/(?:^|;\s*)simulated_role=([^;]+)/);
     let parsedSimUser: SessionUser | null = null;
     if (simCookieMatch) {
-      try {
-        const raw = simCookieMatch[1];
-        const decoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
-        const sim = JSON.parse(decoded);
-        if (sim && typeof sim === 'object' && sim.id && sim.role) {
-          parsedSimUser = sim;
-        }
-      } catch {
-        // ignore parse error
+      const sim = decodeSessionCookieJson(simCookieMatch[1]);
+      if (sim && sim.id && sim.role) {
+        parsedSimUser = sim as unknown as SessionUser;
       }
     }
 
@@ -367,9 +356,14 @@ export function SessionProvider({
           setCustomPermissions(parsedSimUser.custom_permissions);
         }
       } else if (simRoleMatch) {
-        const r = simRoleMatch[1] as UserRole;
-        if (VALID_ROLES.has(r)) {
-          setRoleState(r);
+        try {
+          const rawSimRole = simRoleMatch[1];
+          const r = (rawSimRole.includes('%') ? decodeURIComponent(rawSimRole) : rawSimRole) as UserRole;
+          if (VALID_ROLES.has(r)) {
+            setRoleState(r);
+          }
+        } catch {
+          // ignore decode error
         }
       }
     } else {
@@ -771,11 +765,7 @@ export function SessionProvider({
       try {
         sessionStorage.removeItem(SESSION_CACHE_KEY);
       } catch {}
-      try {
-        const supabase = createClient();
-        supabase.auth.signOut();
-      } catch {}
-      window.location.replace('/login');
+      window.location.replace('/auth/signout');
     }
   };
 

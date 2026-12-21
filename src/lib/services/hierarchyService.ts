@@ -246,64 +246,17 @@ export async function updateFaculty(
       ? { name: updatesOrName, code: codeArg }
       : { ...updatesOrName };
 
-  // 1. Try server API route first for 100% reliable admin execution
-  try {
-    const res = await fetch('/api/admin/structure', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'UPDATE_FACULTY', id, updates }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && json.data) {
-        return json.data as Faculty;
-      }
-    }
-  } catch (apiErr) {
-    console.warn('[hierarchyService] /api/admin/structure failed, falling back to direct client:', apiErr);
+  // Strictly route through server API route (no direct client-side Supabase fallback)
+  const res = await fetch('/api/admin/structure', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'UPDATE_FACULTY', id, updates }),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.success || !json?.data) {
+    throw new Error(json?.error || `Failed to update faculty (HTTP ${res.status})`);
   }
-
-  // 2. Direct Supabase fallback
-  const supabase = createClient();
-  const { data: old } = await supabase.from('faculties').select('*').eq('id', id).maybeSingle();
-  const { data, error } = await supabase
-    .from('faculties')
-    .update(updates)
-    .eq('id', id)
-    .select('*, dean:users!faculties_dean_user_id_fkey(id, name, email, role, academic_title)')
-    .single();
-  if (error) throw error;
-
-  // Sync users.managed_faculty_id if dean_user_id changed
-  if (updates.dean_user_id !== undefined && updates.dean_user_id !== old?.dean_user_id) {
-    if (old?.dean_user_id) {
-      await supabase.from('users').update({ managed_faculty_id: null }).eq('id', old.dean_user_id).eq('managed_faculty_id', id);
-    }
-    if (updates.dean_user_id) {
-      await supabase.from('users').update({ managed_faculty_id: id }).eq('id', updates.dean_user_id);
-    }
-  }
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'faculty',
-      entity_id: id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: data.name,
-      summary: `Updated Faculty: ${old?.name || ''} → ${data.name}`,
-      old_values: old || {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Faculty;
+  return json.data as Faculty;
 }
 
 export async function updateDepartmentFaculty(
@@ -311,63 +264,22 @@ export async function updateDepartmentFaculty(
   facultyId: string,
   officialFacultyLabel?: string
 ) {
-  // 1. Try server API route first
-  try {
-    const res = await fetch('/api/admin/structure', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'UPDATE_DEPARTMENT_FACULTY',
-        deptId,
-        facultyId,
-        officialFacultyLabel,
-      }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && json.data) {
-        return json.data as Department;
-      }
-    }
-  } catch (apiErr) {
-    console.warn('[hierarchyService] /api/admin/structure fallback:', apiErr);
+  // Strictly route through server API route (no direct client-side Supabase fallback)
+  const res = await fetch('/api/admin/structure', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'UPDATE_DEPARTMENT_FACULTY',
+      deptId,
+      facultyId,
+      officialFacultyLabel,
+    }),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.success || !json?.data) {
+    throw new Error(json?.error || `Failed to update department faculty (HTTP ${res.status})`);
   }
-
-  // 2. Direct Supabase fallback
-  const supabase = createClient();
-  const { data: old } = await supabase.from('departments').select('*').eq('id', deptId).maybeSingle();
-  const updateObj: Record<string, any> = { faculty_id: facultyId };
-  if (officialFacultyLabel !== undefined) {
-    updateObj.official_faculty_label = officialFacultyLabel;
-  }
-  const { data, error } = await supabase
-    .from('departments')
-    .update(updateObj)
-    .eq('id', deptId)
-    .select()
-    .single();
-  if (error) throw error;
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'department',
-      entity_id: deptId,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: data.name,
-      summary: `Updated Department Jurisdiction: ${data.name} reassigned to Faculty ID ${facultyId}`,
-      old_values: old || {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Department;
+  return json.data as Department;
 }
 
 export async function updateDepartment(id: string, name: string, code?: string) {

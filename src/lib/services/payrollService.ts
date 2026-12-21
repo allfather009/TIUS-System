@@ -8,8 +8,8 @@ import {
 } from '@/types/payroll';
 import { getPayrollSettings, formatCycleDates } from './payrollSettingsService';
 import { getSystemSettings } from './systemSettingsService';
-import { getRateForTitle, getRateIqdForTitle } from './rateService';
-import { formatSplitCashPayout, getIqdPerUsd } from '@/lib/utils/currency';
+import { resolveCanonicalHourlyRateIqd } from './rateService';
+import { formatSplitCashPayout, getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
 import {
   formatPayrollCycleKey,
   getPriorCycleClassInfo,
@@ -200,35 +200,27 @@ export async function getPayrollDisbursalSummary(
         const deptName = matchedDept ? matchedDept.name : (ts.department || teacher.department?.name || (typeof teacher.department === 'string' ? teacher.department : '') || 'General Academic Department');
         const hours = Number(ts.hours) || 0;
         
-        // Dynamically pull the canonical hourly rate in IQD associated with staff title/role
-        const matchedRate = dbRates.find(
-          (r) =>
-            r.title &&
-            teacher.academic_title &&
-            r.title.toLowerCase().trim() === teacher.academic_title.toLowerCase().trim()
-        );
-        let rate = 0;
-        if (matchedRate && matchedRate.hourly_rate_iqd != null && Number(matchedRate.hourly_rate_iqd) > 0) {
-          rate = Number(matchedRate.hourly_rate_iqd);
-        } else if (matchedRate && Number(matchedRate.hourly_rate) > 1000) {
-          rate = Number(matchedRate.hourly_rate);
-        } else if (teacher.hourly_rate && Number(teacher.hourly_rate) > 1000) {
-          rate = Number(teacher.hourly_rate);
-        } else {
-          rate = getRateIqdForTitle(teacher.academic_title || teacher.role, dbRates as any);
-        }
-
-        // Historical Rate Locking: Prefer immutable snapshot locked_rate_iqd if present
-        let effectiveTsRate =
+        // Dynamically pull the canonical hourly rate in IQD associated with staff title/role,
+        // preferring immutable snapshot locked_rate_iqd if present
+        const rawLocked =
           ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
             ? Number(ts.locked_rate_iqd)
             : (ts as any).locked_hourly_rate != null && Number((ts as any).locked_hourly_rate) > 0
             ? Number((ts as any).locked_hourly_rate)
-            : rate;
+            : null;
+        const normalizedLockedRateIqd =
+          rawLocked != null
+            ? rawLocked <= 1000
+              ? Math.round(rawLocked * iqdPerUsd)
+              : Math.round(rawLocked)
+            : null;
 
-        if (effectiveTsRate > 0 && effectiveTsRate <= 1000) {
-          effectiveTsRate = Math.round(effectiveTsRate * iqdPerUsd);
-        }
+        const effectiveTsRate = resolveCanonicalHourlyRateIqd(
+          teacher,
+          dbRates,
+          sysSettings.exchange_rate,
+          normalizedLockedRateIqd
+        );
 
         const isFT = teacher.employment_type === 'FULL_TIME';
 
@@ -288,7 +280,7 @@ export async function getPayrollDisbursalSummary(
 
         const teacherRow = deptGroup.teacherRows.get(teacher.id)!;
         teacherRow.billedHours += hours;
-        teacherRow.calculatedGross += hours * effectiveTsRate;
+        teacherRow.calculatedGross += Math.round(hours * effectiveTsRate);
         teacherRow.approvedRate = effectiveTsRate;
         teacherRow.timesheetIds.push(ts.id);
         if (!teacherRow.submittedByName && submitterName) {
@@ -566,7 +558,7 @@ export async function markTimesheetsPaid(
     return { success: true };
   }
 
-  // 1. Try updating via /api/requests PATCH (server-side admin execution with audit log)
+  // Strictly route through /api/requests PATCH (enforces server RBAC, audit logging & immutability)
   try {
     const res = await fetch('/api/requests', {
       method: 'PATCH',
@@ -577,42 +569,23 @@ export async function markTimesheetsPaid(
       }),
     });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success) {
-        return { success: true };
-      }
-    } else {
-      const errData = await res.json().catch(() => null);
-      if (errData?.error) {
-        console.warn('API /api/requests returned error, trying direct update fallback:', errData.error);
-      }
-    }
-  } catch (apiErr) {
-    console.warn('Network or API /api/requests error, trying direct Supabase update:', apiErr);
-  }
-
-  // 2. Direct Supabase client update fallback
-  try {
-    const supabase = createClient();
-    const { error: updateError } = await supabase
-      .from('timesheets')
-      .update({
-        status: 'PAID',
-        updated_at: new Date().toISOString(),
-      })
-      .in('id', timesheetIds);
-
-    if (updateError) {
-      const errorMsg = updateError.message || updateError.details || JSON.stringify(updateError);
-      console.error('Error marking timesheets as PAID in Supabase:', errorMsg, updateError);
-      return { success: false, error: errorMsg };
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success) {
+      return { success: true };
     }
 
-    return { success: true };
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    console.error('Exception marking timesheets as PAID:', errorMsg);
+    const errorMsg =
+      data?.error ||
+      (res.status === 401
+        ? 'Authentication required to mark timesheets as PAID.'
+        : res.status === 403
+        ? 'Forbidden: Only Finance or Super Admin can mark timesheets as PAID.'
+        : `Failed to mark timesheets as PAID (HTTP ${res.status}).`);
+    return { success: false, error: errorMsg };
+  } catch (apiErr: unknown) {
+    const errorMsg =
+      apiErr instanceof Error ? apiErr.message : 'Network error calling /api/requests';
+    console.error('Error marking timesheets as PAID via /api/requests:', errorMsg);
     return { success: false, error: errorMsg };
   }
 }
@@ -656,10 +629,10 @@ export function exportPayrollToCSV(
   for (const dept of departments) {
     for (const row of dept.rows) {
       const displayRate = isUsd
-        ? (iqdPerUsd > 0 ? (row.approvedRate / iqdPerUsd).toFixed(2) : '0.00')
+        ? (iqdPerUsd > 0 ? roundUsd(row.approvedRate / iqdPerUsd).toFixed(2) : '0.00')
         : Math.round(row.approvedRate).toString();
       const displayGross = isUsd
-        ? (iqdPerUsd > 0 ? (row.calculatedGross / iqdPerUsd).toFixed(2) : '0.00')
+        ? (iqdPerUsd > 0 ? roundUsd(row.calculatedGross / iqdPerUsd).toFixed(2) : '0.00')
         : Math.round(row.calculatedGross).toString();
 
       const split = isUsd

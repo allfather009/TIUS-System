@@ -1,15 +1,25 @@
 import { createClient } from '@/lib/supabase/server';
 import { NextResponse, type NextRequest } from 'next/server';
+import {
+  AUTH_COOKIE_OPTIONS,
+  TIUS_AUTH_COOKIE,
+  TIUS_SESSION_COOKIE,
+  TIUS_SIM_ROLE_COOKIE,
+  TIUS_SIM_USER_COOKIE,
+  TIUS_SIM_USER_ID_COOKIE,
+} from '@/lib/auth/token';
 
 function clearAllAuthCookies(response: NextResponse) {
-  response.cookies.delete('tius_session');
-  response.cookies.delete('tius_simulated_user');
-  response.cookies.delete('simulated_role');
-  response.cookies.delete('simulated_user_id');
-  response.cookies.set('tius_session', '', { path: '/', maxAge: 0 });
-  response.cookies.set('tius_simulated_user', '', { path: '/', maxAge: 0 });
-  response.cookies.set('simulated_role', '', { path: '/', maxAge: 0 });
-  response.cookies.set('simulated_user_id', '', { path: '/', maxAge: 0 });
+  response.cookies.delete(TIUS_AUTH_COOKIE);
+  response.cookies.delete(TIUS_SESSION_COOKIE);
+  response.cookies.delete(TIUS_SIM_USER_COOKIE);
+  response.cookies.delete(TIUS_SIM_ROLE_COOKIE);
+  response.cookies.delete(TIUS_SIM_USER_ID_COOKIE);
+  response.cookies.set(TIUS_AUTH_COOKIE, '', { ...AUTH_COOKIE_OPTIONS, maxAge: 0 });
+  response.cookies.set(TIUS_SESSION_COOKIE, '', { path: '/', maxAge: 0 });
+  response.cookies.set(TIUS_SIM_USER_COOKIE, '', { path: '/', maxAge: 0 });
+  response.cookies.set(TIUS_SIM_ROLE_COOKIE, '', { path: '/', maxAge: 0 });
+  response.cookies.set(TIUS_SIM_USER_ID_COOKIE, '', { path: '/', maxAge: 0 });
 }
 
 export async function POST(request: NextRequest) {
@@ -37,4 +47,3 @@ export async function GET(request: NextRequest) {
   clearAllAuthCookies(response);
   return response;
 }
-

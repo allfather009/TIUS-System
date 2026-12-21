@@ -1,67 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { hasAnyRole, isHodUser } from '@/lib/utils/roles';
 import {
-  getTIUPayrollCycleForMonth,
+  hasEffectivePermission,
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+} from '@/lib/auth/session';
+import { resolveCanonicalHourlyRateIqd } from '@/lib/services/rateService';
+import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
+import {
+  formatPayrollCycleKey,
   getPreviousTIUPayrollCycle,
   getActiveTIUPayrollCycle,
+  normalizeToBaghdadDateOnly,
+  resolveEffectivePayrollCycleKey,
   TIUPayrollCycle,
 } from '@/lib/utils';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-
-const NO_CACHE_HEADERS = {
-  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  Pragma: 'no-cache',
-  Expires: '0',
-};
-
-interface CallerInfo {
-  id: string | null;
-  role: string;
-  name: string;
-  email: string | null;
-}
-
-function resolveCaller(req: Request): CallerInfo {
-  const cookieHeader = req.headers.get('cookie') || '';
-  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
-  if (simMatch) {
-    try {
-      const raw = simMatch[1];
-      const decoded = raw.includes('%') ? decodeURIComponent(raw.replace(/\+/g, ' ')) : raw.replace(/\+/g, ' ');
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name ? parsed.name.replace(/\+/g, ' ') : 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
-  if (realMatch) {
-    try {
-      const raw = realMatch[1];
-      const decoded = raw.includes('%') ? decodeURIComponent(raw.replace(/\+/g, ' ')) : raw.replace(/\+/g, ' ');
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name ? parsed.name.replace(/\+/g, ' ') : 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
-}
 
 function parseSessionHours(sessionType: string | null | undefined, totalHours: number): { theoretical: number; practical: number } {
   if (!sessionType) return { theoretical: totalHours, practical: 0 };
@@ -207,7 +163,36 @@ function computePeriodWeeks(
 
 export async function GET(request: NextRequest) {
   try {
-    const caller = resolveCaller(request);
+    const auth = await requireAuthenticatedSession(request);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const caller = session.user;
+
+    const isGlobalViewer =
+      caller.roles.some((r) =>
+        ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(r)
+      ) || hasEffectivePermission(session, 'can_view_all_departments');
+
+    const isAllowed =
+      isGlobalViewer ||
+      caller.roles.includes('HOD') ||
+      hasEffectivePermission(session, 'can_export_payroll') ||
+      hasEffectivePermission(session, 'can_view_reports');
+
+    if (!isAllowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Reports & Analytics requires administrative, coordinator, finance, or HoD access.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const searchParams = request.nextUrl.searchParams;
 
     const periodParam = (searchParams.get('period') || 'all').toLowerCase();
@@ -228,7 +213,10 @@ export async function GET(request: NextRequest) {
       { data: settingsRaw, error: settingsErr },
       { data: payrollRaw, error: payrollErr },
     ] = await Promise.all([
-      supabaseAdmin.from('timesheets').select('*').order('date', { ascending: false }),
+      supabaseAdmin
+        .from('timesheets')
+        .select('*, billing_cycle:billing_cycles(id, cycle_name, status, start_date, end_date)')
+        .order('date', { ascending: false }),
       supabaseAdmin.from('users').select('*'),
       supabaseAdmin.from('academic_rates').select('*'),
       supabaseAdmin.from('departments').select('*'),
@@ -247,18 +235,8 @@ export async function GET(request: NextRequest) {
     const rawExchangeRate = Number(settingsObj?.exchange_rate || 152000);
     const baseCurrency = String(settingsObj?.base_currency || 'IQD').toUpperCase();
 
-    // 100% Dynamic Exchange Rate from database:
-    // If exchange_rate is stored per $100 USD (e.g., 152,000 IQD per $100), iqdPerUsd = 1520 IQD/USD.
-    // If stored per $1 USD (e.g., 1520), iqdPer100Usd = 152,000.
-    let iqdPerUsd: number;
-    let iqdPer100Usd: number;
-    if (rawExchangeRate >= 10000) {
-      iqdPerUsd = rawExchangeRate / 100;
-      iqdPer100Usd = rawExchangeRate;
-    } else {
-      iqdPerUsd = rawExchangeRate > 0 ? rawExchangeRate : 1520;
-      iqdPer100Usd = iqdPerUsd * 100;
-    }
+    const iqdPerUsd = getIqdPerUsd(rawExchangeRate);
+    const iqdPer100Usd = rawExchangeRate >= 5000 ? rawExchangeRate : iqdPerUsd * 100;
 
     const payrollObj = Array.isArray(payrollRaw) ? payrollRaw[0] : payrollRaw;
     const activeCycleDefault = getActiveTIUPayrollCycle(new Date());
@@ -271,38 +249,43 @@ export async function GET(request: NextRequest) {
       cycleEnd = activeCycleDefault.endDate;
       cycleName = activeCycleDefault.label;
     }
-    const prevCycle = getPreviousTIUPayrollCycle(cycleStart);
+    const cleanCycleStart = normalizeToBaghdadDateOnly(cycleStart) || activeCycleDefault.startDate;
+    const cleanCycleEnd = normalizeToBaghdadDateOnly(cycleEnd) || activeCycleDefault.endDate;
+    const prevCycle = getPreviousTIUPayrollCycle(cleanCycleStart);
+    const activeCycleKey = formatPayrollCycleKey(cleanCycleStart, cleanCycleEnd);
+    const prevCycleKey = formatPayrollCycleKey(prevCycle.startDate, prevCycle.endDate);
 
-    // 2. Pre-build lookup maps
+    // 2. Pre-build canonical lookup maps
     const rateMap = new Map<string, { rateUSD: number; rateIQD: number; title: string }>();
     (ratesRaw || []).forEach((r) => {
       const titleKey = String(r.title || '').toLowerCase().trim();
-      const rateIQD = r.hourly_rate_iqd ? Number(r.hourly_rate_iqd) : (r.hourly_rate ? Math.round(Number(r.hourly_rate) * iqdPerUsd) : 0);
-      const rateUSD = Number(r.hourly_rate) || (rateIQD > 0 && iqdPerUsd > 0 ? Math.round((rateIQD / iqdPerUsd) * 100) / 100 : 0);
+      const rateIQD = resolveCanonicalHourlyRateIqd(
+        { academic_title: r.title },
+        [r],
+        rawExchangeRate
+      );
+      const rateUSD = iqdPerUsd > 0 ? roundUsd(rateIQD / iqdPerUsd) : 0;
       rateMap.set(titleKey, { rateUSD, rateIQD, title: r.title });
     });
 
     const userMap = new Map<string, any>();
     (usersRaw || []).forEach((u) => {
       const titleKey = String(u.academic_title || '').toLowerCase().trim();
-      let rateInfo = rateMap.get(titleKey);
-      if (!rateInfo && titleKey) {
-        for (const [k, v] of rateMap.entries()) {
-          if (titleKey.includes(k) || k.includes(titleKey)) {
-            rateInfo = v;
-            break;
-          }
-        }
-      }
-      const userHourlyRateUSD = Number(u.hourly_rate || 0);
-      const userHourlyRateIQD = rateInfo?.rateIQD || (userHourlyRateUSD ? Math.round(userHourlyRateUSD * iqdPerUsd) : 20000);
-      const resolvedRateUSD = rateInfo?.rateUSD || (userHourlyRateIQD > 0 && iqdPerUsd > 0 ? Math.round((userHourlyRateIQD / iqdPerUsd) * 100) / 100 : userHourlyRateUSD || 13.33);
+      const matchedTier = (ratesRaw || []).find(
+        (r) => r.title && r.title.toLowerCase().trim() === titleKey
+      );
+      const userHourlyRateIQD = resolveCanonicalHourlyRateIqd(
+        u,
+        ratesRaw || [],
+        rawExchangeRate
+      );
+      const resolvedRateUSD = iqdPerUsd > 0 ? roundUsd(userHourlyRateIQD / iqdPerUsd) : 0;
 
       userMap.set(u.id, {
         ...u,
         rateUSD: resolvedRateUSD,
         rateIQD: userHourlyRateIQD,
-        academicTitleResolved: rateInfo?.title || u.academic_title || 'Lecturer',
+        academicTitleResolved: matchedTier?.title || u.academic_title || 'Lecturer',
       });
     });
 
@@ -347,24 +330,26 @@ export async function GET(request: NextRequest) {
       }
     });
 
-    // 3. Role Scoping for HOD (supports dual Dean + HoD users as well)
-    const callerUser = caller.id ? userMap.get(caller.id) : null;
-    const isGlobalViewer =
-      ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(caller.role) ||
-      Boolean(callerUser && hasAnyRole(callerUser, ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT']));
-    const isHod = !isGlobalViewer && (caller.role === 'HOD' || Boolean(callerUser && isHodUser(callerUser)));
-    let allowedDeptIds = new Set<string>();
+    // 3. Role Scoping for HOD (supports dual Dean + HoD users as well, fail closed)
+    const isHod = !isGlobalViewer && caller.roles.includes('HOD');
+    const allowedDeptIds = new Set<string>(caller.managed_department_ids);
 
-    if (isHod && callerUser) {
-      if (Array.isArray(callerUser.managed_department_ids)) {
-        callerUser.managed_department_ids.forEach((id: string) => allowedDeptIds.add(id));
+    if (isHod && departmentParam && departmentParam.toLowerCase() !== 'all') {
+      const matchesAllowedDept = (departmentsRaw || []).some(
+        (d) =>
+          allowedDeptIds.has(d.id) &&
+          (d.id === departmentParam ||
+            String(d.name || '').toLowerCase().trim() === departmentParam.toLowerCase())
+      );
+      if (!matchesAllowedDept) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Forbidden: Requested department is outside your HoD scope.',
+          },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
       }
-      if (callerUser.department_id) {
-        allowedDeptIds.add(callerUser.department_id);
-      }
-      (departmentsRaw || []).forEach((d) => {
-        if (d.hod_id === caller.id) allowedDeptIds.add(d.id);
-      });
     }
 
     // Available departments list for dropdown
@@ -378,7 +363,7 @@ export async function GET(request: NextRequest) {
     ]);
 
     const availableDepartments = (departmentsRaw || [])
-      .filter((d) => !isHod || allowedDeptIds.size === 0 || allowedDeptIds.has(d.id))
+      .filter((d) => !isHod || allowedDeptIds.has(d.id))
       .map((d) => {
         const facName = facultyMap.get(d.faculty_id) || 'Faculty of Engineering';
         const isAcademic = facName !== 'Administrative Affairs' && !NON_ACADEMIC_NAMES.has(d.name);
@@ -429,8 +414,8 @@ export async function GET(request: NextRequest) {
       const deptId = targetDept?.id || t.department_id || '';
       const deptName = targetDept?.name || t.department || 'General Academic';
 
-      // A. HOD scoping
-      if (isHod && allowedDeptIds.size > 0 && !allowedDeptIds.has(deptId)) {
+      // A. HOD scoping (fail closed even when allowedDeptIds.size === 0)
+      if (isHod && !allowedDeptIds.has(deptId)) {
         return false;
       }
 
@@ -441,15 +426,29 @@ export async function GET(request: NextRequest) {
         if (!matchesId && !matchesName) return false;
       }
 
-      // C. Period filter (Strict TIU Institutional Calendar Rules)
-      const tDate = t.date || (t.created_at ? t.created_at.split('T')[0] : '');
+      // C. Period filter (Strict TIU Institutional Calendar & Archive Sealing Rules)
+      const tDate = normalizeToBaghdadDateOnly(t.date || t.created_at) || '';
       const s = String(t.status || '').toUpperCase();
+      const isSettled = s === 'APPROVED' || s === 'PAID';
+      const effectiveCycleKey = resolveEffectivePayrollCycleKey(t);
+
       if (periodParam === 'active_cycle') {
-        const inCycle = tDate >= cycleStart && tDate <= cycleEnd && s !== 'PAID';
-        if (!inCycle) return false;
+        if (isSettled) {
+          if (!activeCycleKey || effectiveCycleKey !== activeCycleKey) return false;
+        } else {
+          const matchesActiveKey = Boolean(activeCycleKey && effectiveCycleKey === activeCycleKey);
+          const matchesUnstampedDate =
+            !t.payroll_cycle && tDate >= cleanCycleStart && tDate <= cleanCycleEnd;
+          if (!matchesActiveKey && !matchesUnstampedDate) return false;
+        }
       } else if (periodParam === 'previous_month' || periodParam === 'previous_cycle') {
-        const inPrevCycle = tDate >= prevCycle.startDate && tDate <= prevCycle.endDate;
-        if (!inPrevCycle) return false;
+        if (isSettled) {
+          if (!prevCycleKey || effectiveCycleKey !== prevCycleKey) return false;
+        } else {
+          const matchesUnstampedPrev =
+            !t.payroll_cycle && tDate >= prevCycle.startDate && tDate <= prevCycle.endDate;
+          if (!matchesUnstampedPrev) return false;
+        }
       } else if (periodParam === 'this_month') {
         if (!tDate.startsWith(currentYearMonth)) return false;
       } else if (periodParam === 'last_30_days') {
@@ -480,8 +479,8 @@ export async function GET(request: NextRequest) {
     // 5. Compute Summary KPIs & Aggregated Breakdowns
     const periodWeeks = computePeriodWeeks(
       periodParam,
-      cycleStart,
-      cycleEnd,
+      cleanCycleStart,
+      cleanCycleEnd,
       prevCycle,
       filteredTimesheets
     );
@@ -503,10 +502,14 @@ export async function GET(request: NextRequest) {
     const teacherAggs = new Map<string, any>();
     const courseAggs = new Map<string, any>();
 
-    // Initialize all ranks from academic_rates
+    // Initialize all ranks from academic_rates using canonical IQD/USD math
     (ratesRaw || []).forEach((r) => {
-      const rateIQD = r.hourly_rate_iqd ? Number(r.hourly_rate_iqd) : Math.round(Number(r.hourly_rate) * iqdPerUsd);
-      const rateUSD = Number(r.hourly_rate) || (rateIQD > 0 && iqdPerUsd > 0 ? Math.round((rateIQD / iqdPerUsd) * 100) / 100 : 0);
+      const rateIQD = resolveCanonicalHourlyRateIqd(
+        { academic_title: r.title },
+        [r],
+        rawExchangeRate
+      );
+      const rateUSD = iqdPerUsd > 0 ? roundUsd(rateIQD / iqdPerUsd) : 0;
       rankAggs.set(r.title, {
         academicTitle: r.title,
         hourlyRateIQD: rateIQD,
@@ -524,7 +527,7 @@ export async function GET(request: NextRequest) {
       const s = String(t.status || '').toUpperCase();
       if (s === 'PAID') statusCounts.paid++;
       else if (s === 'APPROVED') statusCounts.approved++;
-      else if (s === 'REJECTED' || s === 'REJECTED_BY_DEAN') statusCounts.rejected++;
+      else if (s.startsWith('REJECTED')) statusCounts.rejected++;
       else if (s === 'EXPIRED') statusCounts.expired++;
       else statusCounts.pending++;
 
@@ -534,15 +537,21 @@ export async function GET(request: NextRequest) {
       const hours = Number(t.hours || 0);
       const { theoretical, practical } = parseSessionHours(t.session_type, hours);
       const teacher = userMap.get(t.teacher_id);
-      const lockedRate = t.locked_rate_iqd != null && Number(t.locked_rate_iqd) > 0 ? Number(t.locked_rate_iqd) : null;
-      const rateIQD = lockedRate ?? teacher?.rateIQD ?? 17000;
-      const lockedEx = t.locked_exchange_rate != null && Number(t.locked_exchange_rate) > 0 ? Number(t.locked_exchange_rate) : null;
-      const effectiveIqdPerUsd = lockedEx ?? iqdPerUsd;
-      const rateUSD = lockedRate && lockedEx
-        ? Math.round((lockedRate / lockedEx) * 100) / 100
-        : (rateIQD > 0 && effectiveIqdPerUsd > 0 ? Math.round((rateIQD / effectiveIqdPerUsd) * 100) / 100 : 11.33);
-      const costIQD = isApprovedOrPaid ? hours * rateIQD : 0;
-      const costUSD = isApprovedOrPaid && effectiveIqdPerUsd > 0 ? costIQD / effectiveIqdPerUsd : 0;
+      const rateIQD = resolveCanonicalHourlyRateIqd(
+        teacher,
+        ratesRaw || [],
+        rawExchangeRate,
+        t.locked_rate_iqd
+      );
+      const lockedExRaw =
+        t.locked_exchange_rate != null && Number(t.locked_exchange_rate) > 0
+          ? Number(t.locked_exchange_rate)
+          : null;
+      const effectiveIqdPerUsd = lockedExRaw ? getIqdPerUsd(lockedExRaw) : iqdPerUsd;
+      const rateUSD = effectiveIqdPerUsd > 0 ? roundUsd(rateIQD / effectiveIqdPerUsd) : 0;
+      const costIQD = isApprovedOrPaid ? Math.round(hours * rateIQD) : 0;
+      const costUSD =
+        isApprovedOrPaid && effectiveIqdPerUsd > 0 ? roundUsd(costIQD / effectiveIqdPerUsd) : 0;
 
       if (isApprovedOrPaid) {
         totalApprovedHours += hours;
@@ -729,7 +738,7 @@ export async function GET(request: NextRequest) {
     const byDepartment = Array.from(deptAggs.values())
       .map((d) => ({
         ...d,
-        totalCostUSD: iqdPerUsd > 0 ? Math.round((d.totalCostIQD / iqdPerUsd) * 100) / 100 : 0,
+        totalCostUSD: iqdPerUsd > 0 ? roundUsd(d.totalCostIQD / iqdPerUsd) : 0,
         teacherCount: d.teacherSet.size,
         teacherSet: undefined,
         budgetSharePercent: totalCostIQD > 0 ? Math.round((d.totalCostIQD / totalCostIQD) * 1000) / 10 : 0,
@@ -739,8 +748,8 @@ export async function GET(request: NextRequest) {
     const byAcademicRank = Array.from(rankAggs.values())
       .map((r) => ({
         ...r,
-        hourlyRateUSD: iqdPerUsd > 0 ? Math.round((r.hourlyRateIQD / iqdPerUsd) * 100) / 100 : r.hourlyRateUSD,
-        totalCostUSD: iqdPerUsd > 0 ? Math.round((r.totalCostIQD / iqdPerUsd) * 100) / 100 : 0,
+        hourlyRateUSD: iqdPerUsd > 0 ? roundUsd(r.hourlyRateIQD / iqdPerUsd) : r.hourlyRateUSD,
+        totalCostUSD: iqdPerUsd > 0 ? roundUsd(r.totalCostIQD / iqdPerUsd) : 0,
         teacherCount: r.teacherSet.size,
         teacherSet: undefined,
         sharePercent: totalCostIQD > 0 ? Math.round((r.totalCostIQD / totalCostIQD) * 1000) / 10 : 0,
@@ -781,7 +790,7 @@ export async function GET(request: NextRequest) {
         return {
           ...t,
           approvedHours: Math.round(t.approvedHours * 10) / 10,
-          totalEarnedUSD: iqdPerUsd > 0 ? Math.round((t.totalEarnedIQD / iqdPerUsd) * 100) / 100 : 0,
+          totalEarnedUSD: iqdPerUsd > 0 ? roundUsd(t.totalEarnedIQD / iqdPerUsd) : 0,
           totalOverCapHours: Math.round(totalOverCapHours * 10) / 10,
           overCapWeeksCount,
           weeklyBreakdown: finalizedWeeks,
@@ -792,7 +801,7 @@ export async function GET(request: NextRequest) {
     const byCourse = Array.from(courseAggs.values())
       .map((c) => ({
         ...c,
-        totalCostUSD: iqdPerUsd > 0 ? Math.round((c.totalCostIQD / iqdPerUsd) * 100) / 100 : 0,
+        totalCostUSD: iqdPerUsd > 0 ? roundUsd(c.totalCostIQD / iqdPerUsd) : 0,
       }))
       .sort((a, b) => b.totalCostIQD - a.totalCostIQD);
 
@@ -821,11 +830,11 @@ export async function GET(request: NextRequest) {
       theoreticalHours: Math.round(theoreticalHours * 10) / 10,
       practicalHours: Math.round(practicalHours * 10) / 10,
       totalCostIQD,
-      totalCostUSD: iqdPerUsd > 0 ? Math.round((totalCostIQD / iqdPerUsd) * 100) / 100 : 0,
+      totalCostUSD: iqdPerUsd > 0 ? roundUsd(totalCostIQD / iqdPerUsd) : 0,
       paidCostIQD,
       unpaidApprovedCostIQD,
-      paidCostUSD: iqdPerUsd > 0 ? Math.round((paidCostIQD / iqdPerUsd) * 100) / 100 : 0,
-      unpaidApprovedCostUSD: iqdPerUsd > 0 ? Math.round((unpaidApprovedCostIQD / iqdPerUsd) * 100) / 100 : 0,
+      paidCostUSD: iqdPerUsd > 0 ? roundUsd(paidCostIQD / iqdPerUsd) : 0,
+      unpaidApprovedCostUSD: iqdPerUsd > 0 ? roundUsd(unpaidApprovedCostIQD / iqdPerUsd) : 0,
       exchangeRatePerUSD: iqdPerUsd,
       exchangeRateRaw: iqdPer100Usd,
       iqdPerUsd,
@@ -862,8 +871,8 @@ export async function GET(request: NextRequest) {
           periodInfo: {
             selectedPeriod: periodParam,
             cycleName,
-            cycleStartDate: cycleStart,
-            cycleEndDate: cycleEnd,
+            cycleStartDate: cleanCycleStart,
+            cycleEndDate: cleanCycleEnd,
             previousCycleLabel: prevCycle.label,
             previousCycleStart: prevCycle.startDate,
             previousCycleEnd: prevCycle.endDate,

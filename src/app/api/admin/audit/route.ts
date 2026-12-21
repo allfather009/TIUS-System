@@ -2,18 +2,35 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { AuditCategory, AuditKpiMetrics, AuditLog } from '@/types/database';
 import { categorizeAction, logAuditEvent } from '@/lib/services/serverAuditService';
+import {
+  hasEffectivePermission,
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+} from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const NO_CACHE_HEADERS = {
-  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  Pragma: 'no-cache',
-  Expires: '0',
-};
-
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(request);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const isAuthorized =
+      session.user.roles.includes('SUPER_ADMIN') ||
+      session.user.roles.includes('IT_ADMIN') ||
+      hasEffectivePermission(session, 'can_audit_logs');
+
+    if (!isAuthorized) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: Audit log access requires administrator or audit permission.' },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const supabaseAdmin = createAdminClient();
     const searchParams = request.nextUrl.searchParams;
 
@@ -191,6 +208,12 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(request);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
     const body = await request.json();
 
     const {
@@ -199,10 +222,6 @@ export async function POST(request: NextRequest) {
       category,
       entity_type,
       entity_id,
-      actor_id,
-      actor_name,
-      actor_email,
-      actor_role,
       target_label,
       summary,
       old_values,
@@ -213,9 +232,9 @@ export async function POST(request: NextRequest) {
     const resolvedAction = action_type || action;
     const resolvedSummary = summary || details?.change_summary || `${resolvedAction} on ${entity_type}`;
 
-    if (!entity_type || !entity_id || !resolvedAction || !actor_name) {
+    if (!entity_type || !entity_id || !resolvedAction) {
       return NextResponse.json(
-        { success: false, error: 'Missing required audit log parameters (entity_type, entity_id, action, actor_name)' },
+        { success: false, error: 'Missing required audit log parameters (entity_type, entity_id, action)' },
         { status: 400, headers: NO_CACHE_HEADERS }
       );
     }
@@ -225,10 +244,10 @@ export async function POST(request: NextRequest) {
       category,
       entity_type,
       entity_id,
-      actor_id: actor_id || null,
-      actor_name,
-      actor_email: actor_email || null,
-      actor_role: actor_role || 'SUPER_ADMIN',
+      actor_id: session.user.id,
+      actor_name: session.user.name,
+      actor_email: session.user.email || null,
+      actor_role: session.user.role,
       target_label: target_label || details?.target_name || null,
       summary: resolvedSummary,
       old_values: old_values || details?.old_values || {},

@@ -2,29 +2,26 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
 import { AcademicRate } from '@/types/database';
+import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
+import {
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+  VerifiedServerSession,
+} from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 
-interface SessionData {
-  id?: string;
-  name?: string;
-  email?: string;
-  role?: string;
+function canManageAcademicRates(session: VerifiedServerSession): boolean {
+  const roles = session.user.roles as string[];
+  return (
+    roles.includes('ACCOUNTANT') ||
+    roles.includes('FINANCE') ||
+    roles.includes('SUPER_ADMIN') ||
+    session.user.custom_permissions?.can_manage_rates === true
+  );
 }
 
-function parseSessionCookie(req: NextRequest): SessionData | null {
-  const cookie = req.cookies.get('tius_session')?.value;
-  if (!cookie) return null;
-  try {
-    const decoded = cookie.includes('%') ? decodeURIComponent(cookie) : cookie;
-    return JSON.parse(decoded);
-  } catch {
-    return null;
-  }
-}
-
-// Helper to get exchange rate multiplier (default 1500 IQD per $1 USD)
-async function getExchangeMultiplier(supabaseAdmin: ReturnType<typeof createAdminClient>): Promise<number> {
+async function fetchIqdPerUsd(supabaseAdmin: ReturnType<typeof createAdminClient>): Promise<number> {
   try {
     const { data: setting } = await supabaseAdmin
       .from('system_settings')
@@ -32,17 +29,19 @@ async function getExchangeMultiplier(supabaseAdmin: ReturnType<typeof createAdmi
       .eq('id', 1)
       .maybeSingle();
 
-    if (setting && setting.exchange_rate) {
-      return Number(setting.exchange_rate) / 100;
-    }
+    return getIqdPerUsd(setting?.exchange_rate);
   } catch {
-    // fallback
+    return getIqdPerUsd(null);
   }
-  return 1500;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
     const supabaseAdmin = createAdminClient();
     const { data, error } = await supabaseAdmin
       .from('academic_rates')
@@ -50,39 +49,68 @@ export async function GET() {
       .order('hourly_rate', { ascending: false });
 
     if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+      return NextResponse.json(
+        { success: false, error: error.message },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const rates: AcademicRate[] = (data || []).map((r) => ({
       id: String(r.id),
       title: String(r.title),
       hourly_rate: Number(r.hourly_rate),
-      hourly_rate_iqd: r.hourly_rate_iqd !== null && r.hourly_rate_iqd !== undefined ? Number(r.hourly_rate_iqd) : null,
-      is_active: r.is_active !== undefined && r.is_active !== null ? Boolean(r.is_active) : true,
+      hourly_rate_iqd:
+        r.hourly_rate_iqd !== null && r.hourly_rate_iqd !== undefined
+          ? Number(r.hourly_rate_iqd)
+          : null,
+      is_active:
+        r.is_active !== undefined && r.is_active !== null ? Boolean(r.is_active) : true,
       created_at: r.created_at ? String(r.created_at) : undefined,
       updated_at: r.updated_at ? String(r.updated_at) : undefined,
     }));
 
-    return NextResponse.json({ success: true, data: rates });
+    return NextResponse.json({ success: true, data: rates }, { headers: NO_CACHE_HEADERS });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal Server Error';
-    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: msg },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const supabaseAdmin = createAdminClient();
-    const body = await req.json();
-    const session = parseSessionCookie(req);
-    const actor = body.actor || session || { name: 'Super Admin', role: 'SUPER_ADMIN' };
-
-    const { title, is_active = true } = body;
-    if (!title || typeof title !== 'string') {
-      return NextResponse.json({ success: false, error: 'Title is required' }, { status: 400 });
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
     }
 
-    const multiplier = await getExchangeMultiplier(supabaseAdmin);
+    const { session } = auth;
+    const canManageRates = canManageAcademicRates(session);
+
+    if (!canManageRates) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Finance / Accountant or Super Admin can modify academic rates.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const supabaseAdmin = createAdminClient();
+    const body = await req.json();
+
+    const { title, is_active = true } = body;
+    if (!title || typeof title !== 'string' || !title.trim()) {
+      return NextResponse.json(
+        { success: false, error: 'Title is required' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const multiplier = await fetchIqdPerUsd(supabaseAdmin);
 
     let hourlyRateUsd = 0;
     let hourlyRateIqd = 0;
@@ -94,7 +122,10 @@ export async function POST(req: NextRequest) {
       hourlyRateUsd = Number(body.hourly_rate);
       hourlyRateIqd = Math.round(hourlyRateUsd * multiplier);
     } else {
-      return NextResponse.json({ success: false, error: 'Hourly rate is required' }, { status: 400 });
+      return NextResponse.json(
+        { success: false, error: 'Hourly rate is required' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const now = new Date().toISOString();
@@ -112,7 +143,10 @@ export async function POST(req: NextRequest) {
       .maybeSingle();
 
     if (error || !data) {
-      return NextResponse.json({ success: false, error: error?.message || 'Failed to create rate' }, { status: 500 });
+      return NextResponse.json(
+        { success: false, error: error?.message || 'Failed to create rate' },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const createdRate: AcademicRate = {
@@ -125,17 +159,16 @@ export async function POST(req: NextRequest) {
       updated_at: String(data.updated_at),
     };
 
-    // Clean audit values without floating-point artifacts
-    const cleanUsd = Math.round(hourlyRateUsd * 100) / 100;
+    const cleanUsd = roundUsd(hourlyRateUsd);
     await logAuditEvent({
       action_type: 'RATE_CREATED',
       category: 'FINANCE',
       entity_type: 'academic_rate',
       entity_id: createdRate.id,
-      actor_id: actor.id || null,
-      actor_name: actor.name || 'Super Admin',
-      actor_email: actor.email || null,
-      actor_role: actor.role || 'SUPER_ADMIN',
+      actor_id: session.user.id,
+      actor_name: session.user.name,
+      actor_email: session.user.email || null,
+      actor_role: session.user.role,
       target_label: createdRate.title,
       summary: `Created Academic Rate for ${createdRate.title}: ${hourlyRateIqd.toLocaleString()} IQD/hr ($${cleanUsd.toFixed(2)}/hr)`,
       old_values: {},
@@ -147,23 +180,48 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return NextResponse.json({ success: true, rate: createdRate }, { status: 201 });
+    return NextResponse.json(
+      { success: true, rate: createdRate },
+      { status: 201, headers: NO_CACHE_HEADERS }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal Server Error';
-    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: msg },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 }
 
 export async function PATCH(req: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const canManageRates = canManageAcademicRates(session);
+
+    if (!canManageRates) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Finance / Accountant or Super Admin can modify academic rates.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const supabaseAdmin = createAdminClient();
     const body = await req.json();
-    const session = parseSessionCookie(req);
-    const actor = body.actor || session || { name: 'Super Admin', role: 'SUPER_ADMIN' };
 
     const { id } = body;
     if (!id) {
-      return NextResponse.json({ success: false, error: 'Rate ID is required' }, { status: 400 });
+      return NextResponse.json(
+        { success: false, error: 'Rate ID is required' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
     }
 
     // 1. Fetch current row before updating
@@ -174,16 +232,19 @@ export async function PATCH(req: NextRequest) {
       .maybeSingle();
 
     if (fetchErr || !oldRate) {
-      return NextResponse.json({ success: false, error: 'Rate tier not found' }, { status: 404 });
+      return NextResponse.json(
+        { success: false, error: 'Rate tier not found' },
+        { status: 404, headers: NO_CACHE_HEADERS }
+      );
     }
 
-    const multiplier = await getExchangeMultiplier(supabaseAdmin);
+    const multiplier = await fetchIqdPerUsd(supabaseAdmin);
 
-    // Compute previous numbers cleanly
     const prevUsd = Number(oldRate.hourly_rate);
-    const prevIqd = oldRate.hourly_rate_iqd !== null && oldRate.hourly_rate_iqd !== undefined
-      ? Math.round(Number(oldRate.hourly_rate_iqd))
-      : Math.round(prevUsd * multiplier);
+    const prevIqd =
+      oldRate.hourly_rate_iqd !== null && oldRate.hourly_rate_iqd !== undefined
+        ? Math.round(Number(oldRate.hourly_rate_iqd))
+        : Math.round(prevUsd * multiplier);
 
     const now = new Date().toISOString();
     const updatePayload: Record<string, unknown> = {
@@ -224,7 +285,10 @@ export async function PATCH(req: NextRequest) {
       .maybeSingle();
 
     if (updateErr || !updatedData) {
-      return NextResponse.json({ success: false, error: updateErr?.message || 'Failed to update rate' }, { status: 500 });
+      return NextResponse.json(
+        { success: false, error: updateErr?.message || 'Failed to update rate' },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const updatedRate: AcademicRate = {
@@ -239,8 +303,8 @@ export async function PATCH(req: NextRequest) {
 
     // 3. Build clean diff and summary for audit logging
     const title = updatedRate.title || oldRate.title;
-    const cleanPrevUsd = Math.round(prevUsd * 100) / 100;
-    const cleanNextUsd = Math.round(nextUsd * 100) / 100;
+    const cleanPrevUsd = roundUsd(prevUsd);
+    const cleanNextUsd = roundUsd(nextUsd);
 
     let summary = '';
     const oldValues: Record<string, unknown> = {};
@@ -270,32 +334,58 @@ export async function PATCH(req: NextRequest) {
       category: 'FINANCE',
       entity_type: 'academic_rate',
       entity_id: id,
-      actor_id: actor.id || null,
-      actor_name: actor.name || 'Super Admin',
-      actor_email: actor.email || null,
-      actor_role: actor.role || 'SUPER_ADMIN',
+      actor_id: session.user.id,
+      actor_name: session.user.name,
+      actor_email: session.user.email || null,
+      actor_role: session.user.role,
       target_label: title,
       summary,
       old_values: oldValues,
       new_values: newValues,
     });
 
-    return NextResponse.json({ success: true, rate: updatedRate });
+    return NextResponse.json(
+      { success: true, rate: updatedRate },
+      { headers: NO_CACHE_HEADERS }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal Server Error';
-    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: msg },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 }
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const canManageRates = canManageAcademicRates(session);
+
+    if (!canManageRates) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Finance / Accountant or Super Admin can modify academic rates.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const supabaseAdmin = createAdminClient();
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
-    const session = parseSessionCookie(req);
 
     if (!id) {
-      return NextResponse.json({ success: false, error: 'ID is required' }, { status: 400 });
+      return NextResponse.json(
+        { success: false, error: 'ID is required' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const { data: oldRate } = await supabaseAdmin
@@ -305,7 +395,10 @@ export async function DELETE(req: NextRequest) {
       .maybeSingle();
 
     if (!oldRate) {
-      return NextResponse.json({ success: false, error: 'Rate tier not found' }, { status: 404 });
+      return NextResponse.json(
+        { success: false, error: 'Rate tier not found' },
+        { status: 404, headers: NO_CACHE_HEADERS }
+      );
     }
 
     const { error } = await supabaseAdmin
@@ -314,22 +407,27 @@ export async function DELETE(req: NextRequest) {
       .eq('id', id);
 
     if (error) {
-      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+      return NextResponse.json(
+        { success: false, error: error.message },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
     }
 
-    const multiplier = await getExchangeMultiplier(supabaseAdmin);
-    const iqdVal = oldRate.hourly_rate_iqd ? Math.round(Number(oldRate.hourly_rate_iqd)) : Math.round(Number(oldRate.hourly_rate) * multiplier);
-    const usdVal = Math.round(Number(oldRate.hourly_rate) * 100) / 100;
+    const multiplier = await fetchIqdPerUsd(supabaseAdmin);
+    const iqdVal = oldRate.hourly_rate_iqd
+      ? Math.round(Number(oldRate.hourly_rate_iqd))
+      : Math.round(Number(oldRate.hourly_rate) * multiplier);
+    const usdVal = roundUsd(Number(oldRate.hourly_rate));
 
     await logAuditEvent({
       action_type: 'RATE_DELETED',
       category: 'FINANCE',
       entity_type: 'academic_rate',
       entity_id: id,
-      actor_id: session?.id || null,
-      actor_name: session?.name || 'Super Admin',
-      actor_email: session?.email || null,
-      actor_role: session?.role || 'SUPER_ADMIN',
+      actor_id: session.user.id,
+      actor_name: session.user.name,
+      actor_email: session.user.email || null,
+      actor_role: session.user.role,
       target_label: oldRate.title,
       summary: `Deleted Academic Rate for ${oldRate.title} (${iqdVal.toLocaleString()} IQD/hr)`,
       old_values: {
@@ -340,10 +438,13 @@ export async function DELETE(req: NextRequest) {
       new_values: {},
     });
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true }, { headers: NO_CACHE_HEADERS });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Internal Server Error';
-    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: msg },
+      { status: 500, headers: NO_CACHE_HEADERS }
+    );
   }
 }
 

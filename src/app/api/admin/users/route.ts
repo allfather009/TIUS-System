@@ -7,55 +7,43 @@ import {
   resolveCanonicalPrimaryRole,
 } from '@/lib/utils/roles';
 import { UserRole } from '@/types/database';
+import {
+  hasEffectivePermission,
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+} from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const NO_CACHE_HEADERS = {
-  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  Pragma: 'no-cache',
-  Expires: '0',
-};
-
-function resolveCaller(req: NextRequest) {
-  const cookieHeader = req.headers.get('cookie') || '';
-  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
-  if (simMatch) {
-    try {
-      const decoded = simMatch[1].includes('%') ? decodeURIComponent(simMatch[1]) : simMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
-  if (realMatch) {
-    try {
-      const decoded = realMatch[1].includes('%') ? decodeURIComponent(realMatch[1]) : realMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
-}
-
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const isGlobalViewer =
+      session.user.roles.some((r) =>
+        ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(r)
+      ) ||
+      hasEffectivePermission(session, 'can_manage_roles') ||
+      hasEffectivePermission(session, 'can_manage_structure') ||
+      hasEffectivePermission(session, 'can_view_all_departments');
+
+    const isHod = !isGlobalViewer && session.user.roles.includes('HOD');
+
+    if (!isGlobalViewer && !isHod) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Insufficient permissions to view the staff directory.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const admin = createAdminClient();
     const [{ data, error }, { data: faculties }, { data: deptHeads }] = await Promise.all([
       admin.from('users').select('*, department:departments(*)').order('name'),
@@ -100,7 +88,28 @@ export async function GET() {
       };
     });
 
-    return NextResponse.json({ success: true, data: enriched }, { headers: NO_CACHE_HEADERS });
+    const allowedDeptIds = new Set<string>(session.user.managed_department_ids);
+    const resultUsers = isHod
+      ? enriched.filter((u: any) => {
+          if (allowedDeptIds.size === 0) return false;
+          if (u.department_id && allowedDeptIds.has(u.department_id)) return true;
+          if (
+            Array.isArray(u.department_ids) &&
+            u.department_ids.some((dId: string) => allowedDeptIds.has(dId))
+          ) {
+            return true;
+          }
+          if (
+            Array.isArray(u.managed_department_ids) &&
+            u.managed_department_ids.some((dId: string) => allowedDeptIds.has(dId))
+          ) {
+            return true;
+          }
+          return false;
+        })
+      : enriched;
+
+    return NextResponse.json({ success: true, data: resultUsers }, { headers: NO_CACHE_HEADERS });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ success: false, error: msg }, { status: 500, headers: NO_CACHE_HEADERS });
@@ -109,6 +118,27 @@ export async function GET() {
 
 export async function PATCH(req: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const canManageUsers =
+      session.user.roles.includes('SUPER_ADMIN') ||
+      session.user.roles.includes('IT_ADMIN') ||
+      hasEffectivePermission(session, 'can_manage_roles');
+
+    if (!canManageUsers) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Super Admin, IT Admin, or authorized role managers can update users.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const body = await req.json();
     const {
       userId,
@@ -134,7 +164,8 @@ export async function PATCH(req: NextRequest) {
     }
 
     const admin = createAdminClient();
-    const caller = resolveCaller(req);
+    const caller = session.user;
+    const callerIsSuperAdmin = caller.roles.includes('SUPER_ADMIN');
 
     // 1. Fetch current row before updating (old_values)
     const { data: oldUser, error: fetchErr } = await admin
@@ -150,11 +181,33 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    // Protect SUPER_ADMIN accounts from non-SUPER_ADMIN modifications
+    const targetEffectiveRoles = getEffectiveRoles(oldUser);
+    if (targetEffectiveRoles.includes('SUPER_ADMIN') && !callerIsSuperAdmin) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Super Admin can modify a Super Admin account.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     // Resolve normalized roles array + canonical primary role
     const normalizedRoles: UserRole[] =
       roles !== undefined || role !== undefined
         ? normalizeRolesArray(role || oldUser.role, roles)
         : getEffectiveRoles(oldUser);
+
+    if (normalizedRoles.includes('SUPER_ADMIN') && !callerIsSuperAdmin) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Super Admin can assign the SUPER_ADMIN role.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
 
     const canonicalRole = resolveCanonicalPrimaryRole(normalizedRoles);
     const hasHod = normalizedRoles.includes('HOD');

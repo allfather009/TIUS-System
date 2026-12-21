@@ -3,52 +3,14 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
 import { getEffectiveRoles, resolveCanonicalPrimaryRole } from '@/lib/utils/roles';
 import { UserRole } from '@/types/database';
+import {
+  hasEffectivePermission,
+  NO_CACHE_HEADERS,
+  requireAuthenticatedSession,
+} from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-
-const NO_CACHE_HEADERS = {
-  'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-  Pragma: 'no-cache',
-  Expires: '0',
-};
-
-function resolveCaller(req: NextRequest) {
-  const cookieHeader = req.headers.get('cookie') || '';
-  const simMatch = cookieHeader.match(/tius_simulated_user=([^;]+)/);
-  if (simMatch) {
-    try {
-      const decoded = simMatch[1].includes('%') ? decodeURIComponent(simMatch[1]) : simMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  const realMatch = cookieHeader.match(/tius_session=([^;]+)/);
-  if (realMatch) {
-    try {
-      const decoded = realMatch[1].includes('%') ? decodeURIComponent(realMatch[1]) : realMatch[1];
-      const parsed = JSON.parse(decoded);
-      if (parsed && typeof parsed === 'object') {
-        return {
-          id: parsed.id || null,
-          role: parsed.role || 'SUPER_ADMIN',
-          name: parsed.name || 'System Admin',
-          email: parsed.email || null,
-        };
-      }
-    } catch {}
-  }
-
-  return { id: null, role: 'SUPER_ADMIN', name: 'System Administrator', email: null };
-}
 
 /**
  * Helper to add/remove 'DEAN' role for a user when faculty deanship changes,
@@ -108,10 +70,48 @@ async function syncUserDeanAssignment(
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    const isGlobalStructureAdmin = session.user.roles.some((r) =>
+      ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR'].includes(r)
+    );
+    const hasStructurePermission =
+      isGlobalStructureAdmin || hasEffectivePermission(session, 'can_manage_structure');
+
+    if (!hasStructurePermission) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Insufficient permissions to manage academic structure.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const admin = createAdminClient();
-    const caller = resolveCaller(req);
+    const caller = session.user;
     const body = await req.json();
     const { action } = body;
+
+    const FACULTY_ADMIN_ACTIONS = [
+      'ASSIGN_FACULTY_DEAN',
+      'UPDATE_FACULTY',
+      'UPDATE_DEPARTMENT_FACULTY',
+    ];
+    if (FACULTY_ADMIN_ACTIONS.includes(String(action)) && !isGlobalStructureAdmin) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Forbidden: Only Super Admin, IT Admin, or Academic Coordinator can modify faculty or dean assignments.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
 
     if (action === 'ASSIGN_FACULTY_DEAN') {
       const { facultyId, deanUserId } = body as { facultyId?: string; deanUserId?: string | null };

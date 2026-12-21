@@ -21,15 +21,30 @@ export function getIqdPerUsd(exchangeRate?: number | null): number {
   return 1520;
 }
 
+export function roundUsd(usdAmount: number): number {
+  const rounded = Math.round((Number(usdAmount) || 0) * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+/**
+ * Configurable IQD Ceiling Rounding Helper
+ * Rounds any positive IQD amount UP (ceiling) to the next banknote step
+ * (e.g., 250, 500, or 1,000 IQD). Physical Iraqi cash in circulation has 250 IQD as minimum denomination.
+ */
+export function roundUpToStepIQD(rawIQD: number, step: number = 250): number {
+  const wholeIQD = Math.round(Number(rawIQD) || 0);
+  if (wholeIQD <= 0) return 0;
+  const safeStep = step > 0 ? Math.round(step) : 250;
+  return Math.ceil(wholeIQD / safeStep) * safeStep;
+}
+
 /**
  * 4-State 250 IQD Ceiling Rounding Helper
  * Rounds any non-zero IQD amount UP (ceiling) to the next 250 IQD banknote step
- * (250, 500, 750, 1,000 IQD). Physical Iraqi cash in circulation has 250 IQD as minimum denomination.
+ * (250, 500, 750, 1,000 IQD).
  */
 export function roundUpTo250IQD(rawIQD: number): number {
-  const wholeIQD = Math.round(rawIQD);
-  if (wholeIQD <= 0) return 0;
-  return Math.ceil(wholeIQD / 250) * 250;
+  return roundUpToStepIQD(rawIQD, 250);
 }
 
 export function convertFromBaseIQD(
@@ -38,11 +53,11 @@ export function convertFromBaseIQD(
   exchangeRate?: number | null
 ): number {
   const raw = Number(amountInIQD) || 0;
-  const iqdPerUsd = getIqdPerUsd(exchangeRate);
   if (targetCurrency === 'IQD') {
-    return raw > 0 && raw <= 500 ? Math.round(raw * iqdPerUsd) : raw;
+    return raw;
   }
-  return raw > 0 && raw <= 500 ? raw : (iqdPerUsd > 0 ? raw / iqdPerUsd : raw);
+  const iqdPerUsd = getIqdPerUsd(exchangeRate);
+  return iqdPerUsd > 0 ? roundUsd(raw / iqdPerUsd) : raw;
 }
 
 export function formatCurrencyAmount(
@@ -56,12 +71,12 @@ export function formatCurrencyAmount(
   const iqdPerUsd = getIqdPerUsd(exchangeRate);
 
   if (targetCurrency === 'IQD') {
-    const iqdVal = raw > 0 && raw <= 500 ? Math.round(raw * iqdPerUsd) : Math.round(raw);
+    const iqdVal = Math.round(raw);
     const formatted = iqdVal.toLocaleString('en-US');
     return showSuffix ? `${formatted} IQD` : `${formatted} IQD`;
   }
 
-  const usd = raw > 0 && raw <= 500 ? raw : (iqdPerUsd > 0 ? raw / iqdPerUsd : 0);
+  const usd = iqdPerUsd > 0 ? roundUsd(raw / iqdPerUsd) : 0;
   const formattedUsd = `$${usd.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -77,10 +92,10 @@ export function formatHourlyRate(
   const raw = Number(rateInIQD) || 0;
   const iqdPerUsd = getIqdPerUsd(exchangeRate);
   if (targetCurrency === 'IQD') {
-    const iqdVal = raw > 0 && raw <= 500 ? Math.round(raw * iqdPerUsd) : Math.round(raw);
+    const iqdVal = Math.round(raw);
     return `${iqdVal.toLocaleString('en-US')} IQD / hr`;
   }
-  const usd = raw > 0 && raw <= 500 ? raw : (iqdPerUsd > 0 ? raw / iqdPerUsd : 0);
+  const usd = iqdPerUsd > 0 ? roundUsd(raw / iqdPerUsd) : 0;
   return `$${usd.toFixed(2)} / hr`;
 }
 
@@ -116,7 +131,7 @@ export function formatSplitCashPayout(
 ): SplitCashPayout {
   const rawIqd = Math.max(0, Number(amountInIQD) || 0);
   const iqdPerUsd = getIqdPerUsd(exchangeRate);
-  const totalUSD = iqdPerUsd > 0 ? rawIqd / iqdPerUsd : 0;
+  const totalUSD = iqdPerUsd > 0 ? roundUsd(rawIqd / iqdPerUsd) : 0;
   const exactUSDFormatted = `$${totalUSD.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -146,7 +161,7 @@ export function formatSplitCashPayout(
   // In USD base currency mode, physical cash payouts can only be disbursed in $100 bills
   // and any remainder between $0.01 and $99.99 is disbursed in IQD.
   const hundredsUSD = Math.floor((totalUSD + 0.0001) / 100) * 100;
-  const remainderUSD = Math.max(0, totalUSD - hundredsUSD);
+  const remainderUSD = roundUsd(Math.max(0, totalUSD - hundredsUSD));
 
   // Case A: Exact Multiple of $100 (remainder < $0.01 and hundreds > 0)
   if (hundredsUSD > 0 && remainderUSD < 0.01) {
@@ -172,7 +187,7 @@ export function formatSplitCashPayout(
   // Case B: Has Both $100 Bills AND Remainder between $0.01 and $99.99
   if (hundredsUSD >= 100 && remainderUSD >= 0.01) {
     const rawRemainderIQD = remainderUSD * iqdPerUsd;
-    let roundedRemainderIQD = roundUpTo250IQD(rawRemainderIQD);
+    let roundedRemainderIQD = roundUpToStepIQD(rawRemainderIQD, roundingStep);
 
     let finalHundredsUSD = hundredsUSD;
     if (roundedRemainderIQD >= Math.round(100 * iqdPerUsd)) {
@@ -186,7 +201,7 @@ export function formatSplitCashPayout(
 
     return {
       hundredsUSD: finalHundredsUSD,
-      remainderUSD,
+      remainderUSD: roundedRemainderIQD === 0 ? 0 : remainderUSD,
       remainderIQD: roundedRemainderIQD,
       totalUSD,
       totalIQD: rawIqd,
@@ -203,7 +218,7 @@ export function formatSplitCashPayout(
   }
 
   // Case C: Total payout is under $100 (hundredsUSD === 0)
-  const under100Iqd = roundUpTo250IQD(rawIqd);
+  const under100Iqd = roundUpToStepIQD(rawIqd, roundingStep);
 
   // If rounding pushed remainder to full $100 bill
   if (under100Iqd >= Math.round(100 * iqdPerUsd)) {

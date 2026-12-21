@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/client';
 import { AcademicRate } from '@/types/database';
+import { getIqdPerUsd } from '@/lib/utils/currency';
 import { recordAuditLog, resolveClientActor } from './auditService';
 
 export const DEFAULT_ACADEMIC_RATES: AcademicRate[] = [
@@ -268,21 +269,43 @@ export function getRateForTitle(title: string, rates: AcademicRate[]): number {
   return 13.82;
 }
 
-export function getRateIqdForTitle(title: string, rates?: AcademicRate[]): number {
+export interface CanonicalRateMember {
+  academic_title?: string | null;
+  role?: string | null;
+  hourly_rate?: number | null;
+}
+
+export interface CanonicalRateTier {
+  title: string;
+  hourly_rate: number;
+  hourly_rate_iqd?: number | null;
+  is_active?: boolean;
+}
+
+export function getRateIqdForTitle(
+  title: string,
+  rates?: CanonicalRateTier[],
+  exchangeRate?: number | null
+): number {
   if (!title) return 20000;
+  const iqdPerUsd = getIqdPerUsd(exchangeRate);
   if (rates && rates.length > 0) {
-    const match = rates.find(
-      (r) => r.title && r.title.toLowerCase().trim() === title.toLowerCase().trim()
+    const normalized = title.toLowerCase().trim();
+    const activeMatch = rates.find(
+      (r) => r.is_active !== false && r.title && r.title.toLowerCase().trim() === normalized
     );
+    const match =
+      activeMatch ||
+      rates.find((r) => r.title && r.title.toLowerCase().trim() === normalized);
     if (match) {
       if (match.hourly_rate_iqd != null && Number(match.hourly_rate_iqd) > 0) {
-        return Number(match.hourly_rate_iqd);
+        return Math.round(Number(match.hourly_rate_iqd));
       }
       if (Number(match.hourly_rate) > 1000) {
-        return Number(match.hourly_rate);
+        return Math.round(Number(match.hourly_rate));
       }
       if (Number(match.hourly_rate) > 0) {
-        return Math.round(Number(match.hourly_rate) * 1520);
+        return Math.round(Number(match.hourly_rate) * iqdPerUsd);
       }
     }
   }
@@ -297,4 +320,59 @@ export function getRateIqdForTitle(title: string, rates?: AcademicRate[]): numbe
   if (t.includes('clinical')) return 10000;
 
   return 20000;
+}
+
+/**
+ * Canonical Hourly Rate Lookup in IQD (single source of truth across API, Workload, Finance, Reports, and Slips):
+ * 1. Locked claim snapshot rate (`lockedRateIqd > 0`)
+ * 2. Exact case-insensitive match in `academicRates` (preferring `is_active !== false`) by `member.academic_title`
+ *    (`hourly_rate_iqd > 0` -> IQD, `hourly_rate > 1000` -> IQD, `hourly_rate > 0` -> `hourly_rate * iqdPerUsd`)
+ * 3. `member.hourly_rate > 1000` -> IQD
+ * 4. `member.hourly_rate > 0` -> `member.hourly_rate * iqdPerUsd`
+ * 5. `getRateIqdForTitle(member.academic_title || member.role || 'Lecturer', academicRates, exchangeRate)`
+ */
+export function resolveCanonicalHourlyRateIqd(
+  member?: CanonicalRateMember | null,
+  academicRates: CanonicalRateTier[] = [],
+  exchangeRate?: number | null,
+  lockedRateIqd?: number | null
+): number {
+  if (lockedRateIqd != null && Number(lockedRateIqd) > 0) {
+    return Math.round(Number(lockedRateIqd));
+  }
+
+  const iqdPerUsd = getIqdPerUsd(exchangeRate);
+  const rawTitle = (member?.academic_title || '').trim();
+
+  if (rawTitle && academicRates && academicRates.length > 0) {
+    const normalizedTitle = rawTitle.toLowerCase();
+    const activeMatch = academicRates.find(
+      (r) => r.is_active !== false && r.title && r.title.toLowerCase().trim() === normalizedTitle
+    );
+    const match =
+      activeMatch ||
+      academicRates.find((r) => r.title && r.title.toLowerCase().trim() === normalizedTitle);
+
+    if (match) {
+      if (match.hourly_rate_iqd != null && Number(match.hourly_rate_iqd) > 0) {
+        return Math.round(Number(match.hourly_rate_iqd));
+      }
+      if (Number(match.hourly_rate) > 1000) {
+        return Math.round(Number(match.hourly_rate));
+      }
+      if (Number(match.hourly_rate) > 0) {
+        return Math.round(Number(match.hourly_rate) * iqdPerUsd);
+      }
+    }
+  }
+
+  if (member?.hourly_rate != null && Number(member.hourly_rate) > 1000) {
+    return Math.round(Number(member.hourly_rate));
+  }
+
+  if (member?.hourly_rate != null && Number(member.hourly_rate) > 0) {
+    return Math.round(Number(member.hourly_rate) * iqdPerUsd);
+  }
+
+  return getRateIqdForTitle(rawTitle || member?.role || 'Lecturer', academicRates, exchangeRate);
 }

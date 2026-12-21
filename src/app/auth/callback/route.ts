@@ -1,6 +1,18 @@
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
 import { NextResponse, type NextRequest } from 'next/server';
-import { getDefaultPortalForRoles, getEffectiveRoles } from '@/lib/utils/roles';
+import {
+  getDefaultPortalForRoles,
+  getEffectiveRoles,
+  resolveCanonicalPrimaryRole,
+} from '@/lib/utils/roles';
+import {
+  AUTH_COOKIE_MAX_AGE,
+  AUTH_COOKIE_OPTIONS,
+  signAuthToken,
+  TIUS_AUTH_COOKIE,
+  TIUS_SESSION_COOKIE,
+} from '@/lib/auth/token';
 
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url);
@@ -14,7 +26,10 @@ export async function GET(request: NextRequest) {
     const redirectUrl = new URL('/login', origin);
     redirectUrl.searchParams.set('error', 'access_denied');
     redirectUrl.searchParams.set('message', errorDescription || error);
-    return NextResponse.redirect(redirectUrl);
+    const response = NextResponse.redirect(redirectUrl);
+    response.cookies.delete(TIUS_AUTH_COOKIE);
+    response.cookies.delete(TIUS_SESSION_COOKIE);
+    return response;
   }
 
   if (code) {
@@ -26,7 +41,10 @@ export async function GET(request: NextRequest) {
       const redirectUrl = new URL('/login', origin);
       redirectUrl.searchParams.set('error', 'access_denied');
       redirectUrl.searchParams.set('message', authError?.message || 'Authentication token exchange failed.');
-      return NextResponse.redirect(redirectUrl);
+      const response = NextResponse.redirect(redirectUrl);
+      response.cookies.delete(TIUS_AUTH_COOKIE);
+      response.cookies.delete(TIUS_SESSION_COOKIE);
+      return response;
     }
 
     const email = authData.session.user.email?.toLowerCase().trim();
@@ -36,13 +54,20 @@ export async function GET(request: NextRequest) {
       const redirectUrl = new URL('/login', origin);
       redirectUrl.searchParams.set('error', 'access_denied');
       redirectUrl.searchParams.set('message', 'Access Denied: No institutional email provided.');
-      return NextResponse.redirect(redirectUrl);
+      const response = NextResponse.redirect(redirectUrl);
+      response.cookies.delete(TIUS_AUTH_COOKIE);
+      response.cookies.delete(TIUS_SESSION_COOKIE);
+      return response;
     }
 
-    // Query the users table to check the newly authenticated user's role
-    const { data: existingUser, error: queryError } = await supabase
+    const admin = createAdminClient();
+
+    // Query the users table via admin client to check the newly authenticated user's role
+    const { data: existingUser, error: queryError } = await admin
       .from('users')
-      .select('id, email, name, role, roles, is_active, academic_title, staff_id, avatar_url, custom_permissions, department_id, managed_department_ids, managed_faculty_id, department_ids, departments')
+      .select(
+        'id, email, name, role, roles, is_active, academic_title, staff_id, avatar_url, custom_permissions, department_id, managed_department_ids, managed_faculty_id, department_ids, departments'
+      )
       .ilike('email', email)
       .maybeSingle();
 
@@ -63,7 +88,8 @@ export async function GET(request: NextRequest) {
       redirectUrl.searchParams.set('email', email);
 
       const response = NextResponse.redirect(redirectUrl);
-      response.cookies.delete('tius_session');
+      response.cookies.delete(TIUS_AUTH_COOKIE);
+      response.cookies.delete(TIUS_SESSION_COOKIE);
       return response;
     }
 
@@ -72,32 +98,48 @@ export async function GET(request: NextRequest) {
 
       const redirectUrl = new URL('/login', origin);
       redirectUrl.searchParams.set('error', 'access_denied');
-      redirectUrl.searchParams.set('message', 'Access Denied: Your account has been deactivated. Please contact the Directorate of HR.');
+      redirectUrl.searchParams.set(
+        'message',
+        'Access Denied: Your account has been deactivated. Please contact the Directorate of HR.'
+      );
       redirectUrl.searchParams.set('email', email);
 
       const response = NextResponse.redirect(redirectUrl);
-      response.cookies.delete('tius_session');
+      response.cookies.delete(TIUS_AUTH_COOKIE);
+      response.cookies.delete(TIUS_SESSION_COOKIE);
       return response;
     }
 
-    const [{ data: dhRows }, { data: facRow }] = await Promise.all([
-      supabase.from('department_heads').select('department_id').eq('user_id', existingUser.id),
-      supabase.from('faculties').select('id').eq('dean_user_id', existingUser.id).maybeSingle(),
+    const [{ data: dhRows }, { data: facRow }, { data: hodDeptRows }] = await Promise.all([
+      admin.from('department_heads').select('department_id').eq('user_id', existingUser.id),
+      admin.from('faculties').select('id').eq('dean_user_id', existingUser.id).maybeSingle(),
+      admin.from('departments').select('id').eq('hod_id', existingUser.id),
     ]);
 
     const managedDeptIds = Array.from(
-      new Set([
-        ...(existingUser.managed_department_ids || []),
-        ...(dhRows || []).map((dh: { department_id: string }) => dh.department_id).filter(Boolean),
-      ])
+      new Set(
+        [
+          ...(Array.isArray(existingUser.managed_department_ids)
+            ? existingUser.managed_department_ids
+            : []),
+          ...(dhRows || []).map((dh: { department_id: string }) => dh.department_id),
+          ...(hodDeptRows || []).map((d: { id: string }) => d.id),
+        ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      )
     );
-    const managedFacultyId = existingUser.managed_faculty_id || (facRow as any)?.id || null;
+    const managedFacultyId =
+      existingUser.managed_faculty_id ||
+      ((facRow as { id?: string | null } | null)?.id ?? null) ||
+      null;
     const effectiveRoles = getEffectiveRoles({
       role: existingUser.role,
       roles: existingUser.roles,
       managed_faculty_id: managedFacultyId,
       managed_department_ids: managedDeptIds,
     });
+    const primaryRole = resolveCanonicalPrimaryRole(
+      effectiveRoles.length > 0 ? effectiveRoles : [existingUser.role || 'TEACHER']
+    );
 
     // Redirect the user to their respective dashboard based on their effective roles
     let destination = getDefaultPortalForRoles(effectiveRoles);
@@ -107,9 +149,10 @@ export async function GET(request: NextRequest) {
     if (
       explicitNext &&
       explicitNext.startsWith('/') &&
+      !explicitNext.startsWith('//') &&
       explicitNext !== '/' &&
       explicitNext !== '/admin' &&
-      !(existingUser.role !== 'SUPER_ADMIN' && explicitNext.startsWith('/admin/roles'))
+      !(primaryRole !== 'SUPER_ADMIN' && explicitNext.startsWith('/admin/roles'))
     ) {
       destination = explicitNext;
     }
@@ -120,9 +163,9 @@ export async function GET(request: NextRequest) {
       userId: existingUser.id,
       name: existingUser.name,
       email: existingUser.email,
-      role: existingUser.role,
-      roles: effectiveRoles,
-      roleTitle: existingUser.academic_title || existingUser.role,
+      role: primaryRole,
+      roles: effectiveRoles.length > 0 ? effectiveRoles : [primaryRole],
+      roleTitle: existingUser.academic_title || primaryRole,
       avatarUrl:
         existingUser.avatar_url ||
         `https://ui-avatars.com/api/?name=${encodeURIComponent(existingUser.name || 'User')}&background=721c3b&color=fff`,
@@ -137,12 +180,16 @@ export async function GET(request: NextRequest) {
       isSimulation: false,
     };
 
+    const authToken = await signAuthToken(existingUser.id);
+
     const response = NextResponse.redirect(`${origin}${destination}`);
-    response.cookies.set('tius_session', encodeURIComponent(JSON.stringify(sessionPayload)), {
+    response.cookies.set(TIUS_AUTH_COOKIE, authToken, AUTH_COOKIE_OPTIONS);
+    response.cookies.set(TIUS_SESSION_COOKIE, JSON.stringify(sessionPayload), {
       path: '/',
       httpOnly: false,
-      maxAge: 60 * 60 * 24 * 7, // 7 days
+      maxAge: AUTH_COOKIE_MAX_AGE,
       sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
     });
 
     return response;

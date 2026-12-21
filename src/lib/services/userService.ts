@@ -2,7 +2,8 @@ import { createClient } from '@/lib/supabase/client';
 import { Department, UniversityUser, UserRole, EmploymentType, DashboardMetrics, TeacherPortalData, EMPTY_TEACHER_PORTAL_DATA } from '@/types/database';
 import { getPayrollSettings } from './payrollSettingsService';
 import { getSystemSettings } from './systemSettingsService';
-import { getAcademicRates, getRateForTitle, getRateIqdForTitle } from './rateService';
+import { getAcademicRates, getRateForTitle, resolveCanonicalHourlyRateIqd } from './rateService';
+import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
 import { recordAuditLog, resolveClientActor } from './auditService';
 import { getEffectiveRoles, hasRole, normalizeRolesArray, resolveCanonicalPrimaryRole } from '@/lib/utils/roles';
 import {
@@ -145,7 +146,7 @@ export async function updateUserRole(
   const resolvedFacultyId = hasDean ? (managedFacultyId || null) : null;
   const resolvedDeptIds = hasHod ? resolvedManagedIds : (resolvedDeptId ? [resolvedDeptId] : []);
 
-  // 1. Try server admin API first for atomic multi-table sync & server audit logging
+  // Strictly route through server admin API (no direct client-side Supabase fallback on HTTP errors)
   if (typeof window !== 'undefined') {
     try {
       const apiRes = await fetch('/api/admin/users', {
@@ -165,225 +166,28 @@ export async function updateUserRole(
           max_weekly_hours: maxWeeklyHours,
         }),
       });
-      if (apiRes.ok) {
-        const json = await apiRes.json();
-        if (json.success && json.data) {
-          const updatedUser: UniversityUser = {
-            ...json.data,
-            roles: normalizedRoles,
-            managed_department_ids: resolvedManagedIds,
-            managed_faculty_id: json.data.managed_faculty_id ?? resolvedFacultyId,
-          };
-          updateLocalUser(updatedUser);
-          return { success: true, user: updatedUser };
-        }
-      }
-    } catch (apiErr) {
-      console.warn('[userService] /api/admin/users PATCH fallback to direct Supabase:', apiErr);
-    }
-  }
-
-  try {
-    const supabase = createClient();
-
-    // 1. Fetch current row (old_values) before updating
-    const { data: oldUser } = await supabase
-      .from('users')
-      .select('*, department:departments(*)')
-      .eq('id', userId)
-      .maybeSingle();
-
-    const updatePayload: Record<string, unknown> = {
-      role: canonicalRole,
-      roles: normalizedRoles,
-      department_id: resolvedDeptId,
-      managed_department_ids: resolvedManagedIds,
-      updated_at: new Date().toISOString(),
-    };
-
-    if (hasDean) {
-      if (managedFacultyId !== undefined) {
-        updatePayload.managed_faculty_id = managedFacultyId;
-      }
-    } else {
-      updatePayload.managed_faculty_id = null;
-    }
-
-    if (hasHod) {
-      updatePayload.department_ids = resolvedManagedIds;
-    } else if (departmentIds !== undefined) {
-      updatePayload.department_ids = resolvedDeptId ? [resolvedDeptId] : [];
-    }
-
-    if (departmentNames !== undefined) {
-      updatePayload.departments = departmentNames || [];
-    }
-
-    if (academicTitle !== undefined) {
-      updatePayload.academic_title = academicTitle;
-    }
-    if (hourlyRate !== undefined && hourlyRate !== null) {
-      updatePayload.hourly_rate = hourlyRate;
-    }
-    if (maxWeeklyHours !== undefined) {
-      updatePayload.max_weekly_hours = maxWeeklyHours != null ? Number(maxWeeklyHours) : 8.0;
-    }
-
-    const { data, error } = await supabase
-      .from('users')
-      .update(updatePayload)
-      .eq('id', userId)
-      .select('*, department:departments(*)')
-      .maybeSingle();
-
-    if (!error && data) {
-      // Sync department_heads
-      if (!hasHod || resolvedManagedIds.length === 0) {
-        await supabase.from('department_heads').delete().eq('user_id', userId);
-      } else {
-        await supabase
-          .from('department_heads')
-          .delete()
-          .eq('user_id', userId)
-          .not('department_id', 'in', `(${resolvedManagedIds.join(',')})`);
-        for (const deptId of resolvedManagedIds) {
-          await supabase
-            .from('department_heads')
-            .upsert({ department_id: deptId, user_id: userId }, { onConflict: 'department_id,user_id' });
-        }
-      }
-
-      // Sync faculties.dean_user_id
-      if (!hasDean) {
-        await supabase.from('faculties').update({ dean_user_id: null }).eq('dean_user_id', userId);
-      } else if (managedFacultyId) {
-        await supabase
-          .from('faculties')
-          .update({ dean_user_id: null })
-          .eq('dean_user_id', userId)
-          .neq('id', managedFacultyId);
-        await supabase.from('faculties').update({ dean_user_id: userId }).eq('id', managedFacultyId);
-      }
-      // update local mirror
-      updateLocalUser(data as UniversityUser);
-
-      // Compute exact diff summary
-      const diffParts: string[] = [];
-      const oldRolesStr = oldUser ? getEffectiveRoles(oldUser).join(' + ') : '';
-      const newRolesStr = normalizedRoles.join(' + ');
-      if (oldUser && oldRolesStr !== newRolesStr) {
-        diffParts.push(`Role: ${oldRolesStr} → ${newRolesStr}`);
-      }
-      if (
-        maxWeeklyHours !== undefined &&
-        oldUser &&
-        Number(oldUser.max_weekly_hours ?? 8) !== Number(maxWeeklyHours)
-      ) {
-        diffParts.push(`Cap: ${oldUser.max_weekly_hours ?? 8}h → ${maxWeeklyHours}h/wk`);
-      }
-      if (
-        academicTitle !== undefined &&
-        oldUser &&
-        (oldUser.academic_title || 'None') !== (academicTitle || 'None')
-      ) {
-        diffParts.push(`Title: ${oldUser.academic_title || 'None'} → ${academicTitle || 'None'}`);
-      }
-      if (
-        hourlyRate !== undefined &&
-        hourlyRate !== null &&
-        oldUser &&
-        Number(oldUser.hourly_rate ?? 0) !== Number(hourlyRate)
-      ) {
-        diffParts.push(`Rate: $${oldUser.hourly_rate ?? 0} → $${hourlyRate}/hr`);
-      }
-      if (departmentId !== undefined && oldUser && oldUser.department_id !== resolvedDeptId) {
-        diffParts.push(
-          `Dept: ${oldUser.department?.name || oldUser.department_id || 'None'} → ${resolvedDeptId || 'None'}`
-        );
-      }
-
-      const diffSummary =
-        diffParts.length > 0
-          ? diffParts.join(' | ')
-          : `Role: ${newRolesStr} | Cap: ${maxWeeklyHours ?? data.max_weekly_hours ?? 8}h/wk`;
-
-      // Record governance update to audit trail with real logged-in actor
-      const resolvedActor = resolveClientActor(actor);
-      recordAuditLog({
-        action_type: 'USER_GOVERNANCE_UPDATED',
-        action: 'USER_GOVERNANCE_UPDATED',
-        category: 'GOVERNANCE',
-        entity_type: 'user',
-        entity_id: userId,
-        actor_id: resolvedActor.id,
-        actor_name: resolvedActor.name,
-        actor_email: resolvedActor.email,
-        actor_role: resolvedActor.role,
-        target_label: data.name,
-        summary: diffSummary,
-        old_values: {
-          role: oldUser?.role,
-          roles: oldUser?.roles,
-          max_weekly_hours: oldUser?.max_weekly_hours,
-          academic_title: oldUser?.academic_title,
-          department_id: oldUser?.department_id,
-          hourly_rate: oldUser?.hourly_rate,
-        },
-        new_values: {
-          role: data.role,
-          roles: data.roles || normalizedRoles,
-          max_weekly_hours: data.max_weekly_hours,
-          academic_title: data.academic_title,
-          department_id: data.department_id,
-          hourly_rate: data.hourly_rate,
-        },
-        details: {
-          target_name: data.name,
-          target_email: data.email,
-          change_summary: diffSummary,
-        },
-      });
-
-      return { success: true, user: data as UniversityUser };
-    }
-  } catch (err) {
-    console.warn('Supabase update failed, updating local state:', err);
-  }
-
-  // Update in localStorage
-  if (typeof window !== 'undefined') {
-    const currentUsers = await getUsers();
-    const depts = await getDepartments();
-
-    const targetDept = resolvedDeptId ? depts.find((d) => d.id === resolvedDeptId) : null;
-
-    const updated: UniversityUser[] = currentUsers.map((u) => {
-      if (u.id === userId) {
-        return {
-          ...u,
-          role: canonicalRole,
+      const json = await apiRes.json().catch(() => null);
+      if (apiRes.ok && json?.success && json?.data) {
+        const updatedUser: UniversityUser = {
+          ...json.data,
           roles: normalizedRoles,
-          department_id: resolvedDeptId,
           managed_department_ids: resolvedManagedIds,
-          managed_faculty_id: hasDean ? (managedFacultyId ?? u.managed_faculty_id ?? null) : null,
-          department_ids: hasHod ? resolvedManagedIds : (resolvedDeptId ? [resolvedDeptId] : []),
-          departments: departmentNames !== undefined ? (departmentNames || []) : (u.departments || []),
-          department: resolvedDeptId !== undefined ? targetDept : u.department,
-          academic_title: academicTitle !== undefined ? (academicTitle || null) : (u.academic_title ?? null),
-          hourly_rate: (hourlyRate !== undefined && hourlyRate !== null) ? hourlyRate : u.hourly_rate,
-          max_weekly_hours: maxWeeklyHours !== undefined ? (maxWeeklyHours != null ? Number(maxWeeklyHours) : 8.0) : u.max_weekly_hours,
-          updated_at: new Date().toISOString(),
+          managed_faculty_id: json.data.managed_faculty_id ?? resolvedFacultyId,
         };
+        updateLocalUser(updatedUser);
+        return { success: true, user: updatedUser };
       }
-      return u;
-    });
-
-    localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(updated));
-    const found = updated.find((u) => u.id === userId);
-    return { success: true, user: found };
+      return {
+        success: false,
+        error: json?.error || `Failed to update user role (HTTP ${apiRes.status})`,
+      };
+    } catch (apiErr: unknown) {
+      const msg = apiErr instanceof Error ? apiErr.message : 'Network error calling /api/admin/users';
+      return { success: false, error: msg };
+    }
   }
 
-  return { success: false, error: 'Failed to update user' };
+  return { success: false, error: 'Cannot update user role outside browser session.' };
 }
 
 export async function updateUserPermissions(
@@ -391,62 +195,24 @@ export async function updateUserPermissions(
   customPermissions: Record<string, boolean>
 ): Promise<{ success: boolean; error?: string; user?: UniversityUser }> {
   try {
-    // 1. Try admin API route first to bypass client RLS
-    try {
-      const res = await fetch('/api/user-permissions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, custom_permissions: customPermissions }),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data) {
-          updateLocalUser(json.data as UniversityUser);
-          return { success: true, user: json.data as UniversityUser };
-        }
-      }
-    } catch {
-      // Continue to direct client fallback
+    const res = await fetch('/api/user-permissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, custom_permissions: customPermissions }),
+    });
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && json?.data) {
+      updateLocalUser(json.data as UniversityUser);
+      return { success: true, user: json.data as UniversityUser };
     }
-
-    // 2. Direct client fallback
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('users')
-      .update({ custom_permissions: customPermissions, updated_at: new Date().toISOString() })
-      .eq('id', userId)
-      .select('*, department:departments(*)');
-
-    if (error) {
-      console.warn('Supabase update error:', error);
-      return { success: false, error: error.message || 'Supabase update failed.' };
-    }
-
-    const targetUser = (data && data.length > 0 ? data[0] : null) as UniversityUser | null;
-    if (targetUser) {
-      updateLocalUser(targetUser);
-      const resolvedActor = resolveClientActor();
-      recordAuditLog({
-        action_type: 'PERMISSIONS_UPDATED',
-        action: 'PERMISSIONS_UPDATED',
-        category: 'GOVERNANCE',
-        entity_type: 'user',
-        entity_id: userId,
-        actor_id: resolvedActor.id,
-        actor_name: resolvedActor.name,
-        actor_email: resolvedActor.email,
-        actor_role: resolvedActor.role,
-        target_label: targetUser.name,
-        summary: `Updated custom permissions for ${targetUser.name}`,
-        old_values: {},
-        new_values: { custom_permissions: customPermissions },
-      });
-      return { success: true, user: targetUser };
-    }
-    return { success: false, error: 'Update failed: Row Level Security blocked the update or user ID not found.' };
-  } catch (err: any) {
-    console.error('Supabase permissions update exception:', err);
-    return { success: false, error: err?.message || 'An unexpected error occurred.' };
+    return {
+      success: false,
+      error: json?.error || `Failed to update user permissions (HTTP ${res.status})`,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'An unexpected error occurred.';
+    console.error('Error calling /api/user-permissions:', err);
+    return { success: false, error: msg };
   }
 }
 
@@ -833,7 +599,7 @@ export async function getUniversityKpiMetrics(
   try {
     const supabase = createClient();
     const [timesheetsRes, rates, systemSettings, usersRes] = await Promise.all([
-      supabase.from('timesheets').select('id, teacher_id, hours, status'),
+      supabase.from('timesheets').select('id, teacher_id, hours, status, locked_rate_iqd'),
       getAcademicRates(),
       getSystemSettings(),
       usersList && usersList.length > 0
@@ -855,12 +621,10 @@ export async function getUniversityKpiMetrics(
     (usersRes || []).forEach((u: any) => userMap.set(u.id, u));
 
     const rawExchangeRate = Number(systemSettings?.exchange_rate);
-    const exchangeRatePerUSD =
-      rawExchangeRate && rawExchangeRate >= 10000 ? rawExchangeRate / 100 : rawExchangeRate || 1500;
+    const iqdPerUsd = getIqdPerUsd(isNaN(rawExchangeRate) ? null : rawExchangeRate);
     const baseCurrency = (systemSettings?.base_currency || 'IQD') as 'USD' | 'IQD';
 
     let totalHours = 0;
-    let totalCostUSD = 0;
     let totalCostIQD = 0;
 
     for (const ts of approvedTimesheets) {
@@ -868,39 +632,22 @@ export async function getUniversityKpiMetrics(
       totalHours += hours;
 
       const teacher = ts.teacher_id ? userMap.get(ts.teacher_id) : undefined;
-      const title = teacher?.academic_title || teacher?.role || '';
-
-      let rateUSD = 0;
-      const matchedRate = rates.find(
-        (r) => r.title && title && r.title.toLowerCase().trim() === title.toLowerCase().trim()
+      const claimRateIqd = resolveCanonicalHourlyRateIqd(
+        teacher,
+        rates,
+        isNaN(rawExchangeRate) ? null : rawExchangeRate,
+        (ts as any).locked_rate_iqd
       );
-
-      if (matchedRate && Number((matchedRate as any).hourly_rate_usd ?? matchedRate.hourly_rate) > 0) {
-        rateUSD = Number((matchedRate as any).hourly_rate_usd ?? matchedRate.hourly_rate);
-      } else if (title) {
-        rateUSD = getRateForTitle(title, rates);
-      }
-
-      if (!rateUSD || isNaN(rateUSD) || rateUSD <= 0) {
-        if (teacher?.hourly_rate && Number(teacher.hourly_rate) > 0) {
-          rateUSD = Number(teacher.hourly_rate);
-        } else {
-          rateUSD = 45.0;
-        }
-      }
-
-      const costUSD = hours * rateUSD;
-      const costIQD = costUSD * exchangeRatePerUSD;
-
-      totalCostUSD += costUSD;
-      totalCostIQD += costIQD;
+      totalCostIQD += Math.round(hours * claimRateIqd);
     }
+
+    const totalCostUSD = iqdPerUsd > 0 ? roundUsd(totalCostIQD / iqdPerUsd) : 0;
 
     return {
       totalHours,
       estimatedCostUSD: totalCostUSD,
       estimatedCostIQD: totalCostIQD,
-      exchangeRate: rawExchangeRate || 150000,
+      exchangeRate: !isNaN(rawExchangeRate) && rawExchangeRate > 0 ? rawExchangeRate : 152000,
       baseCurrency,
       approvedCount: approvedTimesheets.length,
     };
@@ -968,9 +715,12 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
 
   try {
     const supabase = createClient();
-    const payrollSettings = await getPayrollSettings();
+    const [payrollSettings, systemSettings, academicRates] = await Promise.all([
+      getPayrollSettings(),
+      getSystemSettings(),
+      getAcademicRates(),
+    ]);
     const activeCycleName = payrollSettings?.cycle_name || 'Active Cycle: Sep 25 - Oct 25';
-    const systemSettings = await getSystemSettings();
 
     // 1. Fetch faculty member record (supports TEACHER, DEAN, VICE_DEAN, HOD, and COORDINATOR)
     let userQuery = supabase.from('users').select('*, department:departments(*)');
@@ -1224,28 +974,35 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
         (acc: number, ts: Record<string, unknown>) => acc + (Number(ts.hours) || 0),
         0
       );
-      // Resolve canonical IQD hourly rate: prefer timesheet's locked_rate_iqd, or title rate
-      const tsWithRate = timesheets.find((ts: Record<string, unknown>) => ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0);
-      let hourlyRate = tsWithRate ? Number(tsWithRate.locked_rate_iqd) : 0;
-      if (!hourlyRate || hourlyRate <= 0) {
-        if (currentTeacher.hourly_rate && Number(currentTeacher.hourly_rate) > 1000) {
-          hourlyRate = Number(currentTeacher.hourly_rate);
-        } else {
-          hourlyRate = getRateIqdForTitle(currentTeacher.academic_title || currentTeacher.role);
-        }
-      }
+      // Resolve canonical IQD hourly rate: prefer locked_rate_iqd or canonical rank/profile lookup
+      const tsWithRate = timesheets.find(
+        (ts: Record<string, unknown>) => ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
+      );
+      const hourlyRate = resolveCanonicalHourlyRateIqd(
+        userRec,
+        academicRates,
+        systemSettings?.exchange_rate,
+        tsWithRate ? Number(tsWithRate.locked_rate_iqd) : null
+      );
 
-      // 4. Approved Payout: Only calculate Total Payout using logs that are APPROVED or PAID in the active cycle
+      // 4. Approved Payout: Sum per-claim Math.round(hours * claimRateIqd) for APPROVED or PAID logs in the active cycle
       const approvedCycleTimesheets = validActiveCycleTimesheets.filter((ts: Record<string, unknown>) => {
         const rawStatus = String(ts.status || '').toUpperCase();
         return rawStatus === 'APPROVED' || rawStatus === 'PAID';
       });
 
-      const approvedHours = approvedCycleTimesheets.reduce(
-        (acc: number, ts: Record<string, unknown>) => acc + (Number(ts.hours) || 0),
-        0
-      );
-      const totalPayout = approvedHours * hourlyRate;
+      const totalPayout = approvedCycleTimesheets.reduce((acc: number, ts: Record<string, unknown>) => {
+        const claimHours = Number(ts.hours) || 0;
+        const claimRateIqd = resolveCanonicalHourlyRateIqd(
+          userRec,
+          academicRates,
+          systemSettings?.exchange_rate,
+          ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
+            ? Number(ts.locked_rate_iqd)
+            : null
+        );
+        return acc + Math.round(claimHours * claimRateIqd);
+      }, 0);
 
       // 5. Group courses for Hours by Course & Activity breakdown (strictly non-rejected active cycle logs)
       const courseMap = new Map<string, number>();
@@ -1289,12 +1046,11 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
     }
 
     // Teacher exists but has 0 timesheets logged yet
-    let fallbackHourlyRate = 0;
-    if (currentTeacher.hourly_rate && Number(currentTeacher.hourly_rate) > 1000) {
-      fallbackHourlyRate = Number(currentTeacher.hourly_rate);
-    } else {
-      fallbackHourlyRate = getRateIqdForTitle(currentTeacher.academic_title || currentTeacher.role);
-    }
+    const fallbackHourlyRate = resolveCanonicalHourlyRateIqd(
+      userRec,
+      academicRates,
+      systemSettings?.exchange_rate
+    );
 
     return {
       ...EMPTY_TEACHER_PORTAL_DATA,

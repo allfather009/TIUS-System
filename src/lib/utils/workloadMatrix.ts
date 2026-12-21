@@ -8,8 +8,7 @@ import {
   getClosedTIUPayrollCycles,
   normalizeToBaghdadDateOnly,
 } from '@/lib/utils';
-import { getRateIqdForTitle } from '@/lib/services/rateService';
-import { getIqdPerUsd } from '@/lib/utils/currency';
+import { resolveCanonicalHourlyRateIqd } from '@/lib/services/rateService';
 
 export interface WorkloadCycleOption {
   id: string;
@@ -226,46 +225,14 @@ export function buildWorkloadCycleOptions(
 
 /**
  * Resolves a faculty member's official hourly rate in canonical IQD,
- * using the exact same lookup order as Finance (`payrollService.ts`):
- * 1. Exact case-insensitive match against `academic_rates` by `academic_title`
- *    (`hourly_rate_iqd` if > 0, else `hourly_rate` if > 1000, else `hourly_rate * iqdPerUsd`)
- * 2. Fallback to user's stored `hourly_rate` if already in IQD (> 1000)
- * 3. Canonical fallback via `getRateIqdForTitle(academic_title || role, academicRates)`
+ * delegating directly to `resolveCanonicalHourlyRateIqd`.
  */
 export function resolveFacultyHourlyRateIqd(
   member: Pick<UniversityUser, 'academic_title' | 'role' | 'hourly_rate'>,
   academicRates: AcademicRate[] = [],
   exchangeRate?: number | null
 ): number {
-  const iqdPerUsd = getIqdPerUsd(exchangeRate);
-  const rawTitle = (member.academic_title || '').trim();
-
-  if (rawTitle && academicRates.length > 0) {
-    const matchedRate = academicRates.find(
-      (r) => r.title && r.title.toLowerCase().trim() === rawTitle.toLowerCase()
-    );
-    if (matchedRate) {
-      if (matchedRate.hourly_rate_iqd != null && Number(matchedRate.hourly_rate_iqd) > 0) {
-        return Number(matchedRate.hourly_rate_iqd);
-      }
-      if (Number(matchedRate.hourly_rate) > 1000) {
-        return Number(matchedRate.hourly_rate);
-      }
-      if (Number(matchedRate.hourly_rate) > 0) {
-        return Math.round(Number(matchedRate.hourly_rate) * iqdPerUsd);
-      }
-    }
-  }
-
-  if (member.hourly_rate != null && Number(member.hourly_rate) > 1000) {
-    return Number(member.hourly_rate);
-  }
-
-  const fallback = getRateIqdForTitle(rawTitle || member.role || 'Lecturer', academicRates);
-  if (fallback > 0 && fallback <= 1000) {
-    return Math.round(fallback * iqdPerUsd);
-  }
-  return fallback;
+  return resolveCanonicalHourlyRateIqd(member, academicRates, exchangeRate);
 }
 
 /**
@@ -392,12 +359,13 @@ export function buildDepartmentWorkloadMatrix(
     const rawTitle = (member.academic_title || '').trim();
     const academicTitle =
       rawTitle && rawTitle.toLowerCase() !== 'head of department' ? rawTitle : 'Lecturer';
-    const hourlyRate = resolveFacultyHourlyRateIqd(
-      {
-        academic_title: rawTitle || academicTitle,
-        role: member.role,
-        hourly_rate: member.hourly_rate,
-      },
+    const memberForRate = {
+      academic_title: rawTitle || academicTitle,
+      role: member.role,
+      hourly_rate: member.hourly_rate,
+    };
+    const hourlyRate = resolveCanonicalHourlyRateIqd(
+      memberForRate,
       academicRates,
       exchangeRate
     );
@@ -408,6 +376,8 @@ export function buildDepartmentWorkloadMatrix(
     const weekStats: WorkloadWeekStats[] = weeks.map((w) => {
       let approvedHours = 0;
       let pendingHours = 0;
+      let approvedWeekPay = 0;
+      let pendingWeekPay = 0;
       let theoreticalHours = 0;
       let practicalHours = 0;
       let claimCount = 0;
@@ -421,12 +391,30 @@ export function buildDepartmentWorkloadMatrix(
         if (hrs <= 0) continue;
 
         const rawStatus = String(ts.status || '').toUpperCase();
-        if (APPROVED_OR_PAID_STATUSES.has(rawStatus)) {
-          approvedHours += hrs;
-        } else if (PENDING_REVIEW_STATUSES.has(rawStatus)) {
-          pendingHours += hrs;
-        } else {
+        const isApprovedOrPaid = APPROVED_OR_PAID_STATUSES.has(rawStatus);
+        const isPending = PENDING_REVIEW_STATUSES.has(rawStatus);
+        if (!isApprovedOrPaid && !isPending) {
           continue;
+        }
+
+        const lockedRate =
+          isApprovedOrPaid && ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
+            ? Number(ts.locked_rate_iqd)
+            : undefined;
+        const claimRateIqd = resolveCanonicalHourlyRateIqd(
+          memberForRate,
+          academicRates,
+          exchangeRate,
+          lockedRate
+        );
+        const claimGrossIqd = Math.round(hrs * claimRateIqd);
+
+        if (isApprovedOrPaid) {
+          approvedHours += hrs;
+          approvedWeekPay += claimGrossIqd;
+        } else {
+          pendingHours += hrs;
+          pendingWeekPay += claimGrossIqd;
         }
 
         claimCount++;
@@ -443,9 +431,7 @@ export function buildDepartmentWorkloadMatrix(
       const totalHours = round1(approvedHours + pendingHours);
       const overCapHours = round1(Math.max(0, totalHours - cap));
       const regularHours = round1(Math.min(totalHours, cap));
-      const approvedWeekPay = Math.round(approvedHours * hourlyRate);
-      const pendingWeekPay = Math.round(pendingHours * hourlyRate);
-      const weekPay = Math.round(totalHours * hourlyRate);
+      const weekPay = approvedWeekPay + pendingWeekPay;
 
       return {
         weekIndex: w.weekIndex,
@@ -475,6 +461,8 @@ export function buildDepartmentWorkloadMatrix(
     // Aggregate prior-cycle carryover claims rolled into this settlement cycle
     let carryApproved = 0;
     let carryPending = 0;
+    let carryApprovedPay = 0;
+    let carryPendingPay = 0;
     let carryTheo = 0;
     let carryPrac = 0;
     let carryCount = 0;
@@ -485,12 +473,30 @@ export function buildDepartmentWorkloadMatrix(
       const hrs = Number(ts.hours) || 0;
       if (hrs <= 0) continue;
       const rawStatus = String(ts.status || '').toUpperCase();
-      if (APPROVED_OR_PAID_STATUSES.has(rawStatus)) {
-        carryApproved += hrs;
-      } else if (PENDING_REVIEW_STATUSES.has(rawStatus)) {
-        carryPending += hrs;
-      } else {
+      const isApprovedOrPaid = APPROVED_OR_PAID_STATUSES.has(rawStatus);
+      const isPending = PENDING_REVIEW_STATUSES.has(rawStatus);
+      if (!isApprovedOrPaid && !isPending) {
         continue;
+      }
+
+      const lockedRate =
+        isApprovedOrPaid && ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
+          ? Number(ts.locked_rate_iqd)
+          : undefined;
+      const claimRateIqd = resolveCanonicalHourlyRateIqd(
+        memberForRate,
+        academicRates,
+        exchangeRate,
+        lockedRate
+      );
+      const claimGrossIqd = Math.round(hrs * claimRateIqd);
+
+      if (isApprovedOrPaid) {
+        carryApproved += hrs;
+        carryApprovedPay += claimGrossIqd;
+      } else {
+        carryPending += hrs;
+        carryPendingPay += claimGrossIqd;
       }
       carryCount++;
       const split = parseSessionTheoPracHours(ts.session_type, hrs);
@@ -511,9 +517,9 @@ export function buildDepartmentWorkloadMatrix(
       pendingHours: carryPending,
       theoreticalHours: round1(carryTheo),
       practicalHours: round1(carryPrac),
-      totalPay: Math.round(carryTotal * hourlyRate),
-      approvedPay: Math.round(carryApproved * hourlyRate),
-      pendingPay: Math.round(carryPending * hourlyRate),
+      totalPay: carryApprovedPay + carryPendingPay,
+      approvedPay: carryApprovedPay,
+      pendingPay: carryPendingPay,
       courseCodes: Array.from(carryCourseSet).sort((a, b) =>
         a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
       ),
@@ -528,9 +534,11 @@ export function buildDepartmentWorkloadMatrix(
       weekStats.reduce((s, w) => s + w.pendingHours, 0) + priorCycleCarryover.pendingHours
     );
     const cycleTotalHours = round1(cycleApprovedHours + cyclePendingHours);
-    const cycleApprovedPay = Math.round(cycleApprovedHours * hourlyRate);
-    const cyclePendingPay = Math.round(cyclePendingHours * hourlyRate);
-    const cyclePay = Math.round(cycleTotalHours * hourlyRate);
+    const cycleApprovedPay =
+      weekStats.reduce((s, w) => s + w.approvedWeekPay, 0) + priorCycleCarryover.approvedPay;
+    const cyclePendingPay =
+      weekStats.reduce((s, w) => s + w.pendingWeekPay, 0) + priorCycleCarryover.pendingPay;
+    const cyclePay = cycleApprovedPay + cyclePendingPay;
     const overCapWeeksCount = weekStats.filter((w) => w.isOverCap).length;
     const totalOverCapHours = round1(weekStats.reduce((s, w) => s + w.overCapHours, 0));
 

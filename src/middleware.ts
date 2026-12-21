@@ -1,10 +1,146 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { updateSession } from '@/lib/supabase/middleware';
 import { resolveEffectivePermissionForRoles } from '@/lib/services/systemSettingsService';
-import { getEffectiveRoles, getDefaultPortalForRoles } from '@/lib/utils/roles';
+import {
+  getEffectiveRoles,
+  getDefaultPortalForRoles,
+  resolveCanonicalPrimaryRole,
+} from '@/lib/utils/roles';
+import {
+  AUTH_COOKIE_MAX_AGE,
+  AUTH_COOKIE_OPTIONS,
+  decodeSessionCookieJson,
+  signAuthToken,
+  TIUS_AUTH_COOKIE,
+  TIUS_SESSION_COOKIE,
+  TIUS_SIM_ROLE_COOKIE,
+  TIUS_SIM_USER_COOKIE,
+  TIUS_SIM_USER_ID_COOKIE,
+  verifyAuthToken,
+} from '@/lib/auth/token';
+import { VALID_ROLES } from '@/types/database';
+
+function safeDecodeScalar(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!trimmed.includes('%')) return trimmed;
+  try {
+    return decodeURIComponent(trimmed).trim() || null;
+  } catch {
+    return trimmed;
+  }
+}
+
+async function serviceRestGet<T = unknown>(pathAndQuery: string): Promise<T | null> {
+  const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!baseUrl || !serviceKey) return null;
+
+  try {
+    const res = await fetch(`${baseUrl}/rest/v1/${pathAndQuery}`, {
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      },
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+interface MiddlewareDbUser {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  roles?: string[] | null;
+  is_active?: boolean | null;
+  academic_title?: string | null;
+  staff_id?: string | null;
+  avatar_url?: string | null;
+  custom_permissions?: Record<string, boolean> | null;
+  department_id?: string | null;
+  managed_department_ids?: string[] | null;
+  managed_faculty_id?: string | null;
+  department_ids?: string[] | null;
+  departments?: string[] | null;
+}
+
+async function fetchUserBundleInEdge(userId: string): Promise<{
+  dbUser: MiddlewareDbUser;
+  managedDeptIds: string[];
+  managedFacultyId: string | null;
+  effectiveRoles: ReturnType<typeof getEffectiveRoles>;
+  primaryRole: ReturnType<typeof resolveCanonicalPrimaryRole>;
+  customPermissions: Record<string, boolean>;
+} | null> {
+  const encodedId = encodeURIComponent(userId);
+  const [users, dhRows, facRows, hodDeptRows] = await Promise.all([
+    serviceRestGet<MiddlewareDbUser[]>(
+      `users?select=id,name,role,roles,email,is_active,academic_title,staff_id,avatar_url,custom_permissions,department_id,managed_department_ids,managed_faculty_id,department_ids,departments&id=eq.${encodedId}&limit=1`
+    ),
+    serviceRestGet<Array<{ department_id: string }>>(
+      `department_heads?select=department_id&user_id=eq.${encodedId}`
+    ),
+    serviceRestGet<Array<{ id: string }>>(
+      `faculties?select=id&dean_user_id=eq.${encodedId}&limit=1`
+    ),
+    serviceRestGet<Array<{ id: string }>>(
+      `departments?select=id&hod_id=eq.${encodedId}`
+    ),
+  ]);
+
+  const dbUser = users?.[0];
+  if (!dbUser || dbUser.is_active === false) {
+    return null;
+  }
+
+  const managedDeptIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(dbUser.managed_department_ids) ? dbUser.managed_department_ids : []),
+        ...(dhRows || []).map((dh) => dh.department_id),
+        ...(hodDeptRows || []).map((d) => d.id),
+      ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    )
+  );
+
+  const managedFacultyId = dbUser.managed_faculty_id || facRows?.[0]?.id || null;
+
+  const effectiveRoles = getEffectiveRoles({
+    role: dbUser.role,
+    roles: dbUser.roles,
+    managed_faculty_id: managedFacultyId,
+    managed_department_ids: managedDeptIds,
+  });
+
+  const primaryRole = resolveCanonicalPrimaryRole(
+    effectiveRoles.length > 0 ? effectiveRoles : [dbUser.role || 'TEACHER']
+  );
+
+  const customPermissions =
+    dbUser.custom_permissions &&
+    typeof dbUser.custom_permissions === 'object' &&
+    !Array.isArray(dbUser.custom_permissions)
+      ? dbUser.custom_permissions
+      : {};
+
+  return {
+    dbUser,
+    managedDeptIds,
+    managedFacultyId,
+    effectiveRoles: effectiveRoles.length > 0 ? effectiveRoles : [primaryRole],
+    primaryRole,
+    customPermissions,
+  };
+}
 
 export async function middleware(request: NextRequest) {
-  const { supabaseResponse, user, supabase } = await updateSession(request);
+  const { supabaseResponse, user } = await updateSession(request);
 
   const pathname = request.nextUrl.pathname;
 
@@ -18,264 +154,192 @@ export async function middleware(request: NextRequest) {
     return supabaseResponse;
   }
 
-  // Parse real authenticated session from primary cookie or Supabase auth token
-  const sessionCookie = request.cookies.get('tius_session')?.value;
-  let realUserRole: string | null = null;
-  let realUserRoles: string[] = [];
-  let realManagedFacultyId: string | null = null;
-  let realManagedDeptIds: string[] = [];
-  let realCustomPermissions: Record<string, boolean> = {};
-  let realUserId: string | null = null;
-  let realEmail: string | null = null;
-  let realName: string | null = null;
+  // 1. Cryptographic identity verification: verify `tius_auth` OR Supabase Auth `user`.
+  //    NEVER trust an unsigned `tius_session` cookie alone.
+  const authCookie = request.cookies.get(TIUS_AUTH_COOKIE)?.value;
+  const verifiedAuth = authCookie ? await verifyAuthToken(authCookie) : null;
+  let verifiedRealUserId: string | null = verifiedAuth?.uid ?? null;
+  let shouldMintAuthCookie = false;
 
-  if (sessionCookie) {
+  if (!verifiedRealUserId && user) {
+    const byId = await serviceRestGet<Array<{ id: string; is_active?: boolean | null }>>(
+      `users?select=id,is_active&id=eq.${encodeURIComponent(user.id)}&limit=1`
+    );
+    if (byId?.[0] && byId[0].is_active !== false) {
+      verifiedRealUserId = byId[0].id;
+      shouldMintAuthCookie = true;
+    } else if (user.email) {
+      const cleanEmail = user.email.trim().toLowerCase();
+      const byEmail = await serviceRestGet<Array<{ id: string; is_active?: boolean | null }>>(
+        `users?select=id,is_active&email=ilike.${encodeURIComponent(cleanEmail)}&limit=1`
+      );
+      if (byEmail?.[0] && byEmail[0].is_active !== false) {
+        verifiedRealUserId = byEmail[0].id;
+        shouldMintAuthCookie = true;
+      }
+    }
+  }
+
+  const realBundle = verifiedRealUserId
+    ? await fetchUserBundleInEdge(verifiedRealUserId)
+    : null;
+
+  const isAuthenticated = Boolean(realBundle);
+
+  // Unauthenticated route protection: guest visitors (including forged tius_session) -> /login
+  if (!isAuthenticated || !realBundle) {
+    if (authCookie && !verifiedAuth) {
+      supabaseResponse.cookies.delete(TIUS_AUTH_COOKIE);
+    }
+    if (pathname === '/login') {
+      return supabaseResponse;
+    }
+    const url = request.nextUrl.clone();
+    url.pathname = '/login';
+    if (pathname !== '/') {
+      url.searchParams.set('returnTo', pathname);
+    }
+    const redirectResponse = NextResponse.redirect(url);
+    if (authCookie) {
+      redirectResponse.cookies.delete(TIUS_AUTH_COOKIE);
+    }
+    return redirectResponse;
+  }
+
+  // Mint HttpOnly tius_auth when authenticated via Supabase Auth without valid tius_auth
+  if (shouldMintAuthCookie) {
     try {
-      const raw = sessionCookie;
-      const decoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
-      const session = JSON.parse(decoded);
-      if (session && typeof session === 'object' && !session.isSimulation) {
-        realUserRole = session?.role || null;
-        if (Array.isArray(session?.roles)) realUserRoles = session.roles;
-        realManagedFacultyId = session?.managed_faculty_id || null;
-        if (Array.isArray(session?.managed_department_ids)) realManagedDeptIds = session.managed_department_ids;
-        if (session?.custom_permissions) {
-          realCustomPermissions = typeof session.custom_permissions === 'string'
-            ? JSON.parse(session.custom_permissions)
-            : session.custom_permissions;
-        }
-        realUserId = session?.id || session?.userId || null;
-        realEmail = session?.email || null;
-        realName = session?.name || null;
-      }
+      const mintedToken = await signAuthToken(realBundle.dbUser.id);
+      supabaseResponse.cookies.set(TIUS_AUTH_COOKIE, mintedToken, AUTH_COOKIE_OPTIONS);
     } catch {
-      try {
-        const session = JSON.parse(decodeURIComponent(sessionCookie));
-        if (session && typeof session === 'object' && !session.isSimulation) {
-          realUserRole = session?.role || null;
-          if (Array.isArray(session?.roles)) realUserRoles = session.roles;
-          realManagedFacultyId = session?.managed_faculty_id || null;
-          if (Array.isArray(session?.managed_department_ids)) realManagedDeptIds = session.managed_department_ids;
-          if (session?.custom_permissions) {
-            realCustomPermissions = typeof session.custom_permissions === 'string'
-              ? JSON.parse(session.custom_permissions)
-              : session.custom_permissions;
-          }
-          realUserId = session?.id || session?.userId || null;
-          realEmail = session?.email || null;
-          realName = session?.name || null;
-        }
-      } catch {
-        // ignore parse error
-      }
+      // Ignore if secret missing; fails closed on API routes
     }
   }
 
-  const authUserRole = (user?.user_metadata?.role || user?.app_metadata?.role || null) as string | null;
-  if (!realUserRole && authUserRole) {
-    realUserRole = authUserRole;
-    const metaPerms = user?.user_metadata?.custom_permissions || user?.app_metadata?.custom_permissions;
-    if (metaPerms) {
-      realCustomPermissions = typeof metaPerms === 'string' ? JSON.parse(metaPerms) : metaPerms;
-    }
-    realUserId = user?.id || null;
-    realEmail = user?.email || null;
-    realName = user?.user_metadata?.name || null;
-  }
+  // 2. Parse display session cookie cleanly (without corrupting %20) and sync if missing/mismatched
+  const sessionCookieRaw = request.cookies.get(TIUS_SESSION_COOKIE)?.value;
+  const parsedSession = decodeSessionCookieJson(sessionCookieRaw);
 
-  // Verify whether the real primary session belongs to a SUPER_ADMIN
-  let isRealSuperAdmin = realUserRole === 'SUPER_ADMIN' || authUserRole === 'SUPER_ADMIN';
-  if (!isRealSuperAdmin && (realUserId || user?.id || user?.email || realEmail)) {
-    try {
-      let q = supabase.from('users').select('role');
-      if (realUserId && !realUserId.startsWith('demo-') && !realUserId.startsWith('u1111') && !realUserId.startsWith('u8888')) {
-        q = q.eq('id', realUserId);
-      } else if (user?.email || realEmail) {
-        q = q.ilike('email', (user?.email || realEmail)!);
-      }
-      const { data: dbReal } = await q.maybeSingle();
-      if (dbReal?.role === 'SUPER_ADMIN') {
-        isRealSuperAdmin = true;
-        if (!realUserRole) realUserRole = 'SUPER_ADMIN';
-      }
-    } catch {
-      // ignore
-    }
-  }
+  let userRole: string = realBundle.primaryRole;
+  let userRoles = realBundle.effectiveRoles;
+  let managedFacultyId = realBundle.managedFacultyId;
+  let managedDeptIds = realBundle.managedDeptIds;
+  let customPermissions = realBundle.customPermissions;
 
-  // Check for safe simulation cookies
-  const simulatedRole = request.cookies.get('simulated_role')?.value;
-  const simulatedUserCookie = request.cookies.get('tius_simulated_user')?.value;
+  const isRealSuperAdmin = realBundle.effectiveRoles.includes('SUPER_ADMIN');
+
+  // 3. Check for simulation cookies (strictly gated to DB-verified SUPER_ADMIN)
+  const simulatedRoleRaw = request.cookies.get(TIUS_SIM_ROLE_COOKIE)?.value;
+  const simulatedUserRaw = request.cookies.get(TIUS_SIM_USER_COOKIE)?.value;
+  const simulatedUserIdRaw = request.cookies.get(TIUS_SIM_USER_ID_COOKIE)?.value;
+
+  const simulatedRole = safeDecodeScalar(simulatedRoleRaw);
+  const simulatedUserId = safeDecodeScalar(simulatedUserIdRaw);
+  const simUserObj = decodeSessionCookieJson(simulatedUserRaw);
+
   let isSimulating = false;
-  let simUserObj: any = null;
 
-  let userRole: string | null = realUserRole;
-  let userRoles: string[] = realUserRoles;
-  let managedFacultyId: string | null = realManagedFacultyId;
-  let managedDeptIds: string[] = realManagedDeptIds;
-  let customPermissions: Record<string, boolean> = realCustomPermissions;
-  let sessionUserId: string | null = realUserId;
-  let sessionEmail: string | null = realEmail;
-  let sessionName: string | null = realName;
-
-  if (simulatedRole) {
+  if (simulatedRole || simUserObj || simulatedUserId) {
     if (!isRealSuperAdmin) {
       // Unauthorized simulation attempt: Clear simulation cookies
-      supabaseResponse.cookies.set('simulated_role', '', { path: '/', maxAge: 0 });
-      supabaseResponse.cookies.set('tius_simulated_user', '', { path: '/', maxAge: 0 });
-      supabaseResponse.cookies.set('simulated_user_id', '', { path: '/', maxAge: 0 });
+      supabaseResponse.cookies.set(TIUS_SIM_ROLE_COOKIE, '', { path: '/', maxAge: 0 });
+      supabaseResponse.cookies.set(TIUS_SIM_USER_COOKIE, '', { path: '/', maxAge: 0 });
+      supabaseResponse.cookies.set(TIUS_SIM_USER_ID_COOKIE, '', { path: '/', maxAge: 0 });
     } else {
-      // Valid Super Admin simulation active!
       isSimulating = true;
-      userRole = simulatedRole;
-      userRoles = [simulatedRole];
-      managedFacultyId = null;
-      managedDeptIds = [];
+      const targetSimId =
+        simulatedUserId ||
+        (typeof simUserObj?.id === 'string' && simUserObj.id.trim()
+          ? simUserObj.id.trim()
+          : null);
 
-      if (simulatedUserCookie) {
-        try {
-          const raw = simulatedUserCookie;
-          const decoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
-          simUserObj = JSON.parse(decoded);
-          if (simUserObj && typeof simUserObj === 'object') {
-            if (simUserObj.role) userRole = simUserObj.role;
-            if (Array.isArray(simUserObj.roles)) userRoles = simUserObj.roles;
-            else if (simUserObj.role) userRoles = [simUserObj.role];
-            managedFacultyId = simUserObj.managed_faculty_id || null;
-            if (Array.isArray(simUserObj.managed_department_ids)) managedDeptIds = simUserObj.managed_department_ids;
-            if (simUserObj.custom_permissions) {
-              customPermissions = typeof simUserObj.custom_permissions === 'string'
-                ? JSON.parse(simUserObj.custom_permissions)
-                : simUserObj.custom_permissions;
-            }
-            sessionUserId = simUserObj.id || null;
-            sessionEmail = simUserObj.email || null;
-            sessionName = simUserObj.name || null;
-          }
-        } catch {
-          // ignore parse error
-        }
-      }
-    }
-  }
+      const simBundle =
+        targetSimId && targetSimId !== realBundle.dbUser.id
+          ? await fetchUserBundleInEdge(targetSimId)
+          : null;
 
-  // Allow query param override in development or for preview switching ONLY for verified Super Admin
-  const queryRole = request.nextUrl.searchParams.get('role');
-  if (queryRole && isRealSuperAdmin) {
-    userRole = queryRole;
-    userRoles = [queryRole];
-  }
+      if (simBundle) {
+        userRole = simBundle.primaryRole;
+        userRoles = simBundle.effectiveRoles;
+        managedFacultyId = simBundle.managedFacultyId;
+        managedDeptIds = simBundle.managedDeptIds;
+        customPermissions = simBundle.customPermissions;
 
-  // Refresh roles, leadership assignments, and customPermissions from DB when accessing role/protected routes
-  const isProtectedPath = pathname.startsWith('/admin') || pathname.startsWith('/finance') || pathname.startsWith('/payroll');
-  const isHodPath = pathname === '/hod' || pathname.startsWith('/hod/');
-  const isDeanPath = pathname === '/dean' || pathname.startsWith('/dean/');
-
-  const currentDerivedRoles = getEffectiveRoles({
-    role: userRole,
-    roles: userRoles,
-    managed_faculty_id: managedFacultyId,
-    managed_department_ids: managedDeptIds,
-  });
-
-  const shouldSyncFromDb =
-    (sessionUserId || sessionEmail || user?.email) &&
-    ((isProtectedPath && (Object.keys(customPermissions).length === 0 || userRoles.length === 0)) ||
-      (isHodPath && !currentDerivedRoles.includes('HOD') && !currentDerivedRoles.includes('SUPER_ADMIN')) ||
-      (isDeanPath && !currentDerivedRoles.includes('DEAN') && !currentDerivedRoles.includes('SUPER_ADMIN')));
-
-  if (shouldSyncFromDb) {
-    try {
-      let query = supabase.from('users').select('id, name, role, roles, email, custom_permissions, managed_faculty_id, managed_department_ids');
-      if (
-        sessionUserId &&
-        !sessionUserId.startsWith('demo-') &&
-        !sessionUserId.startsWith('u1111') &&
-        !sessionUserId.startsWith('u2222') &&
-        !sessionUserId.startsWith('u4444') &&
-        !sessionUserId.startsWith('u8888')
-      ) {
-        query = query.eq('id', sessionUserId);
-      } else if (sessionEmail) {
-        query = query.ilike('email', sessionEmail);
-      } else if (user?.email) {
-        query = query.ilike('email', user.email);
-      }
-
-      const { data: dbUser, error: dbErr } = await query.maybeSingle();
-      if (dbErr) console.warn('Middleware DB query error:', dbErr);
-      if (dbUser) {
-        if (!userRole) userRole = dbUser.role;
-        managedFacultyId = dbUser.managed_faculty_id || managedFacultyId || null;
-        if (Array.isArray(dbUser.managed_department_ids)) {
-          managedDeptIds = dbUser.managed_department_ids;
-        }
-        const [{ data: dhRows }, { data: facRow }] = await Promise.all([
-          supabase.from('department_heads').select('department_id').eq('user_id', dbUser.id),
-          supabase.from('faculties').select('id').eq('dean_user_id', dbUser.id).maybeSingle(),
-        ]);
-        managedDeptIds = Array.from(
-          new Set([
-            ...managedDeptIds,
-            ...((dhRows || []).map((dh: { department_id: string }) => dh.department_id)),
-          ].filter(Boolean))
-        );
-        if (!managedFacultyId && (facRow as any)?.id) {
-          managedFacultyId = (facRow as any).id;
-        }
-        userRoles = getEffectiveRoles({
-          role: dbUser.role,
-          roles: dbUser.roles,
-          managed_faculty_id: managedFacultyId,
-          managed_department_ids: managedDeptIds,
+        const updatedSim = {
+          ...(simUserObj || {}),
+          id: simBundle.dbUser.id,
+          name: simBundle.dbUser.name,
+          email: simBundle.dbUser.email,
+          role: simBundle.primaryRole,
+          roles: simBundle.effectiveRoles,
+          managed_faculty_id: simBundle.managedFacultyId,
+          managed_department_ids: simBundle.managedDeptIds,
+          custom_permissions: simBundle.customPermissions,
+          isSimulation: true,
+        };
+        supabaseResponse.cookies.set(TIUS_SIM_USER_COOKIE, JSON.stringify(updatedSim), {
+          path: '/',
+          maxAge: 86400,
+          sameSite: 'lax',
         });
-
-        if (dbUser.custom_permissions && typeof dbUser.custom_permissions === 'object') {
-          customPermissions = dbUser.custom_permissions;
-        }
-
-        if (isSimulating) {
-          const updatedSim = {
-            ...(simUserObj || {}),
-            id: dbUser.id,
-            name: dbUser.name || sessionName,
-            email: dbUser.email || sessionEmail,
-            role: userRole || dbUser.role,
-            roles: userRoles,
-            managed_faculty_id: managedFacultyId,
-            managed_department_ids: managedDeptIds,
-            custom_permissions: customPermissions,
-            isSimulation: true,
-          };
-          supabaseResponse.cookies.set('tius_simulated_user', encodeURIComponent(JSON.stringify(updatedSim)), {
-            path: '/',
-            maxAge: 86400,
-          });
-          supabaseResponse.cookies.set('simulated_role', userRole || dbUser.role, {
-            path: '/',
-            maxAge: 86400,
-          });
-        } else {
-          const updatedSession = {
-            id: dbUser.id,
-            name: dbUser.name || sessionName,
-            email: dbUser.email || sessionEmail || user?.email,
-            role: userRole || dbUser.role,
-            roles: userRoles,
-            managed_faculty_id: managedFacultyId,
-            managed_department_ids: managedDeptIds,
-            custom_permissions: customPermissions,
-            isSimulation: false,
-          };
-          supabaseResponse.cookies.set('tius_session', encodeURIComponent(JSON.stringify(updatedSession)), {
-            path: '/',
-            maxAge: 604800,
-          });
-        }
+        supabaseResponse.cookies.set(TIUS_SIM_ROLE_COOKIE, simBundle.primaryRole, {
+          path: '/',
+          maxAge: 86400,
+          sameSite: 'lax',
+        });
+      } else if (simulatedRole && VALID_ROLES.has(simulatedRole)) {
+        userRole = simulatedRole;
+        userRoles = [simulatedRole as (typeof userRoles)[number]];
+        managedFacultyId = null;
+        managedDeptIds = [];
+        customPermissions = {};
       }
-    } catch (err) {
-      console.error('Middleware DB exception:', err);
     }
+  }
+
+  // Allow query param override ONLY for DB-verified Super Admin
+  const queryRole = request.nextUrl.searchParams.get('role');
+  if (queryRole && VALID_ROLES.has(queryRole) && isRealSuperAdmin) {
+    userRole = queryRole;
+    userRoles = [queryRole as (typeof userRoles)[number]];
+  }
+
+  // Ensure tius_session is present & matches verified real user (never double-encoded)
+  const claimedSessionId =
+    typeof parsedSession?.id === 'string'
+      ? parsedSession.id
+      : typeof parsedSession?.userId === 'string'
+      ? parsedSession.userId
+      : null;
+
+  if (!parsedSession || claimedSessionId !== realBundle.dbUser.id || shouldMintAuthCookie) {
+    const updatedSession = {
+      id: realBundle.dbUser.id,
+      userId: realBundle.dbUser.id,
+      name: realBundle.dbUser.name,
+      email: realBundle.dbUser.email,
+      role: realBundle.primaryRole,
+      roles: realBundle.effectiveRoles,
+      roleTitle: realBundle.dbUser.academic_title || realBundle.primaryRole,
+      avatarUrl:
+        realBundle.dbUser.avatar_url ||
+        `https://ui-avatars.com/api/?name=${encodeURIComponent(realBundle.dbUser.name || 'User')}&background=e5eeff&color=0b1c30&bold=true`,
+      staffId: realBundle.dbUser.staff_id || '',
+      department_id: realBundle.dbUser.department_id || null,
+      managed_faculty_id: realBundle.managedFacultyId,
+      managed_department_ids: realBundle.managedDeptIds,
+      department_ids: realBundle.dbUser.department_ids || [],
+      departments: realBundle.dbUser.departments || [],
+      custom_permissions: realBundle.customPermissions,
+      isSimulation: false,
+    };
+    supabaseResponse.cookies.set(TIUS_SESSION_COOKIE, JSON.stringify(updatedSession), {
+      path: '/',
+      httpOnly: false,
+      maxAge: AUTH_COOKIE_MAX_AGE,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+    });
   }
 
   const effectiveRoles = getEffectiveRoles({
@@ -286,32 +350,17 @@ export async function middleware(request: NextRequest) {
   });
 
   // Default portal destinations per held roles
-  const getDefaultPortal = (_role?: string | null): string => {
+  const getDefaultPortal = (): string => {
     if (effectiveRoles.length > 0) {
       return getDefaultPortalForRoles(effectiveRoles);
     }
     return '/login';
   };
 
-  const isAuthenticated = !!(user || (realUserId && realUserRole));
-
-  // 1. Unauthenticated route protection: guest visitors must strictly be redirected to /login
-  if (!isAuthenticated) {
-    if (pathname === '/login') {
-      return supabaseResponse;
-    }
-    const url = request.nextUrl.clone();
-    url.pathname = '/login';
-    if (pathname !== '/') {
-      url.searchParams.set('returnTo', pathname);
-    }
-    return NextResponse.redirect(url);
-  }
-
   // 2. Root route handling: Redirect authenticated users to their respective default portal
   if (pathname === '/') {
     const url = request.nextUrl.clone();
-    url.pathname = getDefaultPortal(userRole);
+    url.pathname = getDefaultPortal();
     return NextResponse.redirect(url);
   }
 
@@ -320,7 +369,7 @@ export async function middleware(request: NextRequest) {
     const errorParam = request.nextUrl.searchParams.get('error') || request.nextUrl.searchParams.get('denied');
     if (!errorParam) {
       const url = request.nextUrl.clone();
-      url.pathname = getDefaultPortal(userRole);
+      url.pathname = getDefaultPortal();
       return NextResponse.redirect(url);
     }
     return supabaseResponse;
@@ -338,7 +387,7 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(url);
     } else {
       const url = request.nextUrl.clone();
-      url.pathname = getDefaultPortal(userRole);
+      url.pathname = getDefaultPortal();
       return NextResponse.redirect(url);
     }
   }
@@ -355,7 +404,7 @@ export async function middleware(request: NextRequest) {
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
 
   let allowed = false;
-  let redirectUrl = getDefaultPortal(userRole);
+  let redirectUrl = getDefaultPortal();
   let deniedReason = 'role_isolation';
 
   const isSuperAdmin = effectiveRoles.includes('SUPER_ADMIN');
@@ -364,55 +413,52 @@ export async function middleware(request: NextRequest) {
   // Load dynamic role permissions from system_settings for role governance
   let rolePermissions: Record<string, Record<string, boolean>> | null = null;
   if (isAdminRoute || isFinanceRoute || isDeanRoute) {
-    try {
-      const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/system_settings?select=role_permissions&limit=1`;
-      const res = await fetch(url, {
-        headers: {
-          apikey: process.env.SUPABASE_SERVICE_ROLE_KEY!,
-          Authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY!}`,
-        },
-        cache: 'no-store',
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.[0]?.role_permissions && typeof data[0].role_permissions === 'object') {
-          rolePermissions = data[0].role_permissions;
-        }
-      }
-    } catch {
-      // fallback to defaults if database query fails
+    const settingsRows = await serviceRestGet<Array<{ role_permissions?: Record<string, Record<string, boolean>> }>>(
+      'system_settings?select=role_permissions&limit=1'
+    );
+    if (settingsRows?.[0]?.role_permissions && typeof settingsRows[0].role_permissions === 'object') {
+      rolePermissions = settingsRows[0].role_permissions;
     }
   }
 
   // 1. Finance Route (/finance, /finance/*)
   if (isFinanceRoute) {
-    const isArchiveRoute = pathname === '/finance/archive' || pathname.startsWith('/finance/archive/') || pathname.startsWith('/payroll/archive');
+    const isArchiveRoute =
+      pathname === '/finance/archive' ||
+      pathname.startsWith('/finance/archive/') ||
+      pathname.startsWith('/payroll/archive');
     if (isArchiveRoute) {
-      const canViewPaymentArchive = resolveEffectivePermissionForRoles('can_view_payment_archive', effectiveRoles, perms, rolePermissions);
+      const canViewPaymentArchive = resolveEffectivePermissionForRoles(
+        'can_view_payment_archive',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
       if (canViewPaymentArchive || isSuperAdmin || effectiveRoles.includes('ACCOUNTANT')) {
         allowed = true;
       } else {
         allowed = false;
-        redirectUrl = getDefaultPortal(userRole);
+        redirectUrl = getDefaultPortal();
         deniedReason = 'role_isolation';
       }
     } else {
-      const canViewFinance = resolveEffectivePermissionForRoles('can_view_finance', effectiveRoles, perms, rolePermissions);
+      const canViewFinance = resolveEffectivePermissionForRoles(
+        'can_view_finance',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
 
-      if (
-        effectiveRoles.includes('ACCOUNTANT') ||
-        isSuperAdmin ||
-        canViewFinance
-      ) {
+      if (effectiveRoles.includes('ACCOUNTANT') || isSuperAdmin || canViewFinance) {
         allowed = true;
       } else {
         allowed = false;
-        redirectUrl = getDefaultPortal(userRole);
+        redirectUrl = getDefaultPortal();
         deniedReason = 'role_isolation';
       }
     }
   }
-  
+
   // 2. Teacher Route (/teacher, /teacher/*)
   else if (isTeacherRoute) {
     if (
@@ -426,7 +472,7 @@ export async function middleware(request: NextRequest) {
       allowed = true;
     } else {
       allowed = false;
-      redirectUrl = getDefaultPortal(userRole);
+      redirectUrl = getDefaultPortal();
       deniedReason = 'role_isolation';
     }
   }
@@ -437,7 +483,7 @@ export async function middleware(request: NextRequest) {
       allowed = true;
     } else {
       allowed = false;
-      redirectUrl = getDefaultPortal(userRole);
+      redirectUrl = getDefaultPortal();
       deniedReason = 'role_isolation';
     }
   }
@@ -448,7 +494,7 @@ export async function middleware(request: NextRequest) {
       allowed = true;
     } else {
       allowed = false;
-      redirectUrl = getDefaultPortal(userRole);
+      redirectUrl = getDefaultPortal();
       deniedReason = 'role_isolation';
     }
   }
@@ -460,12 +506,17 @@ export async function middleware(request: NextRequest) {
       effectiveRoles.includes('COORDINATOR') ||
       isSuperAdmin ||
       effectiveRoles.includes('IT_ADMIN') ||
-      resolveEffectivePermissionForRoles('can_review_dean_requests', effectiveRoles, perms, rolePermissions)
+      resolveEffectivePermissionForRoles(
+        'can_review_dean_requests',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      )
     ) {
       allowed = true;
     } else {
       allowed = false;
-      redirectUrl = getDefaultPortal(userRole);
+      redirectUrl = getDefaultPortal();
       deniedReason = 'role_isolation';
     }
   }
@@ -483,24 +534,58 @@ export async function middleware(request: NextRequest) {
     const isAdminDashboardPath = pathname === '/admin';
 
     if (isSuperAdmin) {
-      // Real Super Admin hitting /admin redirects to /admin/roles
       if (isAdminDashboardPath) {
         const url = request.nextUrl.clone();
         url.pathname = '/admin/roles';
         return NextResponse.redirect(url);
       }
-      // Super Admin has unrestricted access to all admin routes
       allowed = true;
     } else {
-      // For IT_ADMIN and all other roles, evaluate granular effective permissions
-      const canManageRoles = effectiveRoles.includes('IT_ADMIN') || resolveEffectivePermissionForRoles('can_manage_roles', effectiveRoles, perms, rolePermissions);
-      const canManageSettings = resolveEffectivePermissionForRoles('can_manage_settings', effectiveRoles, perms, rolePermissions);
-      const canManageRates = resolveEffectivePermissionForRoles('can_manage_rates', effectiveRoles, perms, rolePermissions);
-      const canManageStructure = resolveEffectivePermissionForRoles('can_manage_structure', effectiveRoles, perms, rolePermissions);
-      const canAuditLogs = resolveEffectivePermissionForRoles('can_audit_logs', effectiveRoles, perms, rolePermissions);
-      const canBatchImport = resolveEffectivePermissionForRoles('can_batch_import', effectiveRoles, perms, rolePermissions);
-      const canExportPayroll = resolveEffectivePermissionForRoles('can_export_payroll', effectiveRoles, perms, rolePermissions);
-      const canViewDepartments = resolveEffectivePermissionForRoles('can_view_all_departments', effectiveRoles, perms, rolePermissions);
+      const canManageRoles =
+        effectiveRoles.includes('IT_ADMIN') ||
+        resolveEffectivePermissionForRoles('can_manage_roles', effectiveRoles, perms, rolePermissions);
+      const canManageSettings = resolveEffectivePermissionForRoles(
+        'can_manage_settings',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+      const canManageRates = resolveEffectivePermissionForRoles(
+        'can_manage_rates',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+      const canManageStructure = resolveEffectivePermissionForRoles(
+        'can_manage_structure',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+      const canAuditLogs = resolveEffectivePermissionForRoles(
+        'can_audit_logs',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+      const canBatchImport = resolveEffectivePermissionForRoles(
+        'can_batch_import',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+      const canExportPayroll = resolveEffectivePermissionForRoles(
+        'can_export_payroll',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+      const canViewDepartments = resolveEffectivePermissionForRoles(
+        'can_view_all_departments',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
 
       if (isAdminDashboardPath) {
         const url = request.nextUrl.clone();
@@ -511,68 +596,67 @@ export async function middleware(request: NextRequest) {
         else if (canManageSettings) url.pathname = '/admin/settings';
         else if (canBatchImport) url.pathname = '/admin/import';
         else if (canExportPayroll) url.pathname = '/admin/reports';
-        else url.pathname = getDefaultPortal(userRole);
+        else url.pathname = getDefaultPortal();
         return NextResponse.redirect(url);
       }
 
       if (isRolesPath) {
         allowed = canManageRoles;
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       } else if (isSettingsPath) {
         allowed = canManageSettings;
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       } else if (isRatesPath) {
         allowed = canManageRates;
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       } else if (isStructurePath) {
         allowed = canManageStructure;
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       } else if (isAuditPath) {
         allowed = canAuditLogs;
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       } else if (isImportPath) {
         allowed = canBatchImport;
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       } else if (isReportsPath) {
         allowed = canExportPayroll;
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       } else if (isDepartmentsPath) {
         allowed = canViewDepartments;
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       } else {
         allowed = Object.values(perms).some(Boolean);
         if (!allowed) {
-          redirectUrl = getDefaultPortal(userRole);
+          redirectUrl = getDefaultPortal();
           deniedReason = 'permission_required';
         }
       }
     }
   } else {
-    // Other miscellaneous authenticated routes are allowed
     allowed = true;
   }
 
@@ -583,18 +667,14 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
+  // Keep lint happy if isSimulating isn't read later
+  void isSimulating;
+
   return supabaseResponse;
 }
 
 export const config = {
   matcher: [
-    /*
-     * Match all request paths except for the ones starting with:
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     * - images, svg, icons
-     */
     '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 };
