@@ -1,13 +1,13 @@
 'use client';
 
 import React from 'react';
-import { Plus, CalendarCog, Lock, Send } from 'lucide-react';
+import { Plus, CalendarCog, Lock } from 'lucide-react';
 import { Department } from '@/types/database';
 
 interface HodHeaderProps {
   department: Department;
   onOpenLogModal?: () => void;
-  pendingCount: number;
+  pendingCount?: number;
   onOpenCycleSettings?: () => void;
   isCycleLocked?: boolean;
   title?: string;
@@ -17,7 +17,6 @@ interface HodHeaderProps {
 export function HodHeader({
   department,
   onOpenLogModal,
-  pendingCount,
   onOpenCycleSettings,
   isCycleLocked,
   title,
@@ -40,8 +39,8 @@ export function HodHeader({
           </p>
         ) : (
           <p className="text-xs sm:text-sm text-slate-500 max-w-3xl">
-            Submit and track instructional extra hours and laboratory practicals for faculty in{' '}
-            <strong className="text-slate-800">{department.name}</strong>. Requests route through Faculty Dean endorsement followed by Academic Coordinator approval.
+            Academic staff directory, contract types, and weekly extra-hours caps for{' '}
+            <strong className="text-slate-800">{department.name}</strong>.
           </p>
         )}
       </div>

@@ -1,50 +1,21 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import { HodHeader } from '@/components/hod/HodHeader';
-import { HodMetricCards } from '@/components/hod/HodMetricCards';
 import { UserTable } from '@/components/admin/UserTable';
-import { EditTimesheetModal } from '@/components/hod/EditTimesheetModal';
-import {
-  getTeachersForHodDepartments,
-  getDepartmentTimesheets,
-  updateTimesheet,
-  deleteTimesheet,
-} from '@/lib/services/hodService';
-import { getActiveTIUPayrollCycle } from '@/lib/utils';
-import { isTimesheetInWorkloadCycle } from '@/lib/utils/workloadMatrix';
-import { UniversityUser, Department, Timesheet } from '@/types/database';
+import { UniversityUser, Department, SystemSettings, PayrollSettings } from '@/types/database';
 import { Building2, Layers, CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { useSession } from '@/lib/context/SessionContext';
 import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModal';
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
 import { getPayrollSettings, updatePayrollSettings } from '@/lib/services/payrollSettingsService';
-import {
-  getSystemSettings,
-  updateSystemSettings,
-  checkCanViewCurrency,
-  checkCanEditCurrency,
-} from '@/lib/services/systemSettingsService';
-import { SystemSettings, PayrollSettings } from '@/types/database';
+import { getSystemSettings, updateSystemSettings } from '@/lib/services/systemSettingsService';
 
 export default function HodPage() {
   const session = useSession();
-  const [hodUser, setHodUser] = useState<UniversityUser>({
-    id: '',
-    name: 'Head of Department',
-    email: '',
-    academic_title: '',
-    role: 'HOD',
-    department_id: null,
-    employment_type: 'FULL_TIME',
-    hourly_rate: 0,
-    staff_id: '',
-    avatar_url: null,
-    is_active: true,
-  });
 
   const [managedDepartments, setManagedDepartments] = useState<Department[]>([]);
   const [selectedDeptId, setSelectedDeptId] = useState<string>('ALL');
@@ -56,14 +27,10 @@ export default function HodPage() {
     faculty: 'Academic Faculty',
   });
 
-  const [teachers, setTeachers] = useState<UniversityUser[]>([]);
   const [departmentFaculty, setDepartmentFaculty] = useState<UniversityUser[]>([]);
   const [allDepartments, setAllDepartments] = useState<Department[]>([]);
-  const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
 
   // Modals state
-  const [editingTimesheet, setEditingTimesheet] = useState<Timesheet | null>(null);
   const [isCurrencyModalOpen, setIsCurrencyModalOpen] = useState(false);
   const [isCycleModalOpen, setIsCycleModalOpen] = useState(false);
   const [systemSettings, setSystemSettings] = useState<SystemSettings | null>(null);
@@ -109,8 +76,6 @@ export default function HodPage() {
     const supabase = createClient();
     async function initialFetch() {
       try {
-        setIsLoading(true);
-
         // 1. Resolve current active HOD email from session/cookie/localStorage
         let activeEmail = session.user?.email || '';
         if (!activeEmail && typeof window !== 'undefined') {
@@ -182,9 +147,6 @@ export default function HodPage() {
           }
 
           targetDeptIds = Array.from(deptIdSet);
-          hodProfile.managed_department_ids = targetDeptIds;
-
-          if (!ignore) setHodUser(hodProfile as UniversityUser);
 
           // Map to full Department objects
           const resolvedDepts = allDeptsList.filter((d) => targetDeptIds.includes(d.id));
@@ -207,14 +169,7 @@ export default function HodPage() {
           }
         }
 
-        // 4. Fetch teachers and department timesheets
-        const fetchedTeachers = await getTeachersForHodDepartments(hodProfile as UniversityUser);
-        if (!ignore) setTeachers(fetchedTeachers);
-
-        const fetchedTimesheets = await getDepartmentTimesheets(targetDeptIds, fetchedTeachers, hodProfile?.departments);
-        if (!ignore) setTimesheets(fetchedTimesheets);
-
-        // 5. Fetch scoped department faculty for the Directory
+        // 4. Fetch scoped department faculty for the Directory
         let facultyQuery = supabase
           .from('users')
           .select('*, department:departments(*)')
@@ -231,39 +186,13 @@ export default function HodPage() {
         }
       } catch (err) {
         console.error('[HOD Page] Exception fetching department data:', err);
-      } finally {
-        if (!ignore) setIsLoading(false);
       }
     }
 
     initialFetch();
 
-    let debounceTimer: NodeJS.Timeout | null = null;
-    const channel = supabase
-      .channel('realtime-hod-dashboard')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'timesheets' },
-        (payload: any) => {
-          if (payload.eventType === 'INSERT' && payload.new) {
-            setTimesheets((prev) => {
-              const newTs = payload.new as Timesheet;
-              if (prev.some((t) => t.id === newTs.id)) return prev;
-              return [newTs, ...prev];
-            });
-          }
-          if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => {
-            initialFetch();
-          }, 300);
-        }
-      )
-      .subscribe();
-
     return () => {
       ignore = true;
-      if (debounceTimer) clearTimeout(debounceTimer);
-      supabase.removeChannel(channel);
     };
   }, [session.user?.id, session.user?.email]);
 
@@ -273,104 +202,10 @@ export default function HodPage() {
     return managedDepartments.find((d) => d.id === selectedDeptId) || department;
   }, [selectedDeptId, managedDepartments, department]);
 
-  const scopedTeachers = useMemo(() => {
-    if (selectedDeptId === 'ALL') return teachers;
-    return teachers.filter((t) => t.department_id === selectedDeptId);
-  }, [teachers, selectedDeptId]);
-
   const scopedFaculty = useMemo(() => {
     if (selectedDeptId === 'ALL') return departmentFaculty;
     return departmentFaculty.filter((f) => f.department_id === selectedDeptId);
   }, [departmentFaculty, selectedDeptId]);
-
-  const scopedTimesheets = useMemo(() => {
-    let list = timesheets;
-    if (selectedDeptId !== 'ALL') {
-      const targetDeptName = managedDepartments.find((d) => d.id === selectedDeptId)?.name;
-      list = timesheets.filter((t) => {
-        if (t.department_id && t.department_id === selectedDeptId) return true;
-        if (targetDeptName && t.department && t.department.toLowerCase().includes(targetDeptName.toLowerCase())) {
-          return true;
-        }
-        if (t.teacher?.department_id === selectedDeptId) return true;
-        return false;
-      });
-    }
-    return [...list].sort((a, b) => {
-      const timeA = new Date(a.created_at || a.date).getTime();
-      const timeB = new Date(b.created_at || b.date).getTime();
-      return timeB - timeA; // Descending: newest on top
-    });
-  }, [timesheets, selectedDeptId, managedDepartments]);
-
-  // Aggregate metric calculations strictly scoped to the current active billing cycle
-  // (matching /hod/workload: excludes closed historical cycles, REJECTED, and EXPIRED rows)
-  const metrics = useMemo(() => {
-    const activeCycle = getActiveTIUPayrollCycle();
-    const seenIds = new Set<string>();
-    const activeCycleTimesheets = scopedTimesheets.filter((t) => {
-      if (!t?.id || seenIds.has(t.id)) return false;
-      seenIds.add(t.id);
-      return isTimesheetInWorkloadCycle(t, activeCycle, true);
-    });
-
-    const isPendingStatus = (status?: string | null) => {
-      const s = String(status || '').toUpperCase();
-      return (
-        s === 'PENDING' ||
-        s === 'PENDING_HOD_APPROVAL' ||
-        s === 'PENDING_DEAN' ||
-        s === 'PENDING_COORDINATOR'
-      );
-    };
-
-    const isApprovedStatus = (status?: string | null) => {
-      const s = String(status || '').toUpperCase();
-      return s === 'APPROVED' || s === 'PAID';
-    };
-
-    const totalHours = activeCycleTimesheets
-      .filter((t) => isApprovedStatus(t.status) || isPendingStatus(t.status))
-      .reduce((acc, t) => acc + Number(t.hours || 0), 0);
-    const pendingCount = activeCycleTimesheets.filter((t) => isPendingStatus(t.status)).length;
-    const approvedCount = activeCycleTimesheets.filter((t) => isApprovedStatus(t.status)).length;
-    const rejectedCount = activeCycleTimesheets.filter(
-      (t) => String(t.status || '').toUpperCase() === 'REJECTED'
-    ).length;
-
-    return {
-      totalHours: Math.round(totalHours * 10) / 10,
-      activeTeachersCount: scopedTeachers.length,
-      pendingCount,
-      approvedCount,
-      rejectedCount,
-    };
-  }, [scopedTimesheets, scopedTeachers]);
-
-  // Handle Edit Timesheet
-  const handleSaveEdit = async (id: string, updates: Partial<Timesheet>) => {
-    const res = await updateTimesheet(id, updates);
-    if (res.success) {
-      setTimesheets((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, ...updates } : item))
-      );
-      showToast('Request Updated', 'The submitted request has been updated successfully.');
-    } else {
-      showToast('Update Failed', res.error || 'Failed to update timesheet.');
-    }
-  };
-
-  // Handle Delete Timesheet
-  const handleDeleteTimesheet = async (id: string) => {
-    if (!confirm('Are you sure you want to withdraw and delete this submitted request?')) return;
-    const res = await deleteTimesheet(id);
-    if (res.success) {
-      setTimesheets((prev) => prev.filter((item) => item.id !== id));
-      showToast('Request Withdrawn', 'The request has been deleted from the outbox.');
-    } else {
-      showToast('Delete Failed', res.error || 'Failed to delete request.');
-    }
-  };
 
   return (
     <div className="min-h-screen bg-[#f8f9ff]">
@@ -378,7 +213,6 @@ export default function HodPage() {
       <Sidebar
         activeItem="hod"
         activeRole={session.user?.role || session.role || 'HOD'}
-        pendingRequestsCount={metrics.pendingCount}
         onOpenCurrencySettings={canViewCurrency ? () => setIsCurrencyModalOpen(true) : undefined}
         onOpenCycleSettings={canManageCycles ? () => setIsCycleModalOpen(true) : undefined}
       />
@@ -398,18 +232,17 @@ export default function HodPage() {
 
         {/* Page Main Content */}
         <main className={`w-full ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-20 px-3 sm:px-6 lg:px-8`}>
-          <div className="max-w-7xl mx-auto space-y-6 pt-2">
+          <div className="max-w-7xl mx-auto space-y-5 pt-2">
             {/* Top Header Banner */}
             <HodHeader
               department={activeDepartmentObj}
               title="Department Faculty Hub"
               subtitle={
                 <>
-                  Manage faculty instructional workloads and review department staffing in{' '}
-                  <strong className="text-slate-800">{activeDepartmentObj.name}</strong>. Requests route through Faculty Dean endorsement followed by Academic Coordinator approval.
+                  Academic staff directory, contract types, and weekly extra-hours caps for{' '}
+                  <strong className="text-slate-800">{activeDepartmentObj.name}</strong>.
                 </>
               }
-              pendingCount={metrics.pendingCount}
               onOpenCycleSettings={canManageCycles ? () => setIsCycleModalOpen(true) : undefined}
               isCycleLocked={Boolean(payrollSettings?.is_locked)}
             />
@@ -440,16 +273,13 @@ export default function HodPage() {
                     }`}
                   >
                     <Layers className="w-3.5 h-3.5" />
-                    <span>All Departments ({timesheets.length})</span>
+                    <span>All Departments ({departmentFaculty.length})</span>
                   </button>
 
                   {managedDepartments.map((dept) => {
-                    const deptCount = timesheets.filter((t) => {
-                      if (t.department_id === dept.id) return true;
-                      if (t.department && t.department.toLowerCase().includes(dept.name.toLowerCase())) return true;
-                      if (t.teacher?.department_id === dept.id) return true;
-                      return false;
-                    }).length;
+                    const deptCount = departmentFaculty.filter(
+                      (f) => f.department_id === dept.id
+                    ).length;
 
                     return (
                       <button
@@ -471,15 +301,6 @@ export default function HodPage() {
               </div>
             )}
 
-            {/* Metric Cards (Outbox & Submissions Overview) */}
-            <HodMetricCards
-              totalHours={metrics.totalHours}
-              activeTeachersCount={metrics.activeTeachersCount}
-              pendingCount={metrics.pendingCount}
-              approvedCount={metrics.approvedCount}
-              rejectedCount={metrics.rejectedCount}
-            />
-
             {/* Department Faculty Directory */}
             <UserTable
               users={scopedFaculty}
@@ -491,14 +312,6 @@ export default function HodPage() {
           </div>
         </main>
       </div>
-
-      {/* Edit Timesheet Modal */}
-      <EditTimesheetModal
-        isOpen={!!editingTimesheet}
-        timesheet={editingTimesheet}
-        onClose={() => setEditingTimesheet(null)}
-        onSave={handleSaveEdit}
-      />
 
       {/* Currency Settings Modal */}
       {canViewCurrency && systemSettings && (
