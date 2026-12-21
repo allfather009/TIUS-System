@@ -3,17 +3,12 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, ArrowRight } from 'lucide-react';
 
 function LoginContent() {
   const searchParams = useSearchParams();
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [attemptedEmail, setAttemptedEmail] = useState<string | null>(null);
-
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPasswordForm, setShowPasswordForm] = useState(false);
 
   useEffect(() => {
     try {
@@ -33,16 +28,15 @@ function LoginContent() {
   const deniedParam = searchParams.get('denied');
   const errorParam = searchParams.get('error');
   const msgParam = searchParams.get('message');
-  const emailParam = searchParams.get('email') || searchParams.get('attempted_email');
+  const effectiveAttemptedEmail = searchParams.get('email') || searchParams.get('attempted_email');
 
-  const effectiveErrorMessage = errorMessage || (
-    deniedParam === 'role_isolation'
+  const effectiveErrorMessage =
+    errorMessage ||
+    (deniedParam === 'role_isolation'
       ? 'Access Denied: Your assigned role does not have authorization to access that portal.'
-      : (errorParam === 'unauthorized' || errorParam === 'access_denied')
-      ? (msgParam || 'Access Denied: Your account is not authorized. Contact the Academic Coordinator.')
-      : (msgParam || null)
-  );
-  const effectiveAttemptedEmail = attemptedEmail || emailParam;
+      : errorParam === 'unauthorized' || errorParam === 'access_denied'
+      ? msgParam || 'Access Denied: Your account is not authorized. Contact the Academic Coordinator.'
+      : msgParam || null);
 
   const handleMicrosoftLogin = async () => {
     setLoading(true);
@@ -65,48 +59,9 @@ function LoginContent() {
       }
     } catch (err: unknown) {
       console.error('SSO Error:', err);
-      setErrorMessage(err instanceof Error ? err.message : 'An unexpected error occurred during sign-in.');
-      setLoading(false);
-    }
-  };
-
-  const handlePasswordLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-    setErrorMessage(null);
-
-    try {
-      const cleanEmail = email.trim().toLowerCase();
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, password }),
-      });
-
-      const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.success) {
-        setAttemptedEmail(cleanEmail);
-        setErrorMessage(data?.error || 'Invalid institutional email or password.');
-        setLoading(false);
-        return;
-      }
-
-      try {
-        if (data.user) {
-          localStorage.setItem('tius_session_role', data.user.role || '');
-          localStorage.setItem('tius_session_email', data.user.email || cleanEmail);
-          localStorage.setItem(
-            'tius_custom_permissions',
-            JSON.stringify(data.user.custom_permissions || {})
-          );
-        }
-      } catch {
-        // ignore
-      }
-
-      window.location.href = data.redirectTo || '/';
-    } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Authentication failed.');
+      setErrorMessage(
+        err instanceof Error ? err.message : 'An unexpected error occurred during sign-in.'
+      );
       setLoading(false);
     }
   };
@@ -121,28 +76,23 @@ function LoginContent() {
 
           {/* Main Card Container */}
           <div className="w-full bg-white shadow-2xl rounded-3xl p-6 sm:p-10 flex flex-col items-center text-center relative border border-slate-100 transition-all duration-300">
-            {/* Institutional Logo Header */}
-            <div className="relative mb-6 group">
-              <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-[#eff4ff] flex items-center justify-center p-2 shadow-sm transition-transform duration-300 group-hover:scale-105 border border-blue-50">
+            {/* Institutional Logo Header (Clean Crest Frame) */}
+            <div className="mb-6 group">
+              <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-[#eff4ff] flex items-center justify-center p-2.5 shadow-sm transition-transform duration-300 group-hover:scale-105 border border-blue-50">
                 <img
                   alt="Tishk International University Sulaimani Logo"
                   className="w-full h-full object-contain rounded-xl"
                   src="https://lh3.googleusercontent.com/aida-public/AB6AXuDoDDRqJXEliwiAbQj3HE8fZbuJHyNLm4oXuQQ5QO7nQeR8qOdesMMJqIyGvqtkCY9Rjzbsq1raOKhc9i3B1hmX-CKY9ZP_pb0ev_safjontFAUkVZbtIPdFcN0LFfGLhBh695WC0f-958s-4dkfKqnb-dqpdihEqMy9cF7CHQFDpWItxiA4tI327j1Yut7rDKyJsZsz6UFPox71r5RXf4cWZ-uwLT2qmPnLstL1KjH8AKbnjNDjRdJpgmI0MtJb09N4w"
                 />
               </div>
-              <div className="absolute -bottom-1 -right-1 bg-[#540225] text-white rounded-full p-1 shadow-sm flex items-center justify-center ring-2 ring-white">
-                <span className="material-symbols-outlined text-[15px]" style={{ fontVariationSettings: "'FILL' 1" }}>
-                  verified
-                </span>
-              </div>
             </div>
 
-            {/* Portal Title & Subtitles */}
+            {/* Portal Title & Single-Line Subtitle */}
             <h1 className="font-headline text-2xl sm:text-3xl font-bold text-[#0b1c30] tracking-tight mb-2">
               TIUS Extra Hours &amp; Payroll Portal
             </h1>
-            <p className="text-sm sm:text-base text-slate-600 max-w-md mb-8 leading-relaxed">
-              Tishk International University <span className="text-[#540225] font-semibold">•</span> Sulaimani Campus <span className="text-[#540225] font-semibold">•</span> Single Sign-On Access
+            <p className="text-sm sm:text-base text-slate-600 mb-8 leading-relaxed sm:whitespace-nowrap">
+              Tishk International University <span className="text-[#540225] font-semibold">•</span> Sulaimani Campus
             </p>
 
             {/* ACCESS DENIED / UNAUTHORIZED ALERT BANNER */}
@@ -166,7 +116,10 @@ function LoginContent() {
                     )}
                     <div className="mt-3 text-xs text-red-700 flex items-center gap-1">
                       <span>Inquiries:</span>
-                      <a href="mailto:coordinator@tiu.edu.iq" className="underline font-semibold hover:text-red-900">
+                      <a
+                        href="mailto:coordinator@tiu.edu.iq"
+                        className="underline font-semibold hover:text-red-900"
+                      >
                         coordinator@tiu.edu.iq
                       </a>
                     </div>
@@ -175,8 +128,8 @@ function LoginContent() {
               </div>
             )}
 
-            {/* Primary Action: Microsoft Single Sign-On Button */}
-            <div className="w-full max-w-md flex flex-col gap-3">
+            {/* Primary Action: Microsoft 365 Single Sign-On Button + Institutional Caption */}
+            <div className="w-full max-w-md flex flex-col items-center gap-3">
               <button
                 id="sso-signin-btn"
                 type="button"
@@ -184,86 +137,38 @@ function LoginContent() {
                 disabled={loading}
                 className="w-full group relative overflow-hidden bg-[#721c3b] hover:bg-[#540225] text-white py-3.5 px-6 rounded-2xl shadow-md hover:shadow-xl active:scale-[0.99] transition-all duration-200 flex items-center justify-center gap-3 cursor-pointer disabled:opacity-80"
               >
-                {/* Microsoft 4-Color Logo SVG */}
-                <div className="bg-white p-1 rounded-lg flex items-center justify-center shadow-xs">
-                  <svg className="w-5 h-5 flex-shrink-0" fill="none" viewBox="0 0 21 21" xmlns="http://www.w3.org/2000/svg">
+                {/* Microsoft 4-Square Logo SVG in Centered White Rounded Square */}
+                <span className="w-7 h-7 bg-white rounded-lg flex items-center justify-center shadow-xs shrink-0">
+                  <svg
+                    className="w-4 h-4 shrink-0"
+                    fill="none"
+                    viewBox="0 0 21 21"
+                    xmlns="http://www.w3.org/2000/svg"
+                    aria-hidden="true"
+                  >
                     <rect fill="#F25022" height="9" width="9" x="1" y="1" />
                     <rect fill="#7FBA00" height="9" width="9" x="11" y="1" />
-                    <rect fill="#00A4EF" height="9" width="9" x="11" y="1" />
-                    <rect fill="#FFB900" height="9" width="9" x="11" y="1" />
+                    <rect fill="#00A4EF" height="9" width="9" x="1" y="11" />
+                    <rect fill="#FFB900" height="9" width="9" x="11" y="11" />
                   </svg>
-                </div>
+                </span>
                 <span className="font-semibold text-sm sm:text-base tracking-normal">
-                  {loading ? 'Connecting to Microsoft 365...' : 'Sign in with University Account (Microsoft 365)'}
+                  {loading
+                    ? 'Connecting to Microsoft 365...'
+                    : 'Sign in with University Account (Microsoft 365)'}
                 </span>
-                <span className="material-symbols-outlined text-[20px] transition-transform duration-200 group-hover:translate-x-1">
-                  arrow_forward
-                </span>
+                <ArrowRight className="w-4 h-4 shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
               </button>
 
-              {/* Toggle Manual Email / Password Form */}
-              <div className="flex items-center my-1">
-                <div className="flex-1 border-t border-slate-200" />
-                <button
-                  type="button"
-                  onClick={() => setShowPasswordForm(!showPasswordForm)}
-                  className="px-3 text-[11px] font-semibold text-slate-500 hover:text-[#540225] cursor-pointer"
-                >
-                  {showPasswordForm ? '▲ Hide Direct Login' : '▼ Or Sign In with Email & Password'}
-                </button>
-                <div className="flex-1 border-t border-slate-200" />
-              </div>
-
-              {/* Direct Institutional Credentials Form */}
-              {showPasswordForm && (
-                <form
-                  onSubmit={handlePasswordLogin}
-                  autoComplete="off"
-                  className="w-full bg-[#f8f9ff] p-4 rounded-2xl border border-slate-200 text-left space-y-3 animate-in fade-in zoom-in-95 duration-150"
-                >
-                  <div className="space-y-1">
-                    <label htmlFor="institutional_email" className="text-xs font-bold text-slate-700">University Email</label>
-                    <input
-                      id="institutional_email"
-                      name="institutional_email"
-                      type="email"
-                      autoComplete="username"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name.surname@tiu.edu.iq"
-                      className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="institutional_password" className="text-xs font-bold text-slate-700">Password</label>
-                    <input
-                      id="institutional_password"
-                      name="institutional_password"
-                      type="password"
-                      autoComplete="new-password"
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full py-2.5 px-4 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-70"
-                  >
-                    {loading ? 'Authenticating...' : 'Sign In with Institutional Password'}
-                  </button>
-                </form>
-              )}
+              <p className="text-xs text-slate-500">
+                Single Sign-On via your @tiu.edu.iq university account
+              </p>
             </div>
           </div>
 
           {/* Institutional Footer Outside Card */}
-          <div className="mt-8 text-center text-slate-400 text-xs">
-            <p>Tishk International University (TIU) • Sulaimani Campus</p>
+          <div className="mt-8 text-center text-xs text-slate-500">
+            <p>Authorized TIU Personnel Only • Academic &amp; Finance Payroll System</p>
           </div>
         </div>
       </div>

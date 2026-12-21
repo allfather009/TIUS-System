@@ -23,6 +23,14 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export async function POST(req: Request) {
+  const isProduction = (process.env.NODE_ENV as string) === 'production';
+  if (isProduction) {
+    return NextResponse.json(
+      { error: 'Direct login is disabled. Use Microsoft 365 SSO.' },
+      { status: 403, headers: NO_CACHE_HEADERS }
+    );
+  }
+
   try {
     let rawBody: unknown;
     try {
@@ -112,7 +120,7 @@ export async function POST(req: Request) {
     if (!authenticated) {
       const devPassword = process.env.DEV_AUTH_PASSWORD;
       if (
-        process.env.NODE_ENV !== 'production' &&
+        !isProduction &&
         typeof devPassword === 'string' &&
         devPassword.length > 0 &&
         constantTimeEqual(password, devPassword)
@@ -203,7 +211,7 @@ export async function POST(req: Request) {
       sameSite: 'lax',
       path: '/',
       maxAge: AUTH_COOKIE_MAX_AGE,
-      secure: process.env.NODE_ENV === 'production',
+      secure: isProduction,
     });
 
     // Clear any stale simulation cookies
