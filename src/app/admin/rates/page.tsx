@@ -4,46 +4,35 @@ import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
-import { EditRateModal } from '@/components/admin/EditRateModal';
+import { EditRateModal, EditRateSavePayload } from '@/components/admin/EditRateModal';
 import {
   getAcademicRates,
-  updateAcademicRate,
   createAcademicRate,
   deleteAcademicRate,
   toggleAcademicRateStatus,
 } from '@/lib/services/rateService';
 import { getSystemSettings } from '@/lib/services/systemSettingsService';
 import { getUsers } from '@/lib/services/userService';
-import { getIqdPerUsd } from '@/lib/utils/currency';
-import { AcademicRate, UserRole, SystemSettings, UniversityUser } from '@/types/database';
+import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
+import { AcademicRate, UserRole, UniversityUser } from '@/types/database';
 import { useSession } from '@/lib/context/SessionContext';
+import { SortableHeader } from '@/components/ui/SortableHeader';
+import { useTableSort } from '@/hooks/useTableSort';
 import {
   DollarSign,
   Coins,
-  TrendingUp,
   Award,
-  Clock,
   Edit2,
   Trash2,
-  MoreVertical,
   Plus,
-  RefreshCw,
   Search,
   CheckCircle2,
   ShieldAlert,
   AlertCircle,
   Lock,
   ArrowLeft,
-  Sparkles,
-  Building,
   PowerOff,
 } from 'lucide-react';
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from '@/components/ui/dropdown-menu';
 
 export default function AdminRatesPage() {
   const session = useSession();
@@ -130,6 +119,21 @@ export default function AdminRatesPage() {
     loadRates();
   }, []);
 
+  const iqdPerUsd = useMemo(() => getIqdPerUsd(exchangeRate), [exchangeRate]);
+
+  const getRateIqd = React.useCallback(
+    (r: AcademicRate): number => {
+      if (r.hourly_rate_iqd !== undefined && r.hourly_rate_iqd !== null && Number(r.hourly_rate_iqd) > 0) {
+        return Math.round(Number(r.hourly_rate_iqd));
+      }
+      if (Number(r.hourly_rate) > 1000) {
+        return Math.round(Number(r.hourly_rate));
+      }
+      return Math.round(Number(r.hourly_rate) * iqdPerUsd);
+    },
+    [iqdPerUsd]
+  );
+
   // Filtered rates
   const filteredRates = useMemo(() => {
     if (!search.trim()) return rates;
@@ -137,50 +141,46 @@ export default function AdminRatesPage() {
     return rates.filter((r) => r.title.toLowerCase().includes(q));
   }, [rates, search]);
 
-  const getRateIqd = (r: AcademicRate): number => {
-    if (r.hourly_rate_iqd !== undefined && r.hourly_rate_iqd !== null && Number(r.hourly_rate_iqd) > 0) {
-      return Number(r.hourly_rate_iqd);
-    }
-    if (Number(r.hourly_rate) > 1000) {
-      return Number(r.hourly_rate);
-    }
-    const iqdPerUsd = getIqdPerUsd(exchangeRate);
-    return Math.round(Number(r.hourly_rate) * iqdPerUsd);
-  };
+  // Global reusable sorting (default: Hourly Rate IQD descending, highest tier first)
+  const rateSortComparators = useMemo(
+    () => ({
+      title: {
+        accessor: (r: AcademicRate) => r.title || '',
+        type: 'string' as const,
+      },
+      hourlyRateIqd: {
+        accessor: (r: AcademicRate) => getRateIqd(r),
+        tieBreaker: (r: AcademicRate) => r.title || '',
+        type: 'number' as const,
+      },
+    }),
+    [getRateIqd]
+  );
 
-  // Currency formatting helpers
+  const defaultRateSort = useMemo(
+    () => ({ key: 'hourlyRateIqd' as const, direction: 'desc' as const }),
+    []
+  );
+
+  const {
+    sortedData: sortedRates,
+    sortConfig,
+    requestSort,
+  } = useTableSort({
+    data: filteredRates,
+    defaultSort: defaultRateSort,
+    comparators: rateSortComparators,
+  });
+
+  // Currency formatting helper for toast/modal readouts
   const fmtRate = (val: AcademicRate | number) => {
-    const iqdPerUsd = getIqdPerUsd(exchangeRate);
     const iqd = typeof val === 'object' && val !== null ? getRateIqd(val) : val;
-
     if (baseCurrency === 'IQD') {
       return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
     }
-    const usd = iqdPerUsd > 0 ? iqd / iqdPerUsd : 0;
+    const usd = iqdPerUsd > 0 ? roundUsd(iqd / iqdPerUsd) : 0;
     return `$${usd.toFixed(2)}`;
   };
-
-  const currencyLabel = baseCurrency === 'IQD' ? 'IQD' : '$ USD';
-  const currencySymbol = baseCurrency === 'IQD' ? '' : '$';
-
-  // Aggregate metrics
-  const metrics = useMemo(() => {
-    if (rates.length === 0) {
-      return { totalTiers: 0, maxRate: 0, minRate: 0, avgRate: 0 };
-    }
-    const rateIqdValues = rates.map((r) => getRateIqd(r));
-    const maxRate = Math.max(...rateIqdValues);
-    const minRate = Math.min(...rateIqdValues);
-    const sum = rateIqdValues.reduce((a, b) => a + b, 0);
-    const avgRate = sum / rates.length;
-
-    return {
-      totalTiers: rates.length,
-      maxRate,
-      minRate,
-      avgRate,
-    };
-  }, [rates, exchangeRate]);
 
   // Check users currently using the title marked for deletion
   const usersWithTitleToDelete = useMemo(() => {
@@ -190,25 +190,77 @@ export default function AdminRatesPage() {
     );
   }, [rateToDelete, allUsers]);
 
-  // Handle Edit Rate
-  const handleSaveEdit = async (id: string, newHourlyRate: number, isActive?: boolean, hourlyRateIqd?: number) => {
-    const res = await updateAcademicRate(id, newHourlyRate, isActive, {
-      id: session.user?.id,
-      name: session.user?.name || 'Super Admin',
-      role: session.user?.role || activeRole,
-      email: session.user?.email,
-    }, hourlyRateIqd);
+  // Handle Edit Rate & Safe Title Rename via PUT /api/admin/rates
+  const handleSaveEdit = async ({
+    id,
+    oldTitle,
+    title,
+    hourlyRate,
+    hourlyRateIqd,
+    isActive,
+  }: EditRateSavePayload) => {
+    const res = await fetch('/api/admin/rates', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        oldTitle,
+        title: title.trim(),
+        hourlyRate,
+        hourly_rate: hourlyRate,
+        hourly_rate_iqd: hourlyRateIqd,
+        isActive,
+        is_active: isActive,
+      }),
+    });
 
-    if (res.success && res.rate) {
-      setRates((prev) =>
-        prev.map((r) => (r.id === id ? res.rate! : r))
-      );
-      const target = rates.find((r) => r.id === id);
-      showToast(
-        'Academic Rate Updated',
-        `Updated ${target?.title || 'Title'} rate to ${fmtRate(res.rate)}. Changes are live.`
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success || !json?.rate) {
+      const errMsg =
+        json?.error ||
+        (res.status === 409
+          ? 'An academic title with this name already exists.'
+          : 'Failed to update academic rate.');
+      showToast(res.status === 409 ? 'Duplicate Academic Title' : 'Update Failed', errMsg);
+      throw new Error(errMsg);
+    }
+
+    const updatedRate = json.rate as AcademicRate;
+    const updatedUsersCount = Number(json.updatedUsersCount || 0);
+
+    setRates((prev) => {
+      const next = prev.map((r) => (r.id === id ? updatedRate : r));
+      try {
+        localStorage.setItem('tius_academic_rates_cache_v2', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+
+    if (oldTitle.trim() !== updatedRate.title.trim()) {
+      setAllUsers((prev) =>
+        prev.map((u) =>
+          u.academic_title?.trim().toLowerCase() === oldTitle.trim().toLowerCase()
+            ? { ...u, academic_title: updatedRate.title }
+            : u
+        )
       );
     }
+
+    const renameSuffix =
+      oldTitle.trim() !== updatedRate.title.trim()
+        ? ` Renamed from "${oldTitle}" to "${updatedRate.title}"${
+            updatedUsersCount > 0
+              ? ` and updated ${updatedUsersCount} faculty profile${updatedUsersCount === 1 ? '' : 's'}`
+              : ''
+          }.`
+        : '';
+
+    showToast(
+      'Academic Rate Updated',
+      `Updated ${updatedRate.title} rate to ${fmtRate(updatedRate)}/hr.${renameSuffix}`
+    );
   };
 
   // Handle Toggle Policy Status (Activate / Deactivate)
@@ -268,7 +320,7 @@ export default function AdminRatesPage() {
 
     setIsAdding(true);
     try {
-      const multiplier = exchangeRate / 100;
+      const multiplier = getIqdPerUsd(exchangeRate);
       const usdRate = baseCurrency === 'IQD' ? rateNum / multiplier : rateNum;
       const iqdRate = baseCurrency === 'IQD' ? Math.round(rateNum) : Math.round(rateNum * multiplier);
       const res = await createAcademicRate(
@@ -292,6 +344,8 @@ export default function AdminRatesPage() {
         setIsAddModalOpen(false);
         setNewTitle('');
         setNewRate('');
+      } else {
+        showToast('Error', res.error || 'Failed to add academic rate.');
       }
     } catch (err) {
       console.error(err);
@@ -385,8 +439,8 @@ export default function AdminRatesPage() {
         />
 
         <main className="w-full pt-20 pb-16 px-3 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto space-y-8">
-            {/* Header Block with Actions */}
+          <div className="max-w-7xl mx-auto space-y-5">
+            {/* Header Block with Primary Action */}
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
               <h1 className="font-headline text-2xl sm:text-3xl font-bold text-[#0b1c30] tracking-tight">
                 Academic Titles &amp; Hourly Rates
@@ -405,87 +459,25 @@ export default function AdminRatesPage() {
               </div>
             </div>
 
-            {/* Metric Summary Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {/* Card 1: Total Titles */}
-              <div className="p-5 rounded-2xl bg-white border border-slate-100 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] uppercase tracking-wider font-bold text-slate-400">
-                    Configured Ranks
-                  </span>
-                  <div className="font-headline text-2xl font-bold text-[#0b1c30] mt-1">
-                    {metrics.totalTiers} Tiers
-                  </div>
-                  <span className="text-[11px] text-slate-500">Active university pay scale</span>
-                </div>
-                <div className="w-12 h-12 rounded-xl bg-rose-50 text-[#721c3b] flex items-center justify-center font-bold">
-                  <Award className="w-6 h-6" />
-                </div>
-              </div>
-
-              {/* Card 2: Highest Tier */}
-              <div className="p-5 rounded-2xl bg-white border border-slate-100 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] uppercase tracking-wider font-bold text-slate-400">
-                    Highest Tier Rate
-                  </span>
-                  <div className="font-headline text-2xl font-bold text-emerald-700 mt-1">
-                    {fmtRate(metrics.maxRate)}/hr
-                  </div>
-                  <span className="text-[11px] text-slate-500">Full Professorship ceiling</span>
-                </div>
-                <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
-                  <TrendingUp className="w-6 h-6" />
-                </div>
-              </div>
-
-              {/* Card 3: Average Rate */}
-              <div className="p-5 rounded-2xl bg-white border border-slate-100 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] uppercase tracking-wider font-bold text-slate-400">
-                    Average Hourly Rate
-                  </span>
-                  <div className="font-headline text-2xl font-bold text-indigo-700 mt-1">
-                    {fmtRate(metrics.avgRate)}/hr
-                  </div>
-                  <span className="text-[11px] text-slate-500">Mean across all ranks</span>
-                </div>
-                <div className="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
-                  {baseCurrency === 'IQD' ? <Coins className="w-6 h-6" /> : <DollarSign className="w-6 h-6" />}
-                </div>
-              </div>
-
-              {/* Card 4: Entry Baseline */}
-              <div className="p-5 rounded-2xl bg-white border border-slate-100 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] uppercase tracking-wider font-bold text-slate-400">
-                    Base Entry Rate
-                  </span>
-                  <div className="font-headline text-2xl font-bold text-amber-700 mt-1">
-                    {fmtRate(metrics.minRate)}/hr
-                  </div>
-                  <span className="text-[11px] text-slate-500">Teaching Assistant / Lab Lead</span>
-                </div>
-                <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
-                  <Clock className="w-6 h-6" />
-                </div>
-              </div>
-            </div>
-
             {/* Rates Table Section */}
             <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden">
               {/* Table Top Header */}
               <div className="p-5 px-6 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-rose-50 text-[#721c3b] flex items-center justify-center font-bold">
+                  <div className="w-9 h-9 rounded-xl bg-rose-50 text-[#721c3b] flex items-center justify-center font-bold shrink-0">
                     {baseCurrency === 'IQD' ? <Coins className="w-4 h-4" /> : <DollarSign className="w-4 h-4" />}
                   </div>
                   <div>
-                    <h3 className="font-headline font-bold text-base text-[#0b1c30]">
-                      Academic Rates Directory
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Master pay schedule stored in Supabase <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">academic_rates</code> table
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <h3 className="font-headline font-bold text-base text-[#0b1c30]">
+                        Academic Rates Directory
+                      </h3>
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[11px] font-mono font-medium text-slate-600 tabular-nums">
+                        1 USD = {iqdPerUsd.toLocaleString('en-US')} IQD
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Official university hourly remuneration schedule for extra teaching hours.
                     </p>
                   </div>
                 </div>
@@ -508,133 +500,110 @@ export default function AdminRatesPage() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-[#eff4ff]/60 border-b border-slate-100 text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-                      <th className="py-3.5 px-6">Academic Title / Rank</th>
-                      <th className="py-3.5 px-4 text-center">Hourly Rate ({currencyLabel})</th>
-                      <th className="py-3.5 px-4 text-center">Sample 4h Lab Payout</th>
-                      <th className="py-3.5 px-4">Jurisdiction &amp; Scope</th>
-                      <th className="py-3.5 px-4">Status</th>
-                      <th className="py-3.5 px-6 text-right">Actions</th>
+                      <SortableHeader
+                        label="Academic Title"
+                        sortKey="title"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        className="py-3.5 px-6"
+                      />
+                      <SortableHeader
+                        label="Hourly Rate (IQD)"
+                        sortKey="hourlyRateIqd"
+                        sortConfig={sortConfig}
+                        onSort={requestSort}
+                        align="right"
+                        className="py-3.5 px-6"
+                      />
+                      <th className="py-3.5 px-6 text-right whitespace-nowrap">
+                        <span>USD Equivalent</span>
+                        <span className="block text-[9px] font-medium normal-case tracking-normal text-slate-400 font-mono">
+                          @ {iqdPerUsd.toLocaleString('en-US')} IQD/$1
+                        </span>
+                      </th>
+                      <th className="py-3.5 px-6 text-right whitespace-nowrap w-28">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredRates.length === 0 ? (
+                    {loading ? (
                       <tr>
-                        <td colSpan={6} className="py-12 text-center text-slate-400">
+                        <td colSpan={4} className="py-12 text-center text-slate-400">
+                          Loading academic remuneration schedule...
+                        </td>
+                      </tr>
+                    ) : sortedRates.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-12 text-center text-slate-400">
                           No academic titles matched your search query.
                         </td>
                       </tr>
                     ) : (
-                      filteredRates.map((rate) => {
-                        const samplePayoutUSD = rate.hourly_rate * 4;
+                      sortedRates.map((rate) => {
+                        const rateIqd = getRateIqd(rate);
+                        const rateUsd = iqdPerUsd > 0 ? roundUsd(rateIqd / iqdPerUsd) : 0;
                         return (
                           <tr key={rate.id} className="hover:bg-[#f8f9ff] transition-colors group">
-                            {/* Academic Title */}
+                            {/* 1. Academic Title (Clean single-line) */}
                             <td className="py-4 px-6">
                               <div className="flex items-center gap-3">
-                                <div className="w-9 h-9 rounded-xl bg-[#eff4ff] text-[#0b1c30] flex items-center justify-center font-bold text-xs shrink-0 group-hover:bg-[#ffdea8] group-hover:text-[#271900] transition-colors">
+                                <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 border border-slate-200/70 flex items-center justify-center shrink-0 group-hover:bg-[#540225]/10 group-hover:text-[#540225] group-hover:border-[#540225]/20 transition-colors">
                                   <Award className="w-4 h-4" />
                                 </div>
-                                <div className="flex flex-col">
-                                  <span className="font-bold text-sm text-[#0b1c30] group-hover:text-[#721c3b] transition-colors">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-bold text-sm text-[#0b1c30] group-hover:text-[#540225] transition-colors">
                                     {rate.title}
                                   </span>
-                                  <span className="text-[11px] text-slate-400 font-medium">
-                                    Standard Academic Pay Scale
-                                  </span>
+                                  {rate.is_active === false && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-medium whitespace-nowrap">
+                                      <PowerOff className="w-2.5 h-2.5 text-slate-400" />
+                                      Deactivated
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                             </td>
 
-                            {/* Hourly Rate */}
-                            <td className="py-4 px-4 text-center">
-                              <div className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-headline font-bold text-sm">
-                                <span>{fmtRate(rate)}</span>
-                                <span className="text-[10px] text-emerald-600 font-normal">/hr</span>
+                            {/* 2. Hourly Rate (IQD) */}
+                            <td className="py-4 px-6 text-right whitespace-nowrap">
+                              <span className="font-mono tabular-nums font-bold text-sm text-[#0b1c30]">
+                                {rateIqd.toLocaleString('en-US')} IQD
+                              </span>
+                              <span className="text-[11px] text-slate-400 font-normal ml-1">/hr</span>
+                            </td>
+
+                            {/* 3. Live USD Equivalent */}
+                            <td className="py-4 px-6 text-right whitespace-nowrap">
+                              <span className="font-mono tabular-nums font-semibold text-sm text-slate-700">
+                                ${rateUsd.toLocaleString('en-US', {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
+                              </span>
+                              <span className="text-[11px] text-slate-400 font-normal ml-1">/hr</span>
+                            </td>
+
+                            {/* 4. Direct Formal Edit & Delete Actions (Flush Right) */}
+                            <td className="py-4 px-6 text-right whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingRate(rate)}
+                                  title={`Edit hourly rate for ${rate.title}`}
+                                  aria-label={`Edit ${rate.title}`}
+                                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-900 border border-slate-200 hover:border-slate-300 shadow-2xs transition-colors cursor-pointer"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setRateToDelete(rate)}
+                                  title={`Delete ${rate.title}`}
+                                  aria-label={`Delete ${rate.title}`}
+                                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-700 border border-slate-200 hover:border-rose-200 shadow-2xs transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                               </div>
-                            </td>
-
-                            {/* Sample 4h Lab Payout */}
-                            <td className="py-4 px-4 text-center font-mono font-semibold text-slate-700">
-                              {baseCurrency === 'IQD'
-                                ? `${Math.round((rate.hourly_rate_iqd !== undefined && rate.hourly_rate_iqd !== null ? Number(rate.hourly_rate_iqd) : rate.hourly_rate * (exchangeRate / 100)) * 4).toLocaleString('en-US')} IQD`
-                                : `$${(rate.hourly_rate * 4).toFixed(2)}`}
-                            </td>
-
-                            {/* Jurisdiction */}
-                            <td className="py-4 px-4">
-                              <div className="flex items-center gap-1.5 text-slate-600 text-xs">
-                                <Building className="w-3.5 h-3.5 text-slate-400" />
-                                <span>All Engineering &amp; Science Faculties</span>
-                              </div>
-                            </td>
-
-                            {/* Status */}
-                            <td className="py-4 px-4">
-                              {rate.is_active !== false ? (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 text-[11px] font-bold border border-emerald-100">
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                                  Active Policy
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[11px] font-bold border border-slate-200">
-                                  <PowerOff className="w-3.5 h-3.5 text-slate-400" />
-                                  Deactivated
-                                </span>
-                              )}
-                            </td>
-
-                            {/* Actions: Three-dot dropdown menu */}
-                            <td className="py-4 px-6 text-right">
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <button className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer outline-none">
-                                    <MoreVertical className="w-4 h-4" />
-                                  </button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-44">
-                                  <DropdownMenuItem
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setEditingRate(rate);
-                                    }}
-                                    className="gap-2 cursor-pointer"
-                                  >
-                                    <Edit2 className="w-4 h-4" /> Edit Rate
-                                  </DropdownMenuItem>
-
-                                  {rate.is_active !== false ? (
-                                    <DropdownMenuItem
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleTogglePolicyStatus(rate, false);
-                                      }}
-                                      className="gap-2 text-amber-700 focus:text-amber-700 focus:bg-amber-50 cursor-pointer"
-                                    >
-                                      <PowerOff className="w-4 h-4" /> Deactivate Policy
-                                    </DropdownMenuItem>
-                                  ) : (
-                                    <DropdownMenuItem
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleTogglePolicyStatus(rate, true);
-                                      }}
-                                      className="gap-2 text-emerald-700 focus:text-emerald-700 focus:bg-emerald-50 cursor-pointer"
-                                    >
-                                      <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Activate Policy
-                                    </DropdownMenuItem>
-                                  )}
-
-                                  <DropdownMenuItem
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setRateToDelete(rate);
-                                    }}
-                                    className="gap-2 text-red-600 focus:text-red-600 focus:bg-red-50 cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4" /> Delete Title
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
                             </td>
                           </tr>
                         );

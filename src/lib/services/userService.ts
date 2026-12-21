@@ -811,6 +811,14 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
     });
 
     if (!error && timesheets && timesheets.length > 0) {
+      const iqdPerUsd = getIqdPerUsd(systemSettings?.exchange_rate);
+      const normalizeLockedRateIqd = (val: unknown): number | null => {
+        if (val == null) return null;
+        const num = Number(val);
+        if (!Number.isFinite(num) || num <= 0) return null;
+        return num <= 1000 ? Math.round(num * iqdPerUsd) : Math.round(num);
+      };
+
       const mappedLogs = timesheets.map((ts: Record<string, unknown>, idx: number) => {
         const rawStatus = String(ts.status || 'PENDING').toUpperCase();
         let status: 'APPROVED' | 'PENDING' | 'PENDING_HOD_APPROVAL' | 'REJECTED' | 'EXPIRED' = 'PENDING';
@@ -938,18 +946,45 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
           expiredAt: (ts.expired_at as string) || null,
           billingCycleId: (ts.billing_cycle_id as string) || null,
           payrollCycle: resolveEffectivePayrollCycleKey(ts as any) || null,
+          lockedRateIqd: normalizeLockedRateIqd(ts.locked_rate_iqd),
           ...(() => {
             const activeKey = formatPayrollCycleKey(payrollSettings?.start_date, payrollSettings?.end_date);
-            const settlementKey =
-              (ts.payroll_cycle as string | null) ||
-              (rawStatus === 'APPROVED' || rawStatus === 'PAID'
-                ? resolveEffectivePayrollCycleKey(ts as any)
-                : activeKey);
-            const priorInfo = getPriorCycleClassInfo(ts.date as string, settlementKey);
-            return {
-              isPriorCycleClass: priorInfo.isPriorCycle,
-              priorCycleLabel: priorInfo.auditLabel || undefined,
-            };
+            const rawStampedCycle = typeof ts.payroll_cycle === 'string' ? ts.payroll_cycle.trim() : '';
+            const isInFlight =
+              rawStatus === 'PENDING' ||
+              rawStatus === 'PENDING_DEAN' ||
+              rawStatus === 'PENDING_COORDINATOR' ||
+              rawStatus === 'PENDING_HOD_APPROVAL';
+
+            if (isInFlight) {
+              const byActive = getPriorCycleClassInfo(ts.date as string, activeKey || null);
+              if (byActive.isPriorCycle) {
+                return {
+                  isPriorCycleClass: true,
+                  priorCycleLabel: byActive.auditLabel || undefined,
+                };
+              }
+              if (rawStampedCycle) {
+                const byStamped = getPriorCycleClassInfo(ts.date as string, rawStampedCycle);
+                return {
+                  isPriorCycleClass: byStamped.isPriorCycle,
+                  priorCycleLabel: byStamped.isPriorCycle ? byStamped.auditLabel || undefined : undefined,
+                };
+              }
+              return { isPriorCycleClass: false, priorCycleLabel: undefined };
+            }
+
+            // APPROVED / PAID or REJECTED: only mark as prior-cycle if explicitly assigned to a
+            // settlement payrollCycle later than dateCompleted (never flag legacy null-cycle rows).
+            if (rawStampedCycle) {
+              const byStamped = getPriorCycleClassInfo(ts.date as string, rawStampedCycle);
+              return {
+                isPriorCycleClass: byStamped.isPriorCycle,
+                priorCycleLabel: byStamped.isPriorCycle ? byStamped.auditLabel || undefined : undefined,
+              };
+            }
+
+            return { isPriorCycleClass: false, priorCycleLabel: undefined };
           })(),
           isSpecialCondition: Boolean(ts.is_special_condition),
           specialConditionReason: (ts.special_condition_reason as string) || undefined,
@@ -974,15 +1009,12 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
         (acc: number, ts: Record<string, unknown>) => acc + (Number(ts.hours) || 0),
         0
       );
-      // Resolve canonical IQD hourly rate: prefer locked_rate_iqd or canonical rank/profile lookup
-      const tsWithRate = timesheets.find(
-        (ts: Record<string, unknown>) => ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
-      );
+      // Resolve canonical IQD hourly rate from academic_rates / profile (matching /finance & /hod/workload)
       const hourlyRate = resolveCanonicalHourlyRateIqd(
         userRec,
         academicRates,
         systemSettings?.exchange_rate,
-        tsWithRate ? Number(tsWithRate.locked_rate_iqd) : null
+        null
       );
 
       // 4. Approved Payout: Sum per-claim Math.round(hours * claimRateIqd) for APPROVED or PAID logs in the active cycle
@@ -997,9 +1029,7 @@ export async function getTeacherPortalData(teacherIdentifier?: string): Promise<
           userRec,
           academicRates,
           systemSettings?.exchange_rate,
-          ts.locked_rate_iqd != null && Number(ts.locked_rate_iqd) > 0
-            ? Number(ts.locked_rate_iqd)
-            : null
+          normalizeLockedRateIqd(ts.locked_rate_iqd)
         );
         return acc + Math.round(claimHours * claimRateIqd);
       }, 0);

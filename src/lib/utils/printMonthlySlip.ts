@@ -34,6 +34,7 @@ export interface TeacherMonthlySlipPrintData {
   hodName?: string;
   deanName?: string;
   coordinatorName?: string;
+  hasPriorCycleEntries?: boolean;
 }
 
 export function printTeacherMonthlySlipWindow(slip: TeacherMonthlySlipPrintData) {
@@ -58,11 +59,6 @@ export function printTeacherMonthlySlipWindow(slip: TeacherMonthlySlipPrintData)
             <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0;">
               <div style="color: #334155; font-size: 11px; font-weight: 500;">${item.date}</div>
               <div style="font-size: 9.5px; color: #94a3b8; margin-top: 1px;">${item.sessionType}</div>
-              ${
-                item.priorCycleLabel
-                  ? `<div style="margin-top: 3px;"><span style="display:inline-block;padding:1px 6px;border-radius:4px;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;font-size:8.5px;font-weight:600;">${item.priorCycleLabel}</span></div>`
-                  : ''
-              }
             </td>
             <td style="padding: 7px 10px; border-bottom: 1px solid #e2e8f0; text-align: center; font-weight: 700; color: #721c3b; font-size: 11.5px;">
               ${item.hours.toFixed(1)} hrs
@@ -386,6 +382,11 @@ export function printTeacherMonthlySlipWindow(slip: TeacherMonthlySlipPrintData)
                 </tfoot>
               </table>
             </div>
+            ${
+              slip.hasPriorCycleEntries
+                ? `<div style="border-top: 1px solid #e2e8f0; padding-top: 6px; margin-top: 6px; font-size: 9.5px; color: #475569; letter-spacing: -0.01em;">Note: Includes prior-cycle approved hours.</div>`
+                : ''
+            }
           </div>
 
           <!-- 4. Rewritten Treasury Cash Disbursal Policy Note -->

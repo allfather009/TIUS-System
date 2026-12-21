@@ -1,12 +1,21 @@
 'use client';
 
-import React from 'react';
-import { CalendarCog, CalendarCheck2 } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { CalendarCog, CalendarCheck2, Lock } from 'lucide-react';
+import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
+
+interface PayrollCycleOption {
+  label: string;
+  value: string;
+  count?: number;
+}
 
 interface PayrollHeaderProps {
   title?: string;
   subtitle?: string;
-  activeCycleLabel?: string;
+  selectedCycle?: string;
+  onCycleChange?: (cycle: string) => void;
+  availableCycles?: PayrollCycleOption[];
   isLocked?: boolean;
   onOpenCycleSettings?: () => void;
   onCloseCycle?: () => void;
@@ -15,16 +24,28 @@ interface PayrollHeaderProps {
 export function PayrollHeader({
   title = 'Payroll & Finance Disbursal',
   subtitle = 'Monthly Extra Hours Remuneration Summary',
-  activeCycleLabel = 'Active Cycle: Sep 25 - Oct 25',
+  selectedCycle = '',
+  onCycleChange,
+  availableCycles = [],
   isLocked = false,
   onOpenCycleSettings,
   onCloseCycle,
 }: PayrollHeaderProps) {
+  const selectOptions: CustomSelectOption[] = useMemo(
+    () =>
+      availableCycles.map((c) => ({
+        value: c.value,
+        label: c.label,
+        badge: c.count != null && c.count > 0 ? `${c.count}` : undefined,
+      })),
+    [availableCycles]
+  );
+
   return (
     <div className="flex flex-col gap-4">
-      {/* Top Section: Title & Subtitle on left, Active Cycle badge on right */}
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-        <div className="space-y-1.5">
+      {/* Top Section: Title & Subtitle on left, Single Cycle Selector Dropdown on right */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="space-y-1">
           <h1 className="font-headline text-2xl sm:text-3xl font-bold text-[#0b1c30] tracking-tight">
             {title}
           </h1>
@@ -34,60 +55,47 @@ export function PayrollHeader({
           </div>
         </div>
 
-        {/* Top Right: Active Cycle Pill + Close Billing Cycle Action */}
-        <div className="flex items-center gap-2.5 flex-wrap self-start sm:self-auto shrink-0">
-          {onOpenCycleSettings ? (
+        {/* Top Right: Formal Cycle Selector Dropdown (+ optional Lock / Settings / Close controls) */}
+        <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto shrink-0">
+          {isLocked && (
+            <span className="inline-flex items-center gap-1.5 h-10 px-3 rounded-xl bg-rose-50 text-rose-800 border border-rose-200 text-xs font-semibold">
+              <Lock className="w-3.5 h-3.5 text-rose-600" />
+              <span>Locked</span>
+            </span>
+          )}
+
+          {onCycleChange && selectOptions.length > 0 && (
+            <div className="w-full sm:w-64 shrink-0">
+              <label className="sr-only">Billing Cycle</label>
+              <CustomSelect
+                value={selectedCycle}
+                onChange={onCycleChange}
+                options={selectOptions}
+                placeholder="Select Billing Cycle..."
+                searchable={false}
+                triggerClassName="h-10 bg-white border-slate-200 shadow-2xs font-semibold text-xs text-slate-800"
+              />
+            </div>
+          )}
+
+          {onOpenCycleSettings && (
             <button
               type="button"
               onClick={onOpenCycleSettings}
-              title="Click to configure cycle settings and submission lock"
-              className={`group inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border shadow-2xs transition-all cursor-pointer hover:shadow-sm hover:scale-[1.01] active:scale-[0.99] ${
-                isLocked
-                  ? 'bg-red-50 text-red-900 border-red-200 hover:bg-red-100 hover:border-red-300'
-                  : 'bg-[#ffdea8] text-[#271900] border-amber-200 hover:bg-[#fad899] hover:border-amber-300'
-              }`}
+              title="Configure billing cycle settings and submission lock"
+              aria-label="Cycle Settings"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-white hover:bg-slate-50 text-slate-600 hover:text-[#540225] border border-slate-200 hover:border-slate-300 shadow-2xs transition-all cursor-pointer shrink-0"
             >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  isLocked ? 'bg-red-600 animate-pulse' : 'bg-[#7c5800]'
-                }`}
-              />
-              <span>{activeCycleLabel}</span>
-              {isLocked ? (
-                <span className="text-[10px] uppercase tracking-wider bg-red-200 text-red-800 px-1.5 py-0.5 rounded font-black">
-                  Locked
-                </span>
-              ) : null}
-              <CalendarCog className="w-3.5 h-3.5 text-[#540225] opacity-60 group-hover:opacity-100 transition-opacity ml-0.5" />
+              <CalendarCog className="w-4 h-4" />
             </button>
-          ) : (
-            <div
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border shadow-2xs ${
-                isLocked
-                  ? 'bg-red-50 text-red-900 border-red-200'
-                  : 'bg-[#ffdea8] text-[#271900] border-amber-200'
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  isLocked ? 'bg-red-600 animate-pulse' : 'bg-[#7c5800]'
-                }`}
-              />
-              <span>{activeCycleLabel}</span>
-              {isLocked && (
-                <span className="text-[10px] uppercase tracking-wider bg-red-200 text-red-800 px-1.5 py-0.5 rounded font-black">
-                  Locked
-                </span>
-              )}
-            </div>
           )}
 
           {onCloseCycle && (
             <button
               type="button"
               onClick={onCloseCycle}
-              title="Close active billing cycle, expire unapproved claims, and advance to next cycle"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold border border-[#540225] shadow-xs transition-all cursor-pointer hover:shadow-sm active:scale-[0.99]"
+              title="Close active billing cycle and advance to next cycle"
+              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold border border-[#540225] shadow-xs transition-all cursor-pointer hover:shadow-sm active:scale-[0.99]"
             >
               <CalendarCheck2 className="w-3.5 h-3.5 text-amber-300" />
               <span>Close Billing Cycle</span>

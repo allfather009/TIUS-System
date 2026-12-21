@@ -193,7 +193,7 @@ export async function POST(req: NextRequest) {
   }
 }
 
-export async function PATCH(req: NextRequest) {
+async function handleUpdateRate(req: NextRequest) {
   try {
     const auth = await requireAuthenticatedSession(req);
     if (!auth.ok) {
@@ -216,28 +216,90 @@ export async function PATCH(req: NextRequest) {
     const supabaseAdmin = createAdminClient();
     const body = await req.json();
 
-    const { id } = body;
-    if (!id) {
+    const rawId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : null;
+    const rawOldTitle =
+      typeof body.oldTitle === 'string' && body.oldTitle.trim()
+        ? body.oldTitle.trim()
+        : typeof body.old_title === 'string' && body.old_title.trim()
+        ? body.old_title.trim()
+        : null;
+
+    if (!rawId && !rawOldTitle) {
       return NextResponse.json(
-        { success: false, error: 'Rate ID is required' },
+        { success: false, error: 'Rate ID or oldTitle is required' },
         { status: 400, headers: NO_CACHE_HEADERS }
       );
     }
 
-    // 1. Fetch current row before updating
-    const { data: oldRate, error: fetchErr } = await supabaseAdmin
-      .from('academic_rates')
-      .select('*')
-      .eq('id', id)
-      .maybeSingle();
+    // 1. Fetch existing target record (by id when provided, otherwise by oldTitle)
+    let oldRate: Record<string, unknown> | null = null;
+    if (rawId) {
+      const { data, error } = await supabaseAdmin
+        .from('academic_rates')
+        .select('*')
+        .eq('id', rawId)
+        .maybeSingle();
+      if (!error && data) oldRate = data as Record<string, unknown>;
+    } else if (rawOldTitle) {
+      const { data, error } = await supabaseAdmin
+        .from('academic_rates')
+        .select('*')
+        .ilike('title', rawOldTitle);
+      if (!error && Array.isArray(data)) {
+        oldRate =
+          (data.find(
+            (r) => String(r.title || '').trim().toLowerCase() === rawOldTitle.toLowerCase()
+          ) as Record<string, unknown> | undefined) ?? null;
+      }
+    }
 
-    if (fetchErr || !oldRate) {
+    if (!oldRate) {
       return NextResponse.json(
         { success: false, error: 'Rate tier not found' },
         { status: 404, headers: NO_CACHE_HEADERS }
       );
     }
 
+    const targetId = String(oldRate.id);
+    const previousTitle = String(oldRate.title || '').trim();
+
+    // 2. Validate title if provided & enforce case-insensitive duplicate name guard (409 Conflict)
+    let nextTitle = previousTitle;
+    if (body.title !== undefined) {
+      if (typeof body.title !== 'string' || !body.title.trim()) {
+        return NextResponse.json(
+          { success: false, error: 'Academic title is required and cannot be empty.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      nextTitle = body.title.trim();
+
+      const { data: existingRates, error: dupErr } = await supabaseAdmin
+        .from('academic_rates')
+        .select('id, title');
+
+      if (dupErr) {
+        return NextResponse.json(
+          { success: false, error: dupErr.message },
+          { status: 500, headers: NO_CACHE_HEADERS }
+        );
+      }
+
+      const hasDuplicate = (existingRates || []).some(
+        (r) =>
+          String(r.id) !== targetId &&
+          String(r.title || '').trim().toLowerCase() === nextTitle.toLowerCase()
+      );
+
+      if (hasDuplicate) {
+        return NextResponse.json(
+          { success: false, error: 'An academic title with this name already exists.' },
+          { status: 409, headers: NO_CACHE_HEADERS }
+        );
+      }
+    }
+
+    const titleChanged = previousTitle !== nextTitle;
     const multiplier = await fetchIqdPerUsd(supabaseAdmin);
 
     const prevUsd = Number(oldRate.hourly_rate);
@@ -251,36 +313,77 @@ export async function PATCH(req: NextRequest) {
       updated_at: now,
     };
 
+    if (titleChanged) {
+      updatePayload.title = nextTitle;
+    }
+
     let nextIqd = prevIqd;
     let nextUsd = prevUsd;
     let rateChanged = false;
 
-    if (body.hourly_rate_iqd !== undefined && body.hourly_rate_iqd !== null) {
-      nextIqd = Math.round(Number(body.hourly_rate_iqd));
+    const rawIqdInput =
+      body.hourly_rate_iqd !== undefined
+        ? body.hourly_rate_iqd
+        : body.hourlyRateIqd !== undefined
+        ? body.hourlyRateIqd
+        : undefined;
+    const rawUsdInput =
+      body.hourly_rate !== undefined
+        ? body.hourly_rate
+        : body.hourlyRate !== undefined
+        ? body.hourlyRate
+        : undefined;
+
+    if (rawIqdInput !== undefined && rawIqdInput !== null) {
+      const parsedIqd = Number(rawIqdInput);
+      if (!Number.isFinite(parsedIqd) || parsedIqd <= 0) {
+        return NextResponse.json(
+          { success: false, error: 'Hourly rate must be a positive number.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      nextIqd = Math.round(parsedIqd);
       nextUsd = nextIqd / multiplier;
       updatePayload.hourly_rate_iqd = nextIqd;
       updatePayload.hourly_rate = nextUsd;
       rateChanged = nextIqd !== prevIqd;
-    } else if (body.hourly_rate !== undefined && body.hourly_rate !== null) {
-      nextUsd = Number(body.hourly_rate);
-      nextIqd = Math.round(nextUsd * multiplier);
+    } else if (rawUsdInput !== undefined && rawUsdInput !== null) {
+      const parsedRate = Number(rawUsdInput);
+      if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+        return NextResponse.json(
+          { success: false, error: 'Hourly rate must be a positive number.' },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      // Accept canonical IQD if caller passed IQD (> 1000) or USD (<= 1000)
+      if (parsedRate > 1000) {
+        nextIqd = Math.round(parsedRate);
+        nextUsd = nextIqd / multiplier;
+      } else {
+        nextUsd = parsedRate;
+        nextIqd = Math.round(nextUsd * multiplier);
+      }
       updatePayload.hourly_rate = nextUsd;
       updatePayload.hourly_rate_iqd = nextIqd;
-      rateChanged = Math.abs(nextUsd - prevUsd) > 0.0001;
+      rateChanged = nextIqd !== prevIqd || Math.abs(nextUsd - prevUsd) > 0.0001;
     }
 
-    if (typeof body.is_active === 'boolean') {
-      updatePayload.is_active = body.is_active;
-    }
-    if (typeof body.title === 'string' && body.title.trim()) {
-      updatePayload.title = body.title.trim();
+    const rawIsActive =
+      typeof body.is_active === 'boolean'
+        ? body.is_active
+        : typeof body.isActive === 'boolean'
+        ? body.isActive
+        : undefined;
+
+    if (typeof rawIsActive === 'boolean') {
+      updatePayload.is_active = rawIsActive;
     }
 
-    // 2. Perform DB update with high-precision values
+    // 3. Perform DB update on academic_rates
     const { data: updatedData, error: updateErr } = await supabaseAdmin
       .from('academic_rates')
       .update(updatePayload)
-      .eq('id', id)
+      .eq('id', targetId)
       .select('*')
       .maybeSingle();
 
@@ -289,6 +392,45 @@ export async function PATCH(req: NextRequest) {
         { success: false, error: updateErr?.message || 'Failed to update rate' },
         { status: 500, headers: NO_CACHE_HEADERS }
       );
+    }
+
+    // 4. Safe cascade across users.academic_title when renamed (never touching timesheets / PAID records)
+    let updatedUsersCount = 0;
+    if (titleChanged) {
+      const { data: allTitledUsers, error: usersFetchErr } = await supabaseAdmin
+        .from('users')
+        .select('id, academic_title')
+        .not('academic_title', 'is', null);
+
+      if (usersFetchErr) {
+        console.error('[PUT /api/admin/rates] Failed to query users for title cascade:', usersFetchErr);
+      } else {
+        const matchingUserIds = (allTitledUsers || [])
+          .filter(
+            (u) =>
+              String(u.academic_title || '').trim().toLowerCase() === previousTitle.toLowerCase()
+          )
+          .map((u) => String(u.id));
+
+        if (matchingUserIds.length > 0) {
+          const { error: cascadeErr } = await supabaseAdmin
+            .from('users')
+            .update({ academic_title: nextTitle, updated_at: now })
+            .in('id', matchingUserIds);
+
+          if (cascadeErr) {
+            console.error('[PUT /api/admin/rates] Failed to cascade title rename to users:', cascadeErr);
+            return NextResponse.json(
+              {
+                success: false,
+                error: `Rate title updated, but failed to cascade to faculty profiles: ${cascadeErr.message}`,
+              },
+              { status: 500, headers: NO_CACHE_HEADERS }
+            );
+          }
+          updatedUsersCount = matchingUserIds.length;
+        }
+      }
     }
 
     const updatedRate: AcademicRate = {
@@ -301,51 +443,63 @@ export async function PATCH(req: NextRequest) {
       updated_at: String(updatedData.updated_at),
     };
 
-    // 3. Build clean diff and summary for audit logging
-    const title = updatedRate.title || oldRate.title;
+    // 5. Build structured diff & summary for audit_logs
     const cleanPrevUsd = roundUsd(prevUsd);
     const cleanNextUsd = roundUsd(nextUsd);
+    const prevIsActive = oldRate.is_active !== false;
+    const nextIsActive = updatedRate.is_active !== false;
 
-    let summary = '';
-    const oldValues: Record<string, unknown> = {};
-    const newValues: Record<string, unknown> = {};
+    const summaryParts: string[] = [];
+    const oldValues: Record<string, unknown> = {
+      oldTitle: previousTitle,
+      title: previousTitle,
+      hourly_rate_iqd: prevIqd,
+      hourly_rate_usd: cleanPrevUsd,
+      is_active: prevIsActive,
+    };
+    const newValues: Record<string, unknown> = {
+      newTitle: nextTitle,
+      title: nextTitle,
+      hourly_rate_iqd: nextIqd,
+      hourly_rate_usd: cleanNextUsd,
+      is_active: nextIsActive,
+      updated_users_count: updatedUsersCount,
+    };
 
+    if (titleChanged) {
+      summaryParts.push(
+        `Renamed title "${previousTitle}" → "${nextTitle}" (updated ${updatedUsersCount} faculty profile${updatedUsersCount === 1 ? '' : 's'})`
+      );
+    }
     if (rateChanged) {
-      summary = `Rate: ${prevIqd.toLocaleString()} IQD/hr → ${nextIqd.toLocaleString()} IQD/hr (${title})`;
-      oldValues.hourly_rate_iqd = prevIqd;
-      oldValues.hourly_rate_usd = cleanPrevUsd;
-      newValues.hourly_rate_iqd = nextIqd;
-      newValues.hourly_rate_usd = cleanNextUsd;
+      summaryParts.push(
+        `Rate: ${prevIqd.toLocaleString()} IQD/hr → ${nextIqd.toLocaleString()} IQD/hr (${nextTitle})`
+      );
+    }
+    if (typeof rawIsActive === 'boolean' && rawIsActive !== prevIsActive) {
+      summaryParts.push(`Status: ${rawIsActive ? 'Activated' : 'Deactivated'}`);
     }
 
-    if (typeof body.is_active === 'boolean' && body.is_active !== oldRate.is_active) {
-      const statusText = body.is_active ? 'Activated' : 'Deactivated';
-      summary = summary ? `${summary} | Status: ${statusText}` : `${title} Rate ${statusText}`;
-      oldValues.is_active = oldRate.is_active;
-      newValues.is_active = body.is_active;
-    }
-
-    if (!summary) {
-      summary = `Updated Academic Rate for ${title}`;
-    }
+    const summary =
+      summaryParts.length > 0 ? summaryParts.join(' | ') : `Updated Academic Rate for ${nextTitle}`;
 
     await logAuditEvent({
       action_type: 'RATE_MODIFIED',
       category: 'FINANCE',
       entity_type: 'academic_rate',
-      entity_id: id,
+      entity_id: targetId,
       actor_id: session.user.id,
       actor_name: session.user.name,
       actor_email: session.user.email || null,
       actor_role: session.user.role,
-      target_label: title,
+      target_label: nextTitle,
       summary,
       old_values: oldValues,
       new_values: newValues,
     });
 
     return NextResponse.json(
-      { success: true, rate: updatedRate },
+      { success: true, rate: updatedRate, updatedUsersCount },
       { headers: NO_CACHE_HEADERS }
     );
   } catch (err: unknown) {
@@ -355,6 +509,14 @@ export async function PATCH(req: NextRequest) {
       { status: 500, headers: NO_CACHE_HEADERS }
     );
   }
+}
+
+export async function PUT(req: NextRequest) {
+  return handleUpdateRate(req);
+}
+
+export async function PATCH(req: NextRequest) {
+  return handleUpdateRate(req);
 }
 
 export async function DELETE(req: NextRequest) {

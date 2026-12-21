@@ -17,21 +17,27 @@ import {
   AlertCircle,
   GraduationCap,
   AlertTriangle,
-  FileText,
   ShieldCheck,
   ChevronDown,
   ChevronUp,
   Check,
   Lock,
-  Layers,
   Award,
   Eye,
 } from 'lucide-react';
 import Link from 'next/link';
 import { RequestDetailsModal } from '@/components/modals/RequestDetailsModal';
 import { SortableHeader } from '@/components/ui/SortableHeader';
+import { CustomSelect, CustomSelectOption } from '@/components/ui/CustomSelect';
 import { useTableSort } from '@/hooks/useTableSort';
-import { getUniversityWeekBounds, getPriorCycleClassInfo } from '@/lib/utils';
+import {
+  getUniversityWeekBounds,
+  getPriorCycleClassInfo,
+  getActiveTIUPayrollCycle,
+  formatPayrollCycleKey,
+  parsePayrollCycleKey,
+  resolveEffectivePayrollCycleKey,
+} from '@/lib/utils';
 import { isDeanUser } from '@/lib/utils/roles';
 
 interface DeanTimesheetRow {
@@ -126,6 +132,45 @@ function checkDeanRowDynamicallyExceedsCap(
   return (priorApproved + Number(row.hours || 0)) > teacherCap;
 }
 
+function getDeanRowPriorCycleInfo(row: {
+  date?: string | null;
+  status?: string | null;
+  payroll_cycle?: string | null;
+}) {
+  const empty = {
+    isPriorCycle: false,
+    shortDateLabel: '',
+    teachingCycleRange: '',
+    settlementCycleRange: '',
+    auditLabel: '',
+  };
+  if (!row.date) return empty;
+  const status = String(row.status || '').toUpperCase();
+  const isInFlight =
+    status === 'PENDING' ||
+    status === 'PENDING_DEAN' ||
+    status === 'PENDING_COORDINATOR';
+
+  if (isInFlight) {
+    const byActive = getPriorCycleClassInfo(row.date, null);
+    if (byActive.isPriorCycle) return byActive;
+    if (row.payroll_cycle && parsePayrollCycleKey(row.payroll_cycle)) {
+      const byStamped = getPriorCycleClassInfo(row.date, row.payroll_cycle);
+      return byStamped.isPriorCycle ? byStamped : empty;
+    }
+    return empty;
+  }
+
+  // Approved/Paid or Rejected: only a genuine carryover when explicitly assigned
+  // to a payrollCycle later than dateCompleted (never flag legacy historical rows with null payroll_cycle).
+  if (row.payroll_cycle && parsePayrollCycleKey(row.payroll_cycle)) {
+    const byStamped = getPriorCycleClassInfo(row.date, row.payroll_cycle);
+    return byStamped.isPriorCycle ? byStamped : empty;
+  }
+
+  return empty;
+}
+
 export default function DeanApprovalsQueuePage() {
   const session = useSession();
   const currentRole = session.user?.role || session.role || 'TEACHER';
@@ -160,6 +205,16 @@ export default function DeanApprovalsQueuePage() {
   // Filter & Search
   const [activeTab, setActiveTab] = useState<'PENDING' | 'ENDORSED' | 'REJECTED' | 'ALL'>('PENDING');
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>('ALL');
+  const activeTIUCycle = useMemo(() => getActiveTIUPayrollCycle(), []);
+  const activeCycleKey = useMemo(
+    () => formatPayrollCycleKey(activeTIUCycle.startDate, activeTIUCycle.endDate),
+    [activeTIUCycle]
+  );
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => {
+    const c = getActiveTIUPayrollCycle();
+    return formatPayrollCycleKey(c.startDate, c.endDate);
+  });
   const [expandedWarningId, setExpandedWarningId] = useState<string | null>(null);
 
   // Details Modal State
@@ -248,6 +303,63 @@ export default function DeanApprovalsQueuePage() {
     return faculties.find((f) => f.id === selectedFacultyId) || null;
   }, [faculties, selectedFacultyId]);
 
+  // Scoped departments belonging strictly to the Dean's selected faculty
+  const facultyDepartments = useMemo(() => {
+    if (!selectedFacultyId) return [];
+    const facultyNameLower = (activeFaculty?.name || '').trim().toLowerCase();
+    return departments
+      .filter((d) => {
+        if (d.faculty_id && d.faculty_id === selectedFacultyId) return true;
+        if (facultyNameLower && d.faculty && d.faculty.trim().toLowerCase() === facultyNameLower) {
+          return true;
+        }
+        return false;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }, [departments, selectedFacultyId, activeFaculty]);
+
+  const departmentFilterOptions: CustomSelectOption[] = useMemo(
+    () => [
+      { value: 'ALL', label: 'All Departments' },
+      ...facultyDepartments.map((d) => ({
+        value: d.id,
+        label: d.name,
+      })),
+    ],
+    [facultyDepartments]
+  );
+
+  // Cycle filter options: Active Cycle (default), All Cycles, then available historical cycles newest-first
+  const cycleFilterOptions: CustomSelectOption[] = useMemo(() => {
+    const historicalKeys = new Set<string>();
+    for (const r of requests) {
+      if (r.status === 'EXPIRED') continue;
+      const key = resolveEffectivePayrollCycleKey(r);
+      if (key && key !== activeCycleKey && parsePayrollCycleKey(key)) {
+        historicalKeys.add(key);
+      }
+    }
+
+    const sortedHistorical = Array.from(historicalKeys).sort((a, b) => b.localeCompare(a));
+
+    return [
+      { value: activeCycleKey, label: `Active Cycle: ${activeTIUCycle.rangeLabel}` },
+      { value: 'ALL', label: 'All Cycles' },
+      ...sortedHistorical.map((key) => {
+        const parsed = parsePayrollCycleKey(key);
+        return {
+          value: key,
+          label: parsed ? parsed.rangeLabel : key,
+        };
+      }),
+    ];
+  }, [requests, activeCycleKey, activeTIUCycle.rangeLabel]);
+
+  // Reset department filter when switching faculty
+  useEffect(() => {
+    setSelectedDepartmentId('ALL');
+  }, [selectedFacultyId]);
+
   // Is Coordinator acting as Dean for this faculty?
   const isActingCoverageActive = useMemo(() => {
     if (!isCoordinatorAuthority) return false;
@@ -315,40 +427,76 @@ export default function DeanApprovalsQueuePage() {
     };
   }, [selectedFacultyId, loadRequests]);
 
-  // 3. Computed Counts
+  // 3. Base Scope (Department + Cycle filters; excludes obsolete EXPIRED records so tabs reconcile 1-to-1)
+  const scopedRequests = useMemo(() => {
+    const selectedDept =
+      selectedDepartmentId !== 'ALL'
+        ? facultyDepartments.find((d) => d.id === selectedDepartmentId) || null
+        : null;
+    const selectedDeptNameLower = (selectedDept?.name || '').trim().toLowerCase();
+
+    return requests.filter((r) => {
+      // Only include active workflow statuses so Pending + Endorsed + Rejected = All Claims
+      if (
+        !['PENDING_DEAN', 'PENDING_COORDINATOR', 'APPROVED', 'PAID', 'REJECTED'].includes(r.status)
+      ) {
+        return false;
+      }
+
+      // Department filter
+      if (selectedDepartmentId !== 'ALL') {
+        const rowDeptId = r.department_id || r.teacher?.department?.id || '';
+        const rowDeptName = (r.department || r.teacher?.department?.name || '').trim().toLowerCase();
+        const matchesId = rowDeptId === selectedDepartmentId;
+        const matchesName = Boolean(selectedDeptNameLower && rowDeptName === selectedDeptNameLower);
+        if (!matchesId && !matchesName) return false;
+      }
+
+      // Cycle filter (by payrollCycle, falling back to cycle containing dateCompleted)
+      if (selectedCycleId !== 'ALL') {
+        if (selectedCycleId === activeCycleKey) {
+          // Currently pending claims always surface under the active cycle
+          if (r.status === 'PENDING_DEAN') return true;
+          if (r.status === 'PENDING_COORDINATOR' && (!r.payroll_cycle || r.payroll_cycle === activeCycleKey)) {
+            return true;
+          }
+          return resolveEffectivePayrollCycleKey(r) === activeCycleKey;
+        }
+        // Historical cycle selection
+        if (r.status === 'PENDING_DEAN') return false;
+        return resolveEffectivePayrollCycleKey(r) === selectedCycleId;
+      }
+
+      return true;
+    });
+  }, [requests, selectedDepartmentId, facultyDepartments, selectedCycleId, activeCycleKey]);
+
+  // 3b. Dynamic Tab Counts (reflect active Department & Cycle filters; Pending + Endorsed + Rejected = All)
   const counts = useMemo(() => {
-    const pending = requests.filter((r) => r.status === 'PENDING_DEAN').length;
-    const pendingHours = requests
-      .filter((r) => r.status === 'PENDING_DEAN')
-      .reduce((sum, r) => sum + (Number(r.hours) || 0), 0);
-    const endorsed = requests.filter(
+    const pending = scopedRequests.filter((r) => r.status === 'PENDING_DEAN').length;
+    const endorsed = scopedRequests.filter(
       (r) => r.status === 'PENDING_COORDINATOR' || r.status === 'APPROVED' || r.status === 'PAID'
     ).length;
-    const endorsedHours = requests
-      .filter((r) => r.status === 'PENDING_COORDINATOR' || r.status === 'APPROVED' || r.status === 'PAID')
-      .reduce((sum, r) => sum + (Number(r.hours) || 0), 0);
-    const rejected = requests.filter((r) => r.status === 'REJECTED' && r.rejected_by_role === 'DEAN').length;
+    const rejected = scopedRequests.filter((r) => r.status === 'REJECTED').length;
 
     return {
-      all: requests.length,
+      all: pending + endorsed + rejected,
       pending,
-      pendingHours,
       endorsed,
-      endorsedHours,
       rejected,
     };
-  }, [requests]);
+  }, [scopedRequests]);
 
-  // 4. Filtered Requests
+  // 4. Filtered Requests (Tab + Search applied on top of Department + Cycle scope)
   const filteredRequests = useMemo(() => {
-    return requests.filter((req) => {
+    return scopedRequests.filter((req) => {
       // Tab filter
       if (activeTab === 'PENDING' && req.status !== 'PENDING_DEAN') return false;
       if (activeTab === 'ENDORSED') {
         if (!['PENDING_COORDINATOR', 'APPROVED', 'PAID'].includes(req.status)) return false;
       }
       if (activeTab === 'REJECTED') {
-        if (req.status !== 'REJECTED' || req.rejected_by_role !== 'DEAN') return false;
+        if (req.status !== 'REJECTED') return false;
       }
 
       // Search query
@@ -356,19 +504,21 @@ export default function DeanApprovalsQueuePage() {
         const q = searchQuery.toLowerCase().trim();
         const teacherName = req.teacher?.name?.toLowerCase() || '';
         const submitterName = req.submitted_by?.name?.toLowerCase() || '';
-        const course = req.course_code?.toLowerCase() || '';
+        const course = (req.course?.code || req.course_code || '').toLowerCase();
+        const courseTitle = (req.course?.title || req.course_activity || '').toLowerCase();
         const dept = (req.department || req.teacher?.department?.name || '').toLowerCase();
         return (
           teacherName.includes(q) ||
           submitterName.includes(q) ||
           course.includes(q) ||
+          courseTitle.includes(q) ||
           dept.includes(q)
         );
       }
 
       return true;
     });
-  }, [requests, activeTab, searchQuery]);
+  }, [scopedRequests, activeTab, searchQuery]);
 
   // 4b. Smart Default & Column Sorting (FIFO oldest-first on Pending, newest-first on other tabs)
   const deanSortComparators = useMemo(
@@ -592,7 +742,7 @@ export default function DeanApprovalsQueuePage() {
         />
 
         <main className={`w-full flex-1 ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-16 px-3 sm:px-6 lg:px-8`}>
-          <div className="max-w-7xl mx-auto space-y-6 pt-2">
+          <div className="max-w-7xl mx-auto space-y-5 pt-2">
             {/* Page Header */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
@@ -649,91 +799,63 @@ export default function DeanApprovalsQueuePage() {
               </div>
             </div>
 
-            {/* KPI Summary Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="p-4 rounded-2xl bg-white border border-amber-200/80 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider block">
-                    Pending Endorsement
-                  </span>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-amber-900 font-headline">{counts.pending}</span>
-                    <span className="text-xs text-amber-700 font-semibold">({counts.pendingHours.toFixed(1)} hrs)</span>
-                  </div>
+            {/* Filter Toolbar: Search, Scoped Department & Cycle Filters, and Status Tabs */}
+            <div className="p-4 rounded-2xl bg-white shadow-xs border border-slate-100 space-y-3">
+              {/* Row 1: Search + Department Filter + Cycle Filter */}
+              <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+                {/* Search */}
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search faculty name, course, department..."
+                    className="w-full h-10 pl-9 pr-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all"
+                  />
                 </div>
-                <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center border border-amber-200">
-                  <Clock className="w-5 h-5" />
+
+                {/* Scoped Department Dropdown */}
+                <div className="w-full sm:w-56 shrink-0">
+                  <label className="sr-only">Filter by Department</label>
+                  <CustomSelect
+                    value={selectedDepartmentId}
+                    onChange={(val) => {
+                      setSelectedDepartmentId(val);
+                      setSelectedRowIds(new Set());
+                    }}
+                    options={departmentFilterOptions}
+                    placeholder="All Departments"
+                    searchable={facultyDepartments.length > 6}
+                    triggerClassName="h-10 bg-slate-50 border-slate-200 font-semibold text-xs text-slate-800"
+                  />
+                </div>
+
+                {/* Billing Cycle Dropdown */}
+                <div className="w-full sm:w-64 shrink-0">
+                  <label className="sr-only">Filter by Billing Cycle</label>
+                  <CustomSelect
+                    value={selectedCycleId}
+                    onChange={(val) => {
+                      setSelectedCycleId(val);
+                      setSelectedRowIds(new Set());
+                    }}
+                    options={cycleFilterOptions}
+                    placeholder="Select Cycle..."
+                    searchable={false}
+                    triggerClassName="h-10 bg-slate-50 border-slate-200 font-semibold text-xs text-slate-800"
+                  />
                 </div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-white border border-blue-200/80 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] font-bold text-blue-800 uppercase tracking-wider block">
-                    Endorsed to Coordinator
-                  </span>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-blue-900 font-headline">{counts.endorsed}</span>
-                    <span className="text-xs text-blue-700 font-semibold">({counts.endorsedHours.toFixed(1)} hrs)</span>
-                  </div>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-200">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-white border border-rose-200/80 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] font-bold text-rose-800 uppercase tracking-wider block">
-                    Rejected by Dean
-                  </span>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-rose-900 font-headline">{counts.rejected}</span>
-                    <span className="text-xs text-rose-600 font-semibold">claims</span>
-                  </div>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-200">
-                  <XCircle className="w-5 h-5" />
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                    Total Faculty Claims
-                  </span>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-slate-900 font-headline">{counts.all}</span>
-                    <span className="text-xs text-slate-400 font-semibold">all stages</span>
-                  </div>
-                </div>
-                <div className="w-10 h-10 rounded-xl bg-slate-50 text-slate-600 flex items-center justify-center border border-slate-200">
-                  <Layers className="w-5 h-5" />
-                </div>
-              </div>
-            </div>
-
-            {/* Filter Tabs & Search Bar */}
-            <div className="p-4 rounded-2xl bg-white shadow-xs border border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
-              {/* Search */}
-              <div className="relative flex-1 max-w-md">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search faculty name, course, department..."
-                  className="w-full h-10 pl-9 pr-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all"
-                />
-              </div>
-
-              {/* Status Tabs */}
+              {/* Row 2: Unified TIU Burgundy Status Tabs */}
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setActiveTab('PENDING')}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     activeTab === 'PENDING'
-                      ? 'bg-amber-600 text-white shadow-2xs'
+                      ? 'bg-[#540225] text-white shadow-2xs'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
@@ -746,7 +868,7 @@ export default function DeanApprovalsQueuePage() {
                   onClick={() => setActiveTab('ENDORSED')}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     activeTab === 'ENDORSED'
-                      ? 'bg-blue-600 text-white shadow-2xs'
+                      ? 'bg-[#540225] text-white shadow-2xs'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
@@ -759,12 +881,12 @@ export default function DeanApprovalsQueuePage() {
                   onClick={() => setActiveTab('REJECTED')}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     activeTab === 'REJECTED'
-                      ? 'bg-rose-600 text-white shadow-2xs'
+                      ? 'bg-[#540225] text-white shadow-2xs'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
                   <XCircle className="w-3.5 h-3.5" />
-                  <span>Rejected by Dean ({counts.rejected})</span>
+                  <span>Rejected ({counts.rejected})</span>
                 </button>
 
                 <button
@@ -782,9 +904,25 @@ export default function DeanApprovalsQueuePage() {
             </div>
 
             {/* Claims Table Card */}
+            {(() => {
+              const showPendingColumn = activeTab === 'PENDING' && sortedRequests.length > 0;
+              const eligibleForBatch = showPendingColumn
+                ? sortedRequests.filter(
+                    (r) => !r.was_rejected_by_coordinator && !r.previous_coordinator_rejection_reason
+                  )
+                : [];
+              const isAllSelected =
+                eligibleForBatch.length > 0 &&
+                eligibleForBatch.every((r) => selectedRowIds.has(r.id));
+              const hasNarrowingFilter =
+                searchQuery.trim().length > 0 ||
+                selectedDepartmentId !== 'ALL' ||
+                (selectedCycleId !== activeCycleKey && selectedCycleId !== 'ALL');
+
+              return (
             <div className="bg-white rounded-2xl shadow-xs border border-slate-100 overflow-hidden">
-              {/* Batch Actions Toolbar (Visible in Pending tab) */}
-              {activeTab === 'PENDING' && filteredRequests.length > 0 && (
+              {/* Batch Actions Toolbar (Visible in Pending tab when rows exist) */}
+              {showPendingColumn && (
                 <div className="p-3 px-6 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2 text-slate-600 font-medium">
                     <Award className="w-4 h-4 text-[#540225]" />
@@ -807,24 +945,13 @@ export default function DeanApprovalsQueuePage() {
                 <table className="w-full text-left border-collapse">
                   <thead className="sticky top-0 z-10 bg-[#eff4ff] border-b border-slate-200 shadow-2xs">
                     <tr className="text-[11px] uppercase tracking-wider text-slate-500 font-bold">
-                      {activeTab === 'PENDING' && (() => {
-                        const eligibleForBatch = filteredRequests.filter(
-                          (r) => !r.was_rejected_by_coordinator && !r.previous_coordinator_rejection_reason
-                        );
-                        const isAllSelected =
-                          eligibleForBatch.length > 0 &&
-                          eligibleForBatch.every((r) => selectedRowIds.has(r.id));
-                        return (
-                          <th className="py-3.5 px-4 w-10 text-center">
+                      {showPendingColumn && (
+                        <th className="py-3.5 px-4 w-10 text-center">
+                          {eligibleForBatch.length > 0 && (
                             <input
                               type="checkbox"
                               checked={isAllSelected}
-                              disabled={eligibleForBatch.length === 0}
-                              title={
-                                eligibleForBatch.length === 0
-                                  ? 'All pending claims require individual rejection review'
-                                  : 'Select all standard pending claims'
-                              }
+                              title="Select all standard pending claims"
                               onChange={(e) => {
                                 if (e.target.checked) {
                                   setSelectedRowIds(new Set(eligibleForBatch.map((r) => r.id)));
@@ -832,11 +959,11 @@ export default function DeanApprovalsQueuePage() {
                                   setSelectedRowIds(new Set());
                                 }
                               }}
-                              className="rounded border-slate-300 text-[#540225] focus:ring-[#721c3b]/30 cursor-pointer disabled:opacity-40"
+                              className="rounded border-slate-300 text-[#540225] focus:ring-[#721c3b]/30 cursor-pointer"
                             />
-                          </th>
-                        );
-                      })()}
+                          )}
+                        </th>
+                      )}
                       <SortableHeader
                         label="BENEFICIARY FACULTY"
                         sortKey="faculty"
@@ -879,12 +1006,30 @@ export default function DeanApprovalsQueuePage() {
                     {sortedRequests.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={activeTab === 'PENDING' ? 7 : 6}
+                          colSpan={showPendingColumn ? 7 : 6}
                           className="py-16 text-center text-slate-400"
                         >
-                          <Award className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-                          <p className="font-semibold text-slate-600">No claims match this filter in {activeFaculty?.name || 'this faculty'}.</p>
-                          <p className="text-[11px] text-slate-400 mt-0.5">Claims submitted by HoDs will appear here for Stage 1 endorsement.</p>
+                          {activeTab === 'PENDING' && !hasNarrowingFilter ? (
+                            <>
+                              <CheckCircle2 className="w-10 h-10 text-emerald-500/70 mx-auto mb-2.5" />
+                              <p className="font-semibold text-slate-700 text-sm">
+                                All caught up — no claims awaiting endorsement in {activeFaculty?.name || 'this faculty'}.
+                              </p>
+                              <p className="text-[11px] text-slate-400 mt-1">
+                                New extra hours submissions from department heads will appear here for Stage 1 review.
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <Award className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                              <p className="font-semibold text-slate-600">
+                                No claims match this filter in {activeFaculty?.name || 'this faculty'}.
+                              </p>
+                              <p className="text-[11px] text-slate-400 mt-0.5">
+                                Try adjusting your search query, department, or billing cycle filter.
+                              </p>
+                            </>
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -908,7 +1053,7 @@ export default function DeanApprovalsQueuePage() {
                                 isSelected ? 'bg-amber-50/50' : 'hover:bg-[#f8f9ff]'
                               }`}
                             >
-                              {activeTab === 'PENDING' && (
+                              {showPendingColumn && (
                                 <td className="py-3.5 px-4 text-center">
                                   {isResubmittedAfterCoord ? (
                                     <span
@@ -1026,11 +1171,7 @@ export default function DeanApprovalsQueuePage() {
                               {/* 5. Date */}
                               <td className="py-3.5 px-4 whitespace-nowrap">
                                 {(() => {
-                                  const byActive = getPriorCycleClassInfo(row.date, null);
-                                  const byStamped = getPriorCycleClassInfo(row.date, row.payroll_cycle || null);
-                                  const priorCycleInfo = isPending
-                                    ? (byActive.isPriorCycle ? byActive : byStamped)
-                                    : byStamped;
+                                  const priorCycleInfo = getDeanRowPriorCycleInfo(row);
                                   return (
                                     <div className="flex flex-col">
                                       <span className="font-semibold text-slate-800">
@@ -1159,7 +1300,7 @@ export default function DeanApprovalsQueuePage() {
                             {/* Coordinator Rejection History Alert Box */}
                             {isResubmittedAfterCoord && isWarningExpanded && (
                               <tr className="bg-amber-50/60 border-b border-amber-200">
-                                <td colSpan={activeTab === 'PENDING' ? 7 : 6} className="p-3 px-6">
+                                <td colSpan={showPendingColumn ? 7 : 6} className="p-3 px-6">
                                   <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-1">
                                     <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
                                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
@@ -1207,6 +1348,8 @@ export default function DeanApprovalsQueuePage() {
                 </table>
               </div>
             </div>
+              );
+            })()}
           </div>
         </main>
       </div>

@@ -268,6 +268,7 @@ export interface TeacherLog {
   expiredAt?: string | null;
   billingCycleId?: string | null;
   payrollCycle?: string | null;
+  lockedRateIqd?: number | null;
   isPriorCycleClass?: boolean;
   priorCycleLabel?: string;
   isSpecialCondition?: boolean;

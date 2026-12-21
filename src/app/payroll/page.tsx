@@ -427,17 +427,22 @@ export default function PayrollPage() {
 
         {/* Page Content */}
         <main className="w-full pt-20 pb-28 px-3 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto space-y-7">
-            {/* Header: Title and Active Cycle pill */}
+          <div className="max-w-7xl mx-auto space-y-6">
+            {/* Header: Title and Consolidated Cycle Selector Dropdown */}
             <PayrollHeader
               title="Payroll & Finance Disbursal"
               subtitle="Monthly Extra Hours Remuneration Summary (Approved for Disbursal)"
-              activeCycleLabel={summary.activeCycleLabel || settings.cycle_name || 'Active Cycle: Sep 25 - Oct 25'}
+              selectedCycle={selectedMonth}
+              onCycleChange={(val) => {
+                setSelectedMonth(val);
+                setSelectedRowIds(new Set());
+              }}
+              availableCycles={availableCycles}
               isLocked={settings.is_locked}
               onOpenCycleSettings={canManageCycles ? () => setIsCycleSettingsModalOpen(true) : undefined}
             />
 
-            {/* Summary Metric Cards (4 Columns) */}
+            {/* Summary Metric Cards */}
             <PayrollMetricCards
               summary={effectiveSummary}
               currency={currency}
@@ -445,18 +450,12 @@ export default function PayrollPage() {
               roundingStep={iqdRoundingStep}
             />
 
-            {/* View Controls & Filter Bar with historical cycle support */}
+            {/* View Controls & Search Bar */}
             <PayrollViewControls
-              selectedMonth={selectedMonth}
-              onMonthChange={setSelectedMonth}
-              availableMonths={availableCycles}
               viewMode={viewMode}
               onViewModeChange={setViewMode}
-              statusFilter={statusFilter}
-              onStatusFilterChange={setStatusFilter}
               searchQuery={searchQuery}
               onSearchQueryChange={setSearchQuery}
-              counts={counts}
             />
 
             {/* Grouped Department Accordions & Data Table */}
@@ -471,6 +470,7 @@ export default function PayrollPage() {
               currency={currency}
               exchangeRate={exchangeRate}
               roundingStep={iqdRoundingStep}
+              emptyArchiveHref="/finance/archive"
             />
           </div>
         </main>

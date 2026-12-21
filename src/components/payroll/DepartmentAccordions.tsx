@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useMemo, useCallback } from 'react';
-import { ChevronDown, ChevronUp, Banknote, Search } from 'lucide-react';
+import Link from 'next/link';
+import { ChevronDown, ChevronUp, Banknote, Search, ArrowRight } from 'lucide-react';
 import { DepartmentPayrollGroup, PayrollFacultyRow } from '@/types/payroll';
 import { TeacherLogsModal } from './TeacherLogsModal';
 import { formatCurrencyAmount, formatHourlyRate, formatSplitCashPayout } from '@/lib/utils/currency';
@@ -20,6 +21,7 @@ interface DepartmentAccordionsProps {
   currency?: 'USD' | 'IQD';
   exchangeRate?: number;
   roundingStep?: number;
+  emptyArchiveHref?: string;
 }
 
 export function DepartmentAccordions({
@@ -34,6 +36,7 @@ export function DepartmentAccordions({
   currency = 'USD',
   exchangeRate = 150000,
   roundingStep = 250,
+  emptyArchiveHref,
 }: DepartmentAccordionsProps) {
   // Track expanded state of each department accordion
   const [expandedDepts, setExpandedDepts] = useState<Record<string, boolean>>(() => {
@@ -313,8 +316,19 @@ export function DepartmentAccordions({
               <tbody className="divide-y divide-slate-100 text-xs">
                 {allRows.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="py-12 text-center text-slate-400">
-                      No faculty records match your criteria.
+                    <td colSpan={10} className="py-12 text-center text-slate-400 space-y-3">
+                      <p>No faculty records match your criteria.</p>
+                      {!searchQuery.trim() && emptyArchiveHref && (
+                        <div className="pt-1">
+                          <Link
+                            href={emptyArchiveHref}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-[#540225] border border-slate-200 hover:border-[#540225]/30 text-xs font-semibold shadow-2xs transition-all"
+                          >
+                            <span>View Payment Archive</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </Link>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -350,8 +364,11 @@ export function DepartmentAccordions({
                             <span className="font-bold text-[#0b1c30] truncate">{row.name}</span>
                             <span className="text-[11px] text-slate-500 truncate">{row.email}</span>
                             {row.hasPriorCycleEntries && (
-                              <span className="inline-flex items-center w-fit mt-1 text-[11px] font-medium text-slate-600 bg-slate-100 border border-slate-200/80 rounded px-1.5 py-0.5 leading-tight">
-                                Includes prior-cycle hours
+                              <span
+                                className="inline-flex items-center whitespace-nowrap w-fit mt-1 text-[10px] font-medium text-slate-600 bg-slate-100 border border-slate-200/80 rounded px-1.5 py-0.5 leading-none"
+                                title="Includes approved hours taught in a prior cycle"
+                              >
+                                Prior-cycle hours
                               </span>
                             )}
                           </div>
@@ -468,8 +485,8 @@ export function DepartmentAccordions({
   if (departments.length === 0) {
     return (
       <div className="bg-white rounded-3xl p-12 text-center border border-slate-200/80 shadow-xs space-y-3">
-        <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto mb-2">
-          <Banknote className="w-6 h-6 text-[#721c3b]" />
+        <div className="w-12 h-12 rounded-2xl bg-slate-50 text-slate-600 border border-slate-200/70 flex items-center justify-center mx-auto mb-2">
+          <Banknote className="w-6 h-6 text-[#540225]" />
         </div>
         <h4 className="font-headline font-bold text-base text-[#0b1c30]">
           No Timesheets Found for this Disbursal View
@@ -477,6 +494,17 @@ export function DepartmentAccordions({
         <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
           There are currently no timesheets matching this filter. Approved timesheets waiting for cash payment appear in the Active view, while paid timesheets are recorded in the Payment Archive.
         </p>
+        {!searchQuery.trim() && emptyArchiveHref && (
+          <div className="pt-2">
+            <Link
+              href={emptyArchiveHref}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-[#540225] border border-slate-200 hover:border-[#540225]/30 text-xs font-semibold shadow-2xs transition-all"
+            >
+              <span>View Payment Archive</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        )}
       </div>
     );
   }
@@ -667,8 +695,11 @@ export function DepartmentAccordions({
                                     {row.email}
                                   </span>
                                   {row.hasPriorCycleEntries && (
-                                    <span className="inline-flex items-center w-fit mt-1 text-[11px] font-medium text-slate-600 bg-slate-100 border border-slate-200/80 rounded px-1.5 py-0.5 leading-tight">
-                                      Includes prior-cycle hours
+                                    <span
+                                      className="inline-flex items-center whitespace-nowrap w-fit mt-1 text-[10px] font-medium text-slate-600 bg-slate-100 border border-slate-200/80 rounded px-1.5 py-0.5 leading-none"
+                                      title="Includes approved hours taught in a prior cycle"
+                                    >
+                                      Prior-cycle hours
                                     </span>
                                   )}
                                 </div>

@@ -5,11 +5,20 @@ import { AcademicRate } from '@/types/database';
 import { getIqdPerUsd } from '@/lib/utils/currency';
 import { X, Check, DollarSign, AlertCircle } from 'lucide-react';
 
+export interface EditRateSavePayload {
+  id: string;
+  oldTitle: string;
+  title: string;
+  hourlyRate: number;
+  hourlyRateIqd: number;
+  isActive: boolean;
+}
+
 interface EditRateModalProps {
   rate: AcademicRate | null;
   isOpen: boolean;
   onClose: () => void;
-  onSave: (id: string, newRate: number, isActive?: boolean, hourlyRateIqd?: number) => Promise<void>;
+  onSave: (payload: EditRateSavePayload) => Promise<void>;
   baseCurrency?: 'USD' | 'IQD';
   exchangeRate?: number;
 }
@@ -22,6 +31,7 @@ export function EditRateModal({
   baseCurrency = 'USD',
   exchangeRate = 150000,
 }: EditRateModalProps) {
+  const [title, setTitle] = useState<string>('');
   const [hourlyRate, setHourlyRate] = useState<string>('');
   const [isActive, setIsActive] = useState<boolean>(true);
   const [saving, setSaving] = useState(false);
@@ -32,6 +42,7 @@ export function EditRateModal({
 
   useEffect(() => {
     if (rate) {
+      setTitle(rate.title || '');
       setIsActive(rate.is_active !== false);
       if (isIQD) {
         const iqdVal = rate.hourly_rate_iqd !== undefined && rate.hourly_rate_iqd !== null
@@ -57,6 +68,12 @@ export function EditRateModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setError('Academic title cannot be empty.');
+      return;
+    }
+
     const num = parseFloat(hourlyRate);
     if (isNaN(num) || num <= 0) {
       setError(`Please provide a valid positive hourly rate (e.g. ${isIQD ? '75,000' : '45.00'}).`);
@@ -73,7 +90,14 @@ export function EditRateModal({
     try {
       const iqdRate = isIQD ? Math.round(num) : Math.round(num * multiplier);
       const usdRate = isIQD ? num / multiplier : num;
-      await onSave(rate.id, usdRate, isActive, iqdRate);
+      await onSave({
+        id: rate.id,
+        oldTitle: rate.title,
+        title: trimmedTitle,
+        hourlyRate: usdRate,
+        hourlyRateIqd: iqdRate,
+        isActive,
+      });
       onClose();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to update academic rate';
@@ -116,12 +140,29 @@ export function EditRateModal({
             </div>
           )}
 
-          {/* Academic Title Display */}
+          {/* Editable Academic Title Input */}
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-700">Academic Title</label>
-            <div className="w-full h-10 px-3 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800 flex items-center">
-              {rate.title}
-            </div>
+            <label htmlFor="edit-academic-title" className="text-xs font-bold text-slate-700">
+              Academic Title *
+            </label>
+            <input
+              id="edit-academic-title"
+              type="text"
+              required
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="e.g. Associate Professor"
+              className="w-full h-10 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all"
+            />
+            {title.trim() && title.trim() !== rate.title && (
+              <p className="text-[11px] text-slate-500 leading-snug">
+                Renaming will automatically update all faculty profiles assigned to{' '}
+                <strong className="text-slate-700">{rate.title}</strong>.
+              </p>
+            )}
           </div>
 
           {/* Hourly Rate Input */}

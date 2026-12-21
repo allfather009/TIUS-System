@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { Search, ChevronLeft, ChevronRight, AlertCircle, Eye } from 'lucide-react';
 import { TeacherLog, UniversityUser } from '@/types/database';
 import { RequestDetailsModal, RequestDetailsClaim } from '@/components/modals/RequestDetailsModal';
@@ -19,15 +19,22 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
   const [selectedDetailClaim, setSelectedDetailClaim] = useState<RequestDetailsClaim | null>(null);
   const pageSize = 8;
 
+  // Exclude obsolete EXPIRED rows and reset pagination whenever cycle/logs change
+  const visibleLogs = useMemo(() => logs.filter((l) => l.status !== 'EXPIRED'), [logs]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [logs]);
+
   // Counts
   const counts = useMemo(() => {
     return {
-      all: logs.length,
-      pending: logs.filter((l) => l.status === 'PENDING' || l.status === 'PENDING_HOD_APPROVAL').length,
-      approved: logs.filter((l) => l.status === 'APPROVED').length,
-      rejected: logs.filter((l) => l.status === 'REJECTED').length,
+      all: visibleLogs.length,
+      pending: visibleLogs.filter((l) => l.status === 'PENDING' || l.status === 'PENDING_HOD_APPROVAL').length,
+      approved: visibleLogs.filter((l) => l.status === 'APPROVED').length,
+      rejected: visibleLogs.filter((l) => l.status === 'REJECTED').length,
     };
-  }, [logs]);
+  }, [visibleLogs]);
 
   const existingRequestsForModal = useMemo(
     () =>
@@ -46,6 +53,7 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
     teacher_id: log.teacherId || teacher?.id,
     submitted_by_id: log.submittedById,
     date: log.rawDate || log.date,
+    payroll_cycle: log.payrollCycle || null,
     hours: log.duration,
     status: log.rawStatus || log.status,
     course_code: log.courseCode,
@@ -98,7 +106,7 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
 
   // Filtered Logs
   const filteredLogs = useMemo(() => {
-    return logs.filter((log) => {
+    return visibleLogs.filter((log) => {
       // Tab filter
       if (activeTab === 'APPROVED' && log.status !== 'APPROVED') return false;
       if (activeTab === 'PENDING' && log.status !== 'PENDING' && log.status !== 'PENDING_HOD_APPROVAL') return false;
@@ -115,7 +123,7 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
         log.date.toLowerCase().includes(s)
       );
     });
-  }, [logs, activeTab, search]);
+  }, [visibleLogs, activeTab, search]);
 
   const teacherSortComparators = useMemo(
     () => ({
@@ -224,18 +232,18 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
           />
         </div>
 
-        {/* Filter Tabs */}
-        <div className="inline-flex items-center flex-wrap gap-1 p-1 rounded-2xl sm:rounded-full bg-slate-100 text-xs font-semibold">
+        {/* Filter Tabs (Standard TIU Burgundy Active Pill) */}
+        <div className="inline-flex items-center flex-wrap gap-1.5 text-xs font-bold">
           <button
             type="button"
             onClick={() => {
               setActiveTab('ALL');
               setCurrentPage(1);
             }}
-            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer ${
               activeTab === 'ALL'
-                ? 'bg-[#0b1c30] text-white shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-[#540225] text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
             All ({counts.all})
@@ -246,10 +254,10 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
               setActiveTab('PENDING');
               setCurrentPage(1);
             }}
-            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer ${
               activeTab === 'PENDING'
-                ? 'bg-[#0b1c30] text-white shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-[#540225] text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
             Pending ({counts.pending})
@@ -260,10 +268,10 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
               setActiveTab('APPROVED');
               setCurrentPage(1);
             }}
-            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer ${
               activeTab === 'APPROVED'
-                ? 'bg-[#0b1c30] text-white shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-[#540225] text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
             Approved ({counts.approved})
@@ -274,10 +282,10 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
               setActiveTab('REJECTED');
               setCurrentPage(1);
             }}
-            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer ${
               activeTab === 'REJECTED'
-                ? 'bg-[#0b1c30] text-white shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-[#540225] text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
             Rejected ({counts.rejected})
@@ -312,7 +320,7 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
                 className="py-3 px-6"
               />
               <SortableHeader
-                label="SUBMISSION DATE"
+                label="CLASS DATE"
                 sortKey="date"
                 sortConfig={sortConfig}
                 onSort={requestSort}
@@ -403,11 +411,21 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
                     </div>
                   </td>
 
-                  {/* Submission Date */}
+                  {/* Class Date */}
                   <td className="py-4 px-6 whitespace-nowrap">
                     <div className="flex flex-col">
                       <span className="font-bold text-[#0b1c30]">{log.date}</span>
-                      <span className="text-[11px] text-slate-400">{log.dayAndTime.split(',')[0]}</span>
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        <span className="text-[11px] text-slate-400">{log.dayAndTime.split(',')[0]}</span>
+                        {log.isPriorCycleClass && log.status !== 'REJECTED' && (
+                          <span
+                            className="inline-flex items-center text-[10px] font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 leading-none"
+                            title={log.priorCycleLabel || 'Prior-cycle class settled in this billing cycle'}
+                          >
+                            Prior Cycle
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </td>
 
@@ -474,42 +492,44 @@ export function TeacherLogsTable({ logs, teacher }: TeacherLogsTableProps) {
         existingRequests={existingRequestsForModal}
       />
 
-      {/* Pagination Bar */}
-      <div className="p-4 px-6 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-        <div>
-          Showing <span className="font-semibold text-slate-800">{filteredLogs.length === 0 ? 0 : (currentPage - 1) * pageSize + 1}</span> to{' '}
-          <span className="font-semibold text-slate-800">
-            {Math.min(currentPage * pageSize, filteredLogs.length)}
-          </span>{' '}
-          of <span className="font-semibold text-slate-800">{filteredLogs.length}</span> recorded requests
+      {/* Pagination Bar (Hidden when filtered table has 0 rows) */}
+      {filteredLogs.length > 0 && (
+        <div className="p-4 px-6 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+          <div>
+            Showing <span className="font-semibold text-slate-800">{(currentPage - 1) * pageSize + 1}</span> to{' '}
+            <span className="font-semibold text-slate-800">
+              {Math.min(currentPage * pageSize, filteredLogs.length)}
+            </span>{' '}
+            of <span className="font-semibold text-slate-800">{filteredLogs.length}</span> recorded requests
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              disabled={currentPage === 1}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              Previous
+            </button>
+
+            <span className="font-semibold text-slate-800 bg-slate-50 px-3 py-1 rounded-lg border border-slate-200 text-xs">
+              Page {currentPage} of {totalPages}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              disabled={currentPage === totalPages}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              Next
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
-
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-            disabled={currentPage === 1}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-40 transition-colors cursor-pointer"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-            Previous
-          </button>
-
-          <span className="font-semibold text-slate-800 bg-slate-50 px-3 py-1 rounded-lg border border-slate-200 text-xs">
-            Page {currentPage} of {totalPages}
-          </span>
-
-          <button
-            type="button"
-            onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-            disabled={currentPage === totalPages}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-40 transition-colors cursor-pointer"
-          >
-            Next
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+      )}
     </div>
   );
 }

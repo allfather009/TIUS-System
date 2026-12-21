@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import { TeacherHero } from '@/components/teacher/TeacherHero';
@@ -10,18 +10,24 @@ import { TeacherLogsTable } from '@/components/teacher/TeacherLogsTable';
 import { MonthlySlipModal } from '@/components/teacher/MonthlySlipModal';
 import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModal';
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
+import { CustomSelectOption } from '@/components/ui/CustomSelect';
 import { getTeacherPortalData } from '@/lib/services/userService';
+import { getSystemSettings, updateSystemSettings } from '@/lib/services/systemSettingsService';
 import {
-  getSystemSettings,
-  updateSystemSettings,
-  checkCanViewCurrency,
-  checkCanEditCurrency,
-} from '@/lib/services/systemSettingsService';
-import { TeacherPortalData, EMPTY_TEACHER_PORTAL_DATA, SystemSettings, PayrollSettings } from '@/types/database';
+  TeacherPortalData,
+  EMPTY_TEACHER_PORTAL_DATA,
+  SystemSettings,
+  PayrollSettings,
+} from '@/types/database';
 import { getPayrollSettings, updatePayrollSettings } from '@/lib/services/payrollSettingsService';
-import { CheckCircle2, Info } from 'lucide-react';
+import {
+  getActiveTIUPayrollCycle,
+  formatPayrollCycleKey,
+  parsePayrollCycleKey,
+  getPayrollCycleKeyForDate,
+} from '@/lib/utils';
+import { CheckCircle2 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
-
 import { useRouter } from 'next/navigation';
 import { useSession } from '@/lib/context/SessionContext';
 
@@ -36,6 +42,16 @@ export default function TeacherPortalPage() {
   const [isCycleModalOpen, setIsCycleModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ title: string; desc: string } | null>(null);
 
+  const activeTIUCycle = useMemo(() => getActiveTIUPayrollCycle(), []);
+  const defaultActiveCycleKey = useMemo(
+    () => formatPayrollCycleKey(activeTIUCycle.startDate, activeTIUCycle.endDate),
+    [activeTIUCycle]
+  );
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => {
+    const c = getActiveTIUPayrollCycle();
+    return formatPayrollCycleKey(c.startDate, c.endDate);
+  });
+
   const showToast = (title: string, desc: string) => {
     setToastMessage({ title, desc });
     setTimeout(() => {
@@ -45,7 +61,11 @@ export default function TeacherPortalPage() {
 
   // Critical architectural rule: Super Admin must NOT be viewing teacher read-only timesheet (unless simulating)
   useEffect(() => {
-    if (!session.isSimulating && !session.user?.isSimulation && (session.isSuperAdmin || session.role === 'SUPER_ADMIN')) {
+    if (
+      !session.isSimulating &&
+      !session.user?.isSimulation &&
+      (session.isSuperAdmin || session.role === 'SUPER_ADMIN')
+    ) {
       router.replace('/admin/roles');
     }
   }, [session.isSuperAdmin, session.role, session.isSimulating, session.user?.isSimulation, router]);
@@ -113,6 +133,128 @@ export default function TeacherPortalPage() {
     };
   }, [loadData]);
 
+  // Active billing cycle key (prefer server payrollSettings if valid, else current TIU cycle)
+  const effectiveActiveCycleKey = useMemo(() => {
+    const settingsKey = formatPayrollCycleKey(payrollSettings?.start_date, payrollSettings?.end_date);
+    return settingsKey || data.activeCycleKey || defaultActiveCycleKey;
+  }, [payrollSettings?.start_date, payrollSettings?.end_date, data.activeCycleKey, defaultActiveCycleKey]);
+
+  const effectiveActiveCycleRange = useMemo(() => {
+    const parsed = parsePayrollCycleKey(effectiveActiveCycleKey);
+    return parsed ? parsed.rangeLabel : activeTIUCycle.rangeLabel;
+  }, [effectiveActiveCycleKey, activeTIUCycle.rangeLabel]);
+
+  // Build interactive Cycle Selector options: Active Cycle (default) + available historical cycles newest-first
+  const cycleOptions: CustomSelectOption[] = useMemo(() => {
+    const historicalKeys = new Set<string>();
+    for (const log of data.logs) {
+      if (log.status === 'EXPIRED') continue;
+      const key =
+        (log.payrollCycle && parsePayrollCycleKey(log.payrollCycle) ? log.payrollCycle : null) ||
+        (log.rawDate ? getPayrollCycleKeyForDate(log.rawDate) : '');
+      if (key && key !== effectiveActiveCycleKey && parsePayrollCycleKey(key)) {
+        historicalKeys.add(key);
+      }
+    }
+
+    const sortedHistorical = Array.from(historicalKeys).sort((a, b) => b.localeCompare(a));
+
+    return [
+      { value: effectiveActiveCycleKey, label: `Active Cycle: ${effectiveActiveCycleRange}` },
+      ...sortedHistorical.map((key) => {
+        const parsed = parsePayrollCycleKey(key);
+        return {
+          value: key,
+          label: parsed ? parsed.rangeLabel : key,
+        };
+      }),
+    ];
+  }, [data.logs, effectiveActiveCycleKey, effectiveActiveCycleRange]);
+
+  // Ensure selectedCycleId always points to a valid option
+  const activeSelectedCycleId = useMemo(() => {
+    if (cycleOptions.some((o) => o.value === selectedCycleId)) {
+      return selectedCycleId;
+    }
+    return effectiveActiveCycleKey;
+  }, [cycleOptions, selectedCycleId, effectiveActiveCycleKey]);
+
+  const selectedCycleLabel = useMemo(() => {
+    return (
+      cycleOptions.find((o) => o.value === activeSelectedCycleId)?.label ||
+      `Active Cycle: ${effectiveActiveCycleRange}`
+    );
+  }, [cycleOptions, activeSelectedCycleId, effectiveActiveCycleRange]);
+
+  // Scope logs, course breakdown, KPIs, and Monthly Slip strictly to the selected payrollCycle
+  const selectedCycleData: TeacherPortalData = useMemo(() => {
+    const isViewingActiveCycle = activeSelectedCycleId === effectiveActiveCycleKey;
+
+    const scopedLogs = data.logs.filter((log) => {
+      if (log.status === 'EXPIRED') return false;
+      const isPending = log.status === 'PENDING' || log.status === 'PENDING_HOD_APPROVAL';
+      if (isPending) {
+        return isViewingActiveCycle;
+      }
+      const logCycleKey =
+        (log.payrollCycle && parsePayrollCycleKey(log.payrollCycle) ? log.payrollCycle : null) ||
+        (log.rawDate ? getPayrollCycleKeyForDate(log.rawDate) : '');
+      return logCycleKey === activeSelectedCycleId;
+    });
+
+    const validNonRejectedLogs = scopedLogs.filter((l) => l.status !== 'REJECTED');
+    const totalCycleHours = validNonRejectedLogs.reduce(
+      (sum, l) => sum + (Number(l.duration) || 0),
+      0
+    );
+
+    const courseMap = new Map<string, number>();
+    for (const log of validNonRejectedLogs) {
+      const code = log.courseCode || 'GEN';
+      courseMap.set(code, (courseMap.get(code) || 0) + (Number(log.duration) || 0));
+    }
+
+    const palette = ['#721c3b', '#ffbe3b', '#0b1c30', '#4a6b82', '#6b7280'];
+    const courseBreakdown = Array.from(courseMap.entries())
+      .filter(([, hrs]) => hrs > 0)
+      .map(([code, hrs], idx) => ({
+        code,
+        name: code,
+        hours: hrs,
+        percentage: totalCycleHours > 0 ? Math.round((hrs / totalCycleHours) * 100) : 0,
+        color: palette[idx % palette.length],
+        dotColor: palette[idx % palette.length],
+      }));
+
+    const approvedPayoutIqd = scopedLogs
+      .filter((l) => l.status === 'APPROVED')
+      .reduce((sum, l) => {
+        const rateIqd =
+          l.lockedRateIqd != null && Number(l.lockedRateIqd) > 0
+            ? Math.round(Number(l.lockedRateIqd))
+            : Math.round(Number(data.hourlyRate) || 0);
+        return sum + Math.round((Number(l.duration) || 0) * rateIqd);
+      }, 0);
+
+    return {
+      ...data,
+      logs: scopedLogs,
+      courseBreakdown,
+      totalExtraHours: totalCycleHours,
+      estimatedPayout: approvedPayoutIqd,
+      grossAmount: approvedPayoutIqd,
+      activeCycleKey: activeSelectedCycleId,
+      activeCycleName: selectedCycleLabel,
+      systemSettings: systemSettings || data.systemSettings,
+    };
+  }, [data, activeSelectedCycleId, effectiveActiveCycleKey, selectedCycleLabel, systemSettings]);
+
+  const approvedHoursInCycle = useMemo(() => {
+    return selectedCycleData.logs
+      .filter((l) => l.status === 'APPROVED')
+      .reduce((sum, l) => sum + (Number(l.duration) || 0), 0);
+  }, [selectedCycleData.logs]);
+
   const userPerms = {
     ...(session.user?.custom_permissions || {}),
     ...(data.teacher?.custom_permissions || {}),
@@ -149,25 +291,17 @@ export default function TeacherPortalPage() {
         {/* Top Header */}
         <Header
           breadcrumbCategory="TIU Academic Portal"
-          breadcrumbPage="Teaching Portal &amp; Logs"
+          breadcrumbPage="Teaching Portal & Logs"
           activeViewLabel={session.activeViewLabel || 'Teaching Faculty'}
           customPermissions={userPerms}
         />
 
         {/* Page Content */}
-        <main className={`w-full ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-16 px-3 sm:px-6 lg:px-8`}>
-          <div className="max-w-7xl mx-auto space-y-6 pt-2">
-            {/* Informational Policy Banner */}
-            <div className="flex items-center gap-3 px-5 py-3.5 rounded-2xl bg-indigo-50/80 border border-indigo-100/90 text-xs text-indigo-950 shadow-2xs">
-              <div className="w-7 h-7 rounded-xl bg-indigo-100 flex items-center justify-center shrink-0 text-indigo-700">
-                <Info className="w-4 h-4" />
-              </div>
-              <p className="font-medium leading-relaxed">
-                Extra hours claims are submitted on your behalf by your Head of Department, endorsed by your Faculty Dean (Stage 1), and approved by the Academic Coordinator (Stage 2).
-              </p>
-            </div>
-
-            {/* Welcome Hero Section (Read-Only) */}
+        <main
+          className={`w-full ${session.isSimulating ? 'pt-32' : 'pt-24 sm:pt-28'} pb-16 px-3 sm:px-6 lg:px-8`}
+        >
+          <div className="max-w-7xl mx-auto space-y-5 pt-2">
+            {/* Formal Institutional Portal Header + Interactive Cycle Selector */}
             <TeacherHero
               teacherName={session.user?.name || data.teacher.name || 'Faculty Member'}
               departmentFaculty={
@@ -177,33 +311,35 @@ export default function TeacherPortalPage() {
                 'Academic Department'
               }
               semester="Academic Year 2026–2027"
-              selectedMonth={data.activeCycleName || 'Active Cycle'}
-              weeklyCap={data.teacher.max_weekly_hours != null ? Number(data.teacher.max_weekly_hours) : data.weeklyCapHours || 8.0}
+              selectedCycleId={activeSelectedCycleId}
+              cycleOptions={cycleOptions}
+              onSelectCycle={setSelectedCycleId}
+              weeklyCap={
+                data.teacher.max_weekly_hours != null
+                  ? Number(data.teacher.max_weekly_hours)
+                  : data.weeklyCapHours || 8.0
+              }
+              approvedHoursInCycle={approvedHoursInCycle}
               onDownloadSlip={() => setIsSlipModalOpen(true)}
             />
 
-            {/* Top Metric Cards (3 Columns: Approved Hours, Pending Hours, Total Requests) */}
-            <TeacherMetricCards data={data} />
+            {/* Top Metric Cards (3 Columns: Approved Extra Hours, Pending Review Hours, Cycle Payout) */}
+            <TeacherMetricCards data={selectedCycleData} />
 
-            {/* Middle Content Section (Course Distribution) */}
-            <TeacherActivityDistribution
-              data={data}
-              onContactHod={() => {
-                window.location.href = `mailto:${data.departmentHod.email}?subject=Extra Hours Reconciliation Inquiry - ${data.teacher.name}`;
-              }}
-            />
+            {/* Course Distribution (Hidden automatically when 0 recorded course hours in selected cycle) */}
+            <TeacherActivityDistribution data={selectedCycleData} />
 
-            {/* Detailed Extra Hours Log (Data Table: Course, Breakdown, HoD, Date, Status, Action) */}
-            <TeacherLogsTable logs={data.logs} teacher={data.teacher} />
+            {/* Detailed Extra Hours Log (Data Table: Course, Breakdown, HoD, Class Date, Status, Action) */}
+            <TeacherLogsTable logs={selectedCycleData.logs} teacher={selectedCycleData.teacher} />
           </div>
         </main>
       </div>
 
-      {/* Monthly Payslip Modal */}
+      {/* Monthly Payslip Modal (Scoped to Currently Selected Cycle) */}
       <MonthlySlipModal
         isOpen={isSlipModalOpen}
         onClose={() => setIsSlipModalOpen(false)}
-        data={data}
+        data={selectedCycleData}
       />
 
       {/* Currency Settings Modal */}
@@ -217,7 +353,10 @@ export default function TeacherPortalPage() {
             const ok = await updateSystemSettings({ exchange_rate: newRate });
             if (ok) {
               setSystemSettings((prev) => (prev ? { ...prev, exchange_rate: newRate } : null));
-              showToast('Currency Updated', `System exchange rate updated to ${(newRate / 100).toLocaleString()} IQD / $1.`);
+              showToast(
+                'Currency Updated',
+                `System exchange rate updated to ${(newRate / 100).toLocaleString()} IQD / $1.`
+              );
             }
           }}
         />

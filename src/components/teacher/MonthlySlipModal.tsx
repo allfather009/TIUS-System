@@ -61,33 +61,36 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
     return true;
   });
   const totalApprovedHours = approvedLogs.reduce((acc, l) => acc + (Number(l.duration) || 0), 0);
+  const hasPriorCycleEntries = approvedLogs.some((l) => Boolean(l.isPriorCycleClass));
 
-  const totalGrossIqd = totalApprovedHours * data.hourlyRate;
+  // Canonical per-claim gross IQD calculation matching /finance and /hod/workload
+  const totalGrossIqd = approvedLogs.reduce((acc, l) => {
+    const hrs = Number(l.duration) || 0;
+    const rateIqd =
+      l.lockedRateIqd != null && Number(l.lockedRateIqd) > 0
+        ? Math.round(Number(l.lockedRateIqd))
+        : Math.round(Number(data.hourlyRate) || 0);
+    return acc + Math.round(hrs * rateIqd);
+  }, 0);
   const split = formatSplitCashPayout(totalGrossIqd, baseCurrency, exchangeRate, roundingStep);
 
   const handlePrint = () => {
-    const items = (
-      approvedLogs.length > 0
-        ? approvedLogs
-        : data.courseBreakdown.map((cb, idx) => ({
-            id: `cb-${idx}`,
-            courseCode: cb.code || cb.name,
-            deliverable: 'Instructional Extra Session',
-            date: data.activeCycleName || 'Active Cycle',
-            sessionType: 'Teaching Session',
-            duration: cb.hours,
-            status: 'APPROVED' as const,
-          }))
-    ).map((log) => ({
-      courseCode: log.courseCode || 'GEN',
-      deliverable: log.deliverable || 'Instructional Extra Session',
-      date: log.date || 'Active Cycle',
-      sessionType: log.sessionType || 'Session Completed',
-      hours: Number(log.duration) || 0,
-      hourlyRateFormatted: fmtHourly(data.hourlyRate),
-      subtotalFormatted: fmtRate((Number(log.duration) || 0) * data.hourlyRate),
-      priorCycleLabel: 'priorCycleLabel' in log ? log.priorCycleLabel : undefined,
-    }));
+    const items = approvedLogs.map((log) => {
+      const rateIqd =
+        log.lockedRateIqd != null && Number(log.lockedRateIqd) > 0
+          ? Math.round(Number(log.lockedRateIqd))
+          : Math.round(Number(data.hourlyRate) || 0);
+      const hrs = Number(log.duration) || 0;
+      return {
+        courseCode: log.courseCode || 'GEN',
+        deliverable: log.deliverable || 'Instructional Extra Session',
+        date: log.date || 'Active Cycle',
+        sessionType: log.sessionType || 'Session Completed',
+        hours: hrs,
+        hourlyRateFormatted: fmtHourly(rateIqd),
+        subtotalFormatted: fmtRate(Math.round(hrs * rateIqd)),
+      };
+    });
 
     printTeacherMonthlySlipWindow({
       teacherName: data.teacher.name || 'Faculty Member',
@@ -109,6 +112,7 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
       currency: baseCurrency,
       exchangeRate,
       splitCash: split,
+      hasPriorCycleEntries,
     });
   };
 
@@ -206,7 +210,12 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {approvedLogs.length > 0 ? (
-                    approvedLogs.map((log, idx) => (
+                    approvedLogs.map((log, idx) => {
+                      const claimRateIqd =
+                        log.lockedRateIqd != null && Number(log.lockedRateIqd) > 0
+                          ? Math.round(Number(log.lockedRateIqd))
+                          : Math.round(Number(data.hourlyRate) || 0);
+                      return (
                       <tr key={log.id || idx} className="hover:bg-slate-50/70 transition-colors">
                         <td className="p-2.5">
                           <span className="font-bold text-slate-900">{log.courseCode}</span>
@@ -215,23 +224,19 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
                         <td className="p-2.5">
                           <span className="text-slate-700 font-medium">{log.date}</span>
                           <div className="text-[11px] text-slate-400">{log.sessionType}</div>
-                          {log.isPriorCycleClass && log.priorCycleLabel && (
-                            <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-medium">
-                              {log.priorCycleLabel}
-                            </span>
-                          )}
                         </td>
                         <td className="p-2.5 text-center font-bold text-[#721c3b] whitespace-nowrap">
                           {log.duration.toFixed(1)} hrs
                         </td>
                         <td className="p-2.5 text-right text-slate-600 whitespace-nowrap">
-                          {fmtHourly(data.hourlyRate)}
+                          {fmtHourly(claimRateIqd)}
                         </td>
                         <td className="p-2.5 text-right font-bold text-slate-900 whitespace-nowrap">
-                          {fmtRate(log.duration * data.hourlyRate)}
+                          {fmtRate(Math.round(log.duration * claimRateIqd))}
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   ) : data.courseBreakdown.length > 0 ? (
                     data.courseBreakdown.map((item, idx) => (
                       <tr key={idx} className="hover:bg-slate-50/70 transition-colors">
@@ -289,6 +294,11 @@ export function MonthlySlipModal({ isOpen, onClose, data }: MonthlySlipModalProp
                 </tfoot>
               </table>
             </div>
+            {hasPriorCycleEntries && (
+              <div className="border-t border-slate-200 pt-2 mt-2 text-[10px] text-slate-600 tracking-tight">
+                Note: Includes prior-cycle approved hours.
+              </div>
+            )}
           </div>
 
           {/* Treasury Cash Disbursal Policy Callout Box (Full Width) */}

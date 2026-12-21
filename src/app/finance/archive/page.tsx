@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import { PayrollHeader } from '@/components/payroll/PayrollHeader';
@@ -39,9 +39,10 @@ export default function PaymentArchivePage() {
   const [summary, setSummary] = useState<PayrollDisbursalSummary>(EMPTY_PAYROLL_DATA);
   const [settings, setSettings] = useState<PayrollSettings>(getDefaultPayrollSettings());
   const [availableCycles, setAvailableCycles] = useState<HistoricalCycleOption[]>([]);
-  const [selectedMonth, setSelectedMonth] = useState('all');
+  const [selectedMonth, setSelectedMonth] = useState<string>('');
+  const initializedCycleRef = useRef(false);
   const [viewMode, setViewMode] = useState<'by-department' | 'flat-list'>('by-department');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'finalized' | 'pending'>('all');
+  const [statusFilter] = useState<'all' | 'finalized' | 'pending'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Row selection state for re-printing archive slips
@@ -76,11 +77,11 @@ export default function PaymentArchivePage() {
     }, 4500);
   };
 
-  const loadData = async (monthVal = selectedMonth) => {
+  const loadData = async (monthVal: string) => {
     try {
       const opts = {
         status: 'PAID' as const,
-        month: monthVal !== 'all' ? monthVal : undefined,
+        month: monthVal && monthVal !== 'all' ? monthVal : undefined,
       };
 
       const [loadedSummary, loadedSettings, loadedCycles, loadedSystemSettings] = await Promise.all([
@@ -92,7 +93,7 @@ export default function PaymentArchivePage() {
       setSummary(loadedSummary);
       setSettings(loadedSettings);
       setAvailableCycles(loadedCycles);
-      
+
       // Update currency states from DB settings
       setCurrency(loadedSystemSettings.base_currency);
       setExchangeRate(loadedSystemSettings.exchange_rate);
@@ -102,7 +103,60 @@ export default function PaymentArchivePage() {
     }
   };
 
+  // Initial mount: default strictly to the most recent cycle containing >= 1 PAID record
+  // (falling back to 'active' if no archived payouts exist yet), keeping 'All Archived Cycles' selectable.
   useEffect(() => {
+    let ignore = false;
+    async function initializeArchive() {
+      try {
+        const [loadedCycles, loadedSettings, loadedSystemSettings] = await Promise.all([
+          getHistoricalPayrollCycles('PAID'),
+          getPayrollSettings(),
+          getSystemSettings(),
+        ]);
+        if (ignore) return;
+
+        const latestWithPayouts = loadedCycles.find(
+          (c) => c.value !== 'all' && (c.count ?? 0) > 0
+        );
+        const defaultCycle = latestWithPayouts ? latestWithPayouts.value : 'active';
+
+        setAvailableCycles(loadedCycles);
+        setSettings(loadedSettings);
+        setCurrency(loadedSystemSettings.base_currency);
+        setExchangeRate(loadedSystemSettings.exchange_rate);
+        setIqdRoundingStep(loadedSystemSettings.iqd_cash_rounding_step ?? 250);
+
+        initializedCycleRef.current = true;
+        setSelectedMonth(defaultCycle);
+
+        const loadedSummary = await getPayrollDisbursalSummary({
+          status: 'PAID',
+          month: defaultCycle !== 'all' ? defaultCycle : undefined,
+        });
+        if (!ignore) {
+          setSummary(loadedSummary);
+        }
+      } catch (err) {
+        console.error('Error initializing payment archive:', err);
+      }
+    }
+    initializeArchive();
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  // Reload whenever the user switches cycles after initialization
+  const prevMonthRef = useRef<string>('');
+  useEffect(() => {
+    if (!initializedCycleRef.current || !selectedMonth) return;
+    if (!prevMonthRef.current) {
+      prevMonthRef.current = selectedMonth;
+      return;
+    }
+    if (prevMonthRef.current === selectedMonth) return;
+    prevMonthRef.current = selectedMonth;
     loadData(selectedMonth);
   }, [selectedMonth]);
 
@@ -233,37 +287,36 @@ export default function PaymentArchivePage() {
 
         {/* Page Content */}
         <main className="w-full pt-20 pb-28 px-3 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto space-y-7">
-            {/* Header: Title and Archive Cycle pill */}
+          <div className="max-w-7xl mx-auto space-y-6">
+            {/* Header: Title and Consolidated Archive Cycle Selector Dropdown */}
             <PayrollHeader
               title="Payment Archive"
               subtitle="Historical Disbursed Remuneration Records (Paid Cash Slips)"
-              activeCycleLabel={`Archive: ${cycleHeaderLabel}`}
+              selectedCycle={selectedMonth}
+              onCycleChange={(val) => {
+                setSelectedMonth(val);
+                setSelectedRowIds(new Set());
+              }}
+              availableCycles={availableCycles}
               isLocked={false}
               onOpenCycleSettings={canManageCycles ? () => setIsCycleSettingsModalOpen(true) : undefined}
             />
 
-            {/* Summary Metric Cards (4 Columns) */}
-            <PayrollMetricCards 
-              summary={summary} 
+            {/* Summary Metric Cards */}
+            <PayrollMetricCards
+              summary={summary}
               currency={currency}
               exchangeRate={exchangeRate}
               roundingStep={iqdRoundingStep}
               isArchive={true}
             />
 
-            {/* View Controls & Filter Bar: Month Selector dropdown filters historical cycles */}
+            {/* View Controls & Search Bar */}
             <PayrollViewControls
-              selectedMonth={selectedMonth}
-              onMonthChange={setSelectedMonth}
-              availableMonths={availableCycles}
               viewMode={viewMode}
               onViewModeChange={setViewMode}
-              statusFilter={statusFilter}
-              onStatusFilterChange={setStatusFilter}
               searchQuery={searchQuery}
               onSearchQueryChange={setSearchQuery}
-              counts={counts}
             />
 
             {/* Grouped Department Accordions & Data Table */}

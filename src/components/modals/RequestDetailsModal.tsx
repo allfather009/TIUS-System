@@ -283,17 +283,36 @@ export function RequestDetailsModal({
 
   // Prior-cycle class audit check (declared before early return to preserve Hooks order)
   const priorCycleInfo = useMemo(() => {
-    if (!claim?.date) {
-      return {
-        isPriorCycle: false,
-        shortDateLabel: '',
-        teachingCycleRange: '',
-        settlementCycleRange: '',
-        auditLabel: '',
-      };
+    const empty = {
+      isPriorCycle: false,
+      shortDateLabel: '',
+      teachingCycleRange: '',
+      settlementCycleRange: '',
+      auditLabel: '',
+    };
+    if (!claim?.date) return empty;
+    const rawStatus = String(claim.status || '').toUpperCase();
+    const isInFlight =
+      rawStatus === 'PENDING' ||
+      rawStatus === 'PENDING_DEAN' ||
+      rawStatus === 'PENDING_COORDINATOR';
+    if (isInFlight) {
+      const byActive = getPriorCycleClassInfo(claim.date, null);
+      if (byActive.isPriorCycle) return byActive;
+      if (claim.payroll_cycle && parsePayrollCycleKey(claim.payroll_cycle)) {
+        const byStamped = getPriorCycleClassInfo(claim.date, claim.payroll_cycle);
+        return byStamped.isPriorCycle ? byStamped : empty;
+      }
+      return empty;
     }
-    return getPriorCycleClassInfo(claim.date, claim.payroll_cycle || null);
-  }, [claim?.date, claim?.payroll_cycle]);
+    // Approved/Paid or Rejected: only a genuine prior-cycle carryover if explicitly assigned
+    // to a later payrollCycle than dateCompleted (never flag legacy historical rows with null payroll_cycle).
+    if (claim.payroll_cycle && parsePayrollCycleKey(claim.payroll_cycle)) {
+      const byStamped = getPriorCycleClassInfo(claim.date, claim.payroll_cycle);
+      return byStamped.isPriorCycle ? byStamped : empty;
+    }
+    return empty;
+  }, [claim?.date, claim?.payroll_cycle, claim?.status]);
 
   const formattedCycleRange = useMemo(() => {
     if (!activeCycle) return '';
