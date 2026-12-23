@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { AuditCategory, AuditKpiMetrics, AuditLog } from '@/types/database';
-import { categorizeAction, logAuditEvent } from '@/lib/services/serverAuditService';
+import { logAuditEvent } from '@/lib/services/serverAuditService';
+import { getAuditCategory } from '@/lib/services/auditService';
+import {
+  getActiveTIUPayrollCycle,
+  formatTIUCycleDateRange,
+  normalizeToBaghdadDateOnly,
+} from '@/lib/utils';
 import {
   hasEffectivePermission,
   NO_CACHE_HEADERS,
@@ -38,11 +44,14 @@ export async function GET(request: NextRequest) {
     const searchParam = (searchParams.get('search') || '').trim().toLowerCase();
     const dateRangeParam = (searchParams.get('dateRange') || 'all').toLowerCase();
 
-    // 1. Fetch 100% REAL audit logs strictly and exclusively from Supabase public.audit_logs
-    const { data: dbLogsRaw, error: dbLogsError } = await supabaseAdmin
-      .from('audit_logs')
-      .select('*')
-      .order('created_at', { ascending: false });
+    // 1. Fetch real audit logs + active payroll cycle settings concurrently
+    const [{ data: dbLogsRaw, error: dbLogsError }, { data: payrollRaw }] = await Promise.all([
+      supabaseAdmin
+        .from('audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false }),
+      supabaseAdmin.from('payroll_settings').select('start_date, end_date, auto_lock').limit(1),
+    ]);
 
     if (dbLogsError) {
       console.error('[API /api/admin/audit] Error fetching audit_logs:', dbLogsError.message);
@@ -52,14 +61,34 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    // Resolve active TIU billing cycle boundaries for the "Active Cycle" date preset
+    const activeDefault = getActiveTIUPayrollCycle(new Date());
+    const payrollObj = Array.isArray(payrollRaw) ? payrollRaw[0] : payrollRaw;
+    const rawStart = payrollObj?.auto_lock
+      ? activeDefault.startDate
+      : payrollObj?.start_date || activeDefault.startDate;
+    const rawEnd = payrollObj?.auto_lock
+      ? activeDefault.endDate
+      : payrollObj?.end_date || activeDefault.endDate;
+    const activeCycleStart = normalizeToBaghdadDateOnly(rawStart) || activeDefault.startDate;
+    const activeCycleEnd = normalizeToBaghdadDateOnly(rawEnd) || activeDefault.endDate;
+    const activeCycleRange = formatTIUCycleDateRange(activeCycleStart, activeCycleEnd);
+
     const allLogs: AuditLog[] = (dbLogsRaw || []).map((row) => {
       const action = row.action_type || row.action || 'ACTIVITY';
-      const category = (row.category || categorizeAction(action, row.entity_type)) as AuditCategory;
+      const entityType = row.entity_type || 'system';
+      // Strictly mutually exclusive deterministic classification
+      const category = getAuditCategory({
+        action,
+        action_type: action,
+        entity_type: entityType,
+        category: row.category,
+      });
       const targetName =
         row.target_label ||
         row.details?.target_name ||
         row.details?.course_code ||
-        row.entity_type;
+        entityType;
       const summary = row.summary || row.details?.change_summary || '';
       const oldVals =
         row.old_values && Object.keys(row.old_values).length > 0
@@ -80,7 +109,7 @@ export async function GET(request: NextRequest) {
         actor_name: row.actor_name || 'System Administrator',
         actor_email: row.actor_email || null,
         actor_role: row.actor_role || 'SUPER_ADMIN',
-        entity_type: row.entity_type || 'system',
+        entity_type: entityType,
         entity_id: String(row.entity_id || ''),
         target_label: targetName,
         summary,
@@ -96,75 +125,36 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    // 2. Compute High-Level Audit KPI Metrics across REAL public.audit_logs records
-    const metrics: AuditKpiMetrics = {
-      totalEvents: allLogs.length,
-      workflowDecisions: allLogs.filter((l) => {
-        const act = l.action.toUpperCase();
-        return (
-          l.category === 'WORKFLOW' ||
-          act === 'STATUS_APPROVED' ||
-          act === 'STATUS_REJECTED' ||
-          act === 'APPROVE_REQUEST' ||
-          act === 'BATCH_APPROVE_REQUEST' ||
-          act === 'REJECT_REQUEST' ||
-          act === 'REQUEST_SUBMITTED' ||
-          act === 'MARK_PAID_DISBURSAL'
-        );
-      }).length,
-      roleModifications: allLogs.filter((l) => {
-        const act = l.action.toUpperCase();
-        return (
-          l.category === 'GOVERNANCE' ||
-          act.includes('GOVERNANCE') ||
-          act.includes('ROLE') ||
-          act.includes('USER') ||
-          act.includes('PERMISSION') ||
-          act.includes('CAP')
-        );
-      }).length,
-      financialChanges: allLogs.filter((l) => {
-        const act = l.action.toUpperCase();
-        return (
-          l.category === 'FINANCE' ||
-          act.includes('RATE') ||
-          act.includes('EXCHANGE') ||
-          act.includes('CURRENCY') ||
-          act === 'MARK_PAID_DISBURSAL'
-        );
-      }).length,
-    };
+    // 2. Apply Date Range and Search filters FIRST so category tab counts dynamically reflect active filters
+    let scopedLogs = allLogs;
 
-    // 3. Apply Filters
-    let filteredLogs = allLogs;
-
-    // Filter by Category
-    if (categoryParam !== 'ALL') {
-      filteredLogs = filteredLogs.filter((l) => l.category === categoryParam);
-    }
-
-    // Filter by Date Range
     if (dateRangeParam !== 'all') {
-      const now = Date.now();
-      let cutoffTime = 0;
-      if (dateRangeParam === 'today') {
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
-        cutoffTime = todayStart.getTime();
-      } else if (dateRangeParam === '7d') {
-        cutoffTime = now - 7 * 24 * 60 * 60 * 1000;
-      } else if (dateRangeParam === '30d') {
-        cutoffTime = now - 30 * 24 * 60 * 60 * 1000;
-      }
+      if (dateRangeParam === 'active_cycle') {
+        scopedLogs = scopedLogs.filter((l) => {
+          const logDate = normalizeToBaghdadDateOnly(l.created_at);
+          return Boolean(logDate && logDate >= activeCycleStart && logDate <= activeCycleEnd);
+        });
+      } else {
+        const now = Date.now();
+        let cutoffTime = 0;
+        if (dateRangeParam === 'today') {
+          const todayStart = new Date();
+          todayStart.setHours(0, 0, 0, 0);
+          cutoffTime = todayStart.getTime();
+        } else if (dateRangeParam === '7d') {
+          cutoffTime = now - 7 * 24 * 60 * 60 * 1000;
+        } else if (dateRangeParam === '30d') {
+          cutoffTime = now - 30 * 24 * 60 * 60 * 1000;
+        }
 
-      if (cutoffTime > 0) {
-        filteredLogs = filteredLogs.filter((l) => new Date(l.created_at).getTime() >= cutoffTime);
+        if (cutoffTime > 0) {
+          scopedLogs = scopedLogs.filter((l) => new Date(l.created_at).getTime() >= cutoffTime);
+        }
       }
     }
 
-    // Filter by Search Query
     if (searchParam) {
-      filteredLogs = filteredLogs.filter((l) => {
+      scopedLogs = scopedLogs.filter((l) => {
         const actorName = String(l.actor_name || '').toLowerCase();
         const actorEmail = String(l.actor_email || '').toLowerCase();
         const actorRole = String(l.actor_role || '').toLowerCase();
@@ -187,12 +177,41 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    // 3. Compute strictly mutually exclusive category counts across the date+search scoped dataset
+    //    Guarantees: workflowDecisions + roleModifications + financialChanges + structureChanges === totalEvents
+    let workflowDecisions = 0;
+    let roleModifications = 0;
+    let financialChanges = 0;
+    let structureChanges = 0;
+
+    for (const l of scopedLogs) {
+      if (l.category === 'WORKFLOW') workflowDecisions++;
+      else if (l.category === 'GOVERNANCE') roleModifications++;
+      else if (l.category === 'FINANCE') financialChanges++;
+      else structureChanges++;
+    }
+
+    const metrics: AuditKpiMetrics = {
+      totalEvents: scopedLogs.length,
+      workflowDecisions,
+      roleModifications,
+      financialChanges,
+      structureChanges,
+    };
+
+    // 4. Filter by Category Tab
+    const filteredLogs =
+      categoryParam !== 'ALL'
+        ? scopedLogs.filter((l) => l.category === categoryParam)
+        : scopedLogs;
+
     return NextResponse.json(
       {
         success: true,
         data: filteredLogs,
         metrics,
         totalCount: filteredLogs.length,
+        activeCycleRange,
       },
       { headers: NO_CACHE_HEADERS }
     );

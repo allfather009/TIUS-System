@@ -447,10 +447,11 @@ export interface AuditKpiMetrics {
   workflowDecisions: number;
   roleModifications: number;
   financialChanges: number;
+  structureChanges?: number;
 }
 
 export interface AuditFilterParams {
   category?: AuditCategory;
   search?: string;
-  dateRange?: 'all' | 'today' | '7d' | '30d';
+  dateRange?: 'all' | 'active_cycle' | 'today' | '7d' | '30d';
 }

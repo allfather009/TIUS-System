@@ -1845,39 +1845,99 @@ export async function PATCH(req: Request) {
     // 6. Record audit entries ONLY for rows actually returned by atomic .select()
     try {
       for (const row of updatedRows) {
-        const prevStatus = previousStatusById.get(String(row.id)) || 'PENDING';
+        const defaultPrev = newStatus === 'PAID' ? 'APPROVED' : 'PENDING';
+        const rawPrev = previousStatusById.get(String(row.id));
+        const prevStatus =
+          rawPrev && rawPrev.trim().length > 0 ? rawPrev.trim().toUpperCase() : defaultPrev;
+        const nextStatus = isResubmit ? resubmitStatusOutcome : newStatus;
         const teacherObj = Array.isArray(row.teacher) ? row.teacher[0] : row.teacher;
         const teacherName = teacherObj?.name || 'Faculty Member';
         const courseCode = row.course_code || row.subject || row.course_name || 'GEN';
         const hoursNum = Number(row.hours) || 0;
         const targetLabel = `${teacherName} (${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+        const effectiveCycleKey =
+          (typeof row.payroll_cycle === 'string' && row.payroll_cycle.trim()) ||
+          serverCycle.activeCycleKey;
 
         let summary = '';
         let actionType = 'STATUS_UPDATED';
+        const oldValues: Record<string, unknown> = {
+          status: prevStatus,
+          course: courseCode,
+          hours: hoursNum,
+        };
+        const newValues: Record<string, unknown> = {
+          status: nextStatus,
+          course: courseCode,
+          hours: hoursNum,
+        };
+        const detailsPayload: Record<string, unknown> = {
+          previous_status: prevStatus,
+          new_status: nextStatus,
+          course_code: courseCode,
+          hours: hoursNum,
+          batch_count: updatedRows.length,
+        };
 
         if (isResubmit) {
           summary = `Request Resubmitted: ${prevStatus} → ${resubmitStatusOutcome === 'PENDING_DEAN' ? 'Pending Dean Review' : 'Pending Coordinator Review'} (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)${resubmitRoutingNote ? ` — ${resubmitRoutingNote}` : ''}`;
           actionType = 'REQUEST_RESUBMITTED';
+          if (resubmitRoutingNote) {
+            newValues.dean_endorsement_note = resubmitRoutingNote;
+            detailsPayload.dean_endorsement_note = resubmitRoutingNote;
+          }
         } else if (action === 'DEAN_APPROVE') {
           summary = `Dean Endorsement: ${prevStatus} → Pending Coordinator (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
           actionType = 'DEAN_APPROVED';
+          newValues.dean_endorsement_note = 'Endorsed by Faculty Dean';
+          detailsPayload.dean_endorsement_note = 'Endorsed by Faculty Dean';
         } else if (action === 'DEAN_REJECT') {
-          summary = `Dean Rejection: ${prevStatus} → Rejected (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs) - Reason: ${rejectionReason || 'No reason specified'}`;
+          summary = `Dean Rejection: ${prevStatus} → Rejected (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)${rejectionReason ? ` - Reason: ${rejectionReason}` : ''}`;
           actionType = 'DEAN_REJECTED';
+          if (rejectionReason) {
+            newValues.rejection_reason = rejectionReason;
+            detailsPayload.rejection_reason = rejectionReason;
+          }
         } else if (newStatus === 'APPROVED') {
           summary = `Coordinator Final Approval: ${prevStatus} → Approved (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
           actionType = updatedRows.length > 1 ? 'BATCH_APPROVE_REQUEST' : 'STATUS_APPROVED';
+          if (effectiveCycleKey) {
+            oldValues.payroll_cycle = effectiveCycleKey;
+            newValues.payroll_cycle = effectiveCycleKey;
+          }
         } else if (newStatus === 'REJECTED') {
-          summary = `Coordinator Rejection: ${prevStatus} → Rejected (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs) - Reason: ${rejectionReason || 'No reason specified'}`;
+          summary = `Coordinator Rejection: ${prevStatus} → Rejected (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)${rejectionReason ? ` - Reason: ${rejectionReason}` : ''}`;
           actionType = 'STATUS_REJECTED';
+          if (rejectionReason) {
+            newValues.rejection_reason = rejectionReason;
+            detailsPayload.rejection_reason = rejectionReason;
+          }
         } else {
-          summary = `Status: ${prevStatus} → Paid disbursal (${teacherName} • ${courseCode} • ${hoursNum.toFixed(1)} hrs)`;
+          // PAYROLL DISBURSED: capture exact pre-disbursal status (APPROVED) + consistent context fields
+          const lockedRate =
+            row.locked_rate_iqd != null && Number(row.locked_rate_iqd) > 0
+              ? Number(row.locked_rate_iqd)
+              : null;
+          const effectiveRateIqd = resolveCanonicalHourlyRateIqd(
+            teacherObj,
+            dbRates,
+            rawExchangeRate,
+            lockedRate
+          );
+          const totalPayoutIqd = Math.round(hoursNum * effectiveRateIqd);
+
+          oldValues.payroll_cycle = effectiveCycleKey;
+          newValues.payroll_cycle = effectiveCycleKey;
+          oldValues.total_payout = totalPayoutIqd;
+          newValues.total_payout = totalPayoutIqd;
+
+          summary = `Status: Approved → Paid (${hoursNum.toFixed(1)} hrs • ${totalPayoutIqd.toLocaleString('en-US')} IQD)`;
           actionType = 'MARK_PAID_DISBURSAL';
         }
 
         await logAuditEvent({
           action_type: actionType,
-          category: newStatus === 'PAID' ? 'FINANCE' : 'WORKFLOW',
+          category: newStatus === 'PAID' ? 'WORKFLOW' : 'WORKFLOW',
           entity_type: 'timesheet',
           entity_id: row.id,
           actor_id: reviewerId,
@@ -1886,29 +1946,9 @@ export async function PATCH(req: Request) {
           actor_role: actorRoleLabel,
           target_label: targetLabel,
           summary,
-          old_values: { status: prevStatus },
-          new_values: {
-            status: isResubmit ? resubmitStatusOutcome : newStatus,
-            dean_endorsement_note: isResubmit
-              ? resubmitRoutingNote
-              : action === 'DEAN_APPROVE'
-              ? 'Endorsed by Faculty Dean'
-              : null,
-            hours: hoursNum,
-            course: courseCode,
-            rejection_reason: rejectionReason || null,
-          },
-          details: {
-            previous_status: prevStatus,
-            new_status: isResubmit ? resubmitStatusOutcome : newStatus,
-            dean_endorsement_note: isResubmit
-              ? resubmitRoutingNote
-              : action === 'DEAN_APPROVE'
-              ? 'Endorsed by Faculty Dean'
-              : null,
-            rejection_reason: rejectionReason || null,
-            batch_count: updatedRows.length,
-          },
+          old_values: oldValues,
+          new_values: newValues,
+          details: detailsPayload,
         });
       }
     } catch (auditErr) {

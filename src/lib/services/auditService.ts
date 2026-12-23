@@ -1,18 +1,299 @@
 import { AuditCategory, AuditFilterParams, AuditKpiMetrics, AuditLog, UserRole } from '@/types/database';
+import { roundUsd } from '@/lib/utils/currency';
+
+export type ExclusiveAuditCategory = Exclude<AuditCategory, 'ALL'>;
 
 export const EMPTY_AUDIT_METRICS: AuditKpiMetrics = {
   totalEvents: 0,
   workflowDecisions: 0,
   roleModifications: 0,
   financialChanges: 0,
+  structureChanges: 0,
 };
 
 /**
- * Fetch filtered audit logs and executive KPI metrics from the backend API
+ * Single deterministic, strictly mutually exclusive audit event classifier.
+ * Guarantees every event maps to exactly ONE category so:
+ *   Timesheet Workflow + Roles & Governance + Finance & Rates + System & Structure === All Events
+ */
+export function getAuditCategory(
+  event: Pick<AuditLog, 'action' | 'action_type' | 'entity_type' | 'category'>
+): ExclusiveAuditCategory {
+  const act = String(event.action_type || event.action || '')
+    .trim()
+    .toUpperCase();
+  const entity = String(event.entity_type || '')
+    .trim()
+    .toLowerCase();
+
+  // 1. Timesheet Workflow (submissions, edits, Dean endorsements, Coordinator decisions, & payroll disbursals)
+  if (
+    act === 'REQUEST_SUBMITTED' ||
+    act === 'REQUEST_RESUBMITTED' ||
+    act === 'REQUEST_EDITED' ||
+    act === 'SUBMIT' ||
+    act === 'DEAN_APPROVED' ||
+    act === 'DEAN_REJECTED' ||
+    act === 'STATUS_APPROVED' ||
+    act === 'STATUS_REJECTED' ||
+    act === 'APPROVE_REQUEST' ||
+    act === 'BATCH_APPROVE_REQUEST' ||
+    act === 'REJECT_REQUEST' ||
+    act === 'MARK_PAID_DISBURSAL' ||
+    act === 'PAYROLL_DISBURSED' ||
+    entity === 'timesheet'
+  ) {
+    return 'WORKFLOW';
+  }
+
+  // 2. Roles & Governance (roles, weekly caps, faculty titles, user accounts, & permissions)
+  if (
+    act === 'USER_GOVERNANCE_UPDATED' ||
+    act === 'ROLE_UPDATED' ||
+    act === 'USER_CREATED' ||
+    act === 'USER_DELETED' ||
+    act === 'PERMISSIONS_UPDATED' ||
+    act === 'USER_OVERRIDE_UPDATED' ||
+    act.includes('GOVERNANCE') ||
+    act.includes('PERMISSION') ||
+    act.includes('OVERRIDE') ||
+    act.includes('ROLE') ||
+    entity === 'user' ||
+    entity === 'role_permissions'
+  ) {
+    return 'GOVERNANCE';
+  }
+
+  // 3. Finance & Rates (academic rates, currency/exchange rates, & billing cycle/lockout settings)
+  if (
+    act === 'RATE_MODIFIED' ||
+    act === 'RATE_UPDATED' ||
+    act === 'RATE_CREATED' ||
+    act === 'RATE_DELETED' ||
+    act === 'EXCHANGE_RATE_UPDATED' ||
+    act === 'CURRENCY_UPDATED' ||
+    act === 'CYCLE_LOCK_CHANGED' ||
+    act === 'CYCLE_UPDATED' ||
+    act === 'PAYROLL_CYCLE_UPDATED' ||
+    act === 'BILLING_CYCLE_CLOSED' ||
+    act.includes('RATE') ||
+    act.includes('CURRENCY') ||
+    act.includes('EXCHANGE') ||
+    act.includes('CYCLE') ||
+    entity === 'academic_rate' ||
+    entity === 'payroll_cycle' ||
+    entity === 'system_setting'
+  ) {
+    return 'FINANCE';
+  }
+
+  // 4. System & Structure (academic structure, batch imports, and any other administrative event)
+  return 'STRUCTURE';
+}
+
+/**
+ * Formats raw uppercase DB role enums (including dual roles like "DEAN + HOD")
+ * into clean human-readable institutional labels.
+ */
+export function formatActorRoleLabel(role?: string | null): string {
+  const raw = String(role || '').trim();
+  if (!raw) return 'System';
+
+  const mapSingle = (token: string): string => {
+    const clean = token.trim().toUpperCase().replace(/\s+/g, '_');
+    switch (clean) {
+      case 'SUPER_ADMIN':
+        return 'Super Admin';
+      case 'IT_ADMIN':
+        return 'IT Admin';
+      case 'COORDINATOR':
+        return 'Coordinator';
+      case 'ACCOUNTANT':
+      case 'FINANCE':
+        return 'Finance';
+      case 'DEAN':
+        return 'Dean';
+      case 'VICE_DEAN':
+        return 'Vice Dean';
+      case 'HOD':
+        return 'HoD';
+      case 'TEACHER':
+      case 'FACULTY':
+        return 'Faculty';
+      default:
+        return token
+          .trim()
+          .replace(/_/g, ' ')
+          .toLowerCase()
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+  };
+
+  if (raw.includes('+')) {
+    return raw
+      .split('+')
+      .map(mapSingle)
+      .filter(Boolean)
+      .join(' + ');
+  }
+  return mapSingle(raw);
+}
+
+/**
+ * Formats raw target/entity labels into clean, concise institutional labels without awkward truncation.
+ */
+export function formatAuditTargetLabel(log: AuditLog): { display: string; full: string } {
+  const rawTarget = String(
+    log.target_label ||
+      log.details?.target_name ||
+      log.details?.course_code ||
+      (log.entity_type === 'system_setting' ? 'University Settings' : log.entity_type || 'System')
+  )
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  let display = rawTarget;
+
+  if (/^University Base Currency Exchange$/i.test(display)) {
+    display = 'Base Currency Exchange Rate';
+  } else if (/^Role Permissions:\s*Finance\s*&\s*Payroll$/i.test(display)) {
+    display = 'Role Permissions: Finance';
+  } else if (/^Role Permissions:\s*Academic Coordinator$/i.test(display)) {
+    display = 'Role Permissions: Coordinator';
+  } else if (/^Role Permissions:\s*Head of Department$/i.test(display)) {
+    display = 'Role Permissions: HoD';
+  } else if (/^Permission Override:\s*/i.test(display)) {
+    display = display.replace(/^Permission Override:\s*/i, 'Override: ');
+  } else if (/^University Payroll Cycle$/i.test(display)) {
+    display = 'Payroll Cycle Settings';
+  }
+
+  return { display, full: rawTarget };
+}
+
+/**
+ * Normalizes unrounded floating-point USD/IQD rate strings in audit summaries
+ * (e.g. "$8.77193/hr" -> "$8.77/hr", "$8.223684/hr" -> "$8.22/hr", "150000 IQD" -> "150,000 IQD").
+ */
+export function formatAuditCurrencyText(text: string): string {
+  if (!text) return '';
+
+  // 1. Clean USD figures with excess decimals (e.g. $8.77193 or $8.223684 -> $8.77 / $8.22)
+  //    Preserve clean whole-dollar clearing benchmarks like "$100" in "IQD/$100 USD"
+  let formatted = text.replace(/\$(\d[\d,]*\.\d+)/g, (match, numStr: string) => {
+    const num = Number(numStr.replace(/,/g, ''));
+    if (!Number.isFinite(num)) return match;
+    const rounded = roundUsd(num);
+    return `$${rounded.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  });
+
+  // 2. Clean raw IQD figures (decimals or missing commas) e.g. "22000.00 IQD" or "150000 IQD" -> "22,000 IQD"
+  formatted = formatted.replace(/\b(\d{4,}(?:\.\d+)?)\s*IQD\b/g, (match, numStr: string) => {
+    const num = Number(numStr);
+    if (!Number.isFinite(num)) return match;
+    return `${Math.round(num).toLocaleString('en-US')} IQD`;
+  });
+
+  // 3. Clean "IQD 22000.5" prefix form
+  formatted = formatted.replace(/\bIQD\s*(\d{4,}(?:\.\d+)?)\b/g, (match, numStr: string) => {
+    const num = Number(numStr);
+    if (!Number.isFinite(num)) return match;
+    return `IQD ${Math.round(num).toLocaleString('en-US')}`;
+  });
+
+  return formatted.replace(/\s{2,}/g, ' ').trim();
+}
+
+/**
+ * Produces a concise, de-duplicated change summary for the table row:
+ * - Strips redundant "(Beneficiary • CourseCode • Hours)" parentheticals already shown in TARGET / ENTITY
+ * - Rounds raw floating-point currency/rate diffs cleanly via currency.ts helpers
+ */
+export function formatAuditRowSummary(log: AuditLog): string {
+  const raw = String(log.summary || log.details?.change_summary || '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!raw) return '';
+
+  const act = String(log.action_type || log.action || '')
+    .trim()
+    .toUpperCase();
+  const targetNormalized = formatAuditTargetLabel(log).full.toLowerCase();
+
+  let cleaned = raw;
+
+  // For timesheet workflow & disbursal rows, remove duplicated beneficiary/course parenthetical already in TARGET / ENTITY
+  if (
+    log.entity_type === 'timesheet' ||
+    act === 'MARK_PAID_DISBURSAL' ||
+    act === 'PAYROLL_DISBURSED' ||
+    act === 'STATUS_APPROVED' ||
+    act === 'STATUS_REJECTED' ||
+    act === 'DEAN_APPROVED' ||
+    act === 'DEAN_REJECTED' ||
+    act === 'REQUEST_SUBMITTED' ||
+    act === 'REQUEST_RESUBMITTED'
+  ) {
+    // Strip trailing "(Name • COURSE • X.X hrs)" when target already shows the claim
+    const hoursMatch = cleaned.match(/(\d+(?:\.\d+)?)\s*hrs?\b/i);
+    const hoursFromVals =
+      log.new_values && typeof (log.new_values as Record<string, unknown>).hours === 'number'
+        ? Number((log.new_values as Record<string, unknown>).hours)
+        : log.details?.hours != null
+        ? Number(log.details.hours)
+        : hoursMatch
+        ? Number(hoursMatch[1])
+        : null;
+
+    if (act === 'MARK_PAID_DISBURSAL' || act === 'PAYROLL_DISBURSED') {
+      const nv = (log.new_values || {}) as Record<string, unknown>;
+      const payoutRaw =
+        nv.total_payout ?? nv.total_iqd ?? nv.payout_iqd ?? nv.gross_iqd ?? nv.amount_iqd ?? nv.cost_iqd ?? null;
+      const payoutNum = payoutRaw != null ? Number(payoutRaw) : NaN;
+      const extras: string[] = [];
+      if (hoursFromVals && Number.isFinite(hoursFromVals)) {
+        extras.push(`${hoursFromVals.toFixed(1)} hrs`);
+      }
+      if (Number.isFinite(payoutNum) && payoutNum > 0) {
+        extras.push(`${Math.round(payoutNum).toLocaleString('en-US')} IQD`);
+      }
+      return extras.length > 0
+        ? `Status: Approved → Paid | ${extras.join(' • ')}`
+        : 'Status: Approved → Paid';
+    }
+
+    if (act === 'REQUEST_SUBMITTED') {
+      const submittedForTarget =
+        /^Submitted\s+[\d.]+\s*hrs?\s+for\s+/i.test(cleaned) &&
+        targetNormalized.includes('(');
+      if (submittedForTarget && hoursFromVals && Number.isFinite(hoursFromVals)) {
+        return `New claim submitted | ${hoursFromVals.toFixed(1)} hrs`;
+      }
+    }
+
+    // Remove redundant "(Name • CODE • X.X hrs)" from workflow transition sentences
+    cleaned = cleaned.replace(/\s*\([^()]*•[^()]*\)/g, '').trim();
+    cleaned = cleaned
+      .replace(/^Coordinator Final Approval:\s*/i, 'Coordinator: ')
+      .replace(/^Coordinator Rejection:\s*/i, 'Coordinator: ')
+      .replace(/^Dean Endorsement:\s*/i, 'Dean: ')
+      .replace(/^Dean Rejection:\s*/i, 'Dean: ')
+      .replace(/^Request Resubmitted:\s*/i, 'Resubmitted: ')
+      .replace(/\s*-\s*Reason:\s*No reason specified$/i, '');
+  }
+
+  return formatAuditCurrencyText(cleaned);
+}
+
+/**
+ * Fetch filtered audit logs and mutually exclusive category counts from the backend API
  */
 export async function fetchAuditLogs(
   params: AuditFilterParams = {}
-): Promise<{ logs: AuditLog[]; metrics: AuditKpiMetrics }> {
+): Promise<{ logs: AuditLog[]; metrics: AuditKpiMetrics; activeCycleRange?: string }> {
   try {
     const query = new URLSearchParams();
     if (params.category && params.category !== 'ALL') query.set('category', params.category);
@@ -21,6 +302,7 @@ export async function fetchAuditLogs(
 
     const res = await fetch(`/api/admin/audit?${query.toString()}`, {
       cache: 'no-store',
+      credentials: 'same-origin',
       headers: { Pragma: 'no-cache' },
     });
 
@@ -30,13 +312,14 @@ export async function fetchAuditLogs(
         return {
           logs: json.data || [],
           metrics: json.metrics || EMPTY_AUDIT_METRICS,
+          activeCycleRange: json.activeCycleRange || undefined,
         };
       }
     }
-    console.error('[auditService] Non-ok response from /api/admin/audit:', res.status);
+    console.warn('[auditService] Non-ok response from /api/admin/audit:', res.status);
     return { logs: [], metrics: EMPTY_AUDIT_METRICS };
   } catch (err) {
-    console.error('[auditService] Error fetching audit logs:', err);
+    console.warn('[auditService] Error fetching audit logs:', err);
     return { logs: [], metrics: EMPTY_AUDIT_METRICS };
   }
 }
@@ -193,20 +476,46 @@ export function formatAuditTimestamp(isoString: string): { date: string; time: s
 export interface EventTypeConfig {
   label: string;
   badgeClass: string;
-  category: AuditCategory;
+  category: ExclusiveAuditCategory;
 }
 
 /**
- * Returns clean semantic badge styles and labels for event types
+ * Returns clean, formal institutional badge styles and labels for event types
+ * (zero informal purple/indigo clutter — uses emerald, TIU burgundy, amber, rose, and neutral slate).
  */
-export function getEventTypeConfig(action: string): EventTypeConfig {
+export function getEventTypeConfig(action: string, entityType?: string): EventTypeConfig {
   const act = (action || '').toUpperCase();
+  const category = getAuditCategory({ action: act, action_type: act, entity_type: entityType || '', category: 'ALL' });
 
   if (act === 'REQUEST_SUBMITTED' || act === 'SUBMIT') {
     return {
       label: 'REQUEST SUBMITTED',
-      badgeClass: 'bg-blue-50 text-blue-700 border-blue-200/90 font-bold',
-      category: 'WORKFLOW',
+      badgeClass: 'bg-slate-100 text-slate-700 border-slate-200 font-bold',
+      category,
+    };
+  }
+
+  if (act === 'REQUEST_RESUBMITTED') {
+    return {
+      label: 'RESUBMITTED',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200 font-bold',
+      category,
+    };
+  }
+
+  if (act === 'DEAN_APPROVED') {
+    return {
+      label: 'DEAN ENDORSED',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold',
+      category,
+    };
+  }
+
+  if (act === 'DEAN_REJECTED') {
+    return {
+      label: 'DEAN REJECTED',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200 font-bold',
+      category,
     };
   }
 
@@ -217,32 +526,49 @@ export function getEventTypeConfig(action: string): EventTypeConfig {
   ) {
     return {
       label: 'STATUS APPROVED',
-      badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200/90 font-bold',
-      category: 'WORKFLOW',
+      badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200 font-bold',
+      category,
     };
   }
 
   if (act === 'STATUS_REJECTED' || act === 'REJECT_REQUEST') {
     return {
       label: 'STATUS REJECTED',
-      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200/90 font-bold',
-      category: 'WORKFLOW',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200 font-bold',
+      category,
     };
   }
 
   if (act === 'MARK_PAID_DISBURSAL' || act === 'PAYROLL_DISBURSED') {
     return {
       label: 'PAYROLL DISBURSED',
-      badgeClass: 'bg-purple-50 text-purple-800 border-purple-200/90 font-bold',
-      category: 'FINANCE',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold',
+      category,
     };
   }
 
-  if (act === 'CYCLE_UPDATED' || act === 'PAYROLL_CYCLE_UPDATED') {
+  if (
+    act === 'CYCLE_UPDATED' ||
+    act === 'PAYROLL_CYCLE_UPDATED' ||
+    act === 'CYCLE_LOCK_CHANGED' ||
+    act === 'BILLING_CYCLE_CLOSED'
+  ) {
+    const labelMap: Record<string, string> = {
+      CYCLE_LOCK_CHANGED: 'CYCLE LOCKOUT',
+      BILLING_CYCLE_CLOSED: 'CYCLE CLOSED',
+    };
     return {
-      label: 'CYCLE UPDATED',
-      badgeClass: 'bg-emerald-50 text-emerald-900 border-emerald-200/90 font-bold',
-      category: 'FINANCE',
+      label: labelMap[act] || 'CYCLE UPDATED',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200 font-bold',
+      category,
+    };
+  }
+
+  if (act === 'USER_DELETED') {
+    return {
+      label: 'USER DELETED',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200 font-bold',
+      category,
     };
   }
 
@@ -256,73 +582,80 @@ export function getEventTypeConfig(action: string): EventTypeConfig {
     let label = 'GOVERNANCE UPDATED';
     if (act === 'PERMISSIONS_UPDATED') label = 'PERMISSIONS UPDATED';
     if (act === 'USER_OVERRIDE_UPDATED') label = 'OVERRIDE UPDATED';
+    if (act === 'USER_CREATED') label = 'USER CREATED';
 
     return {
       label,
-      badgeClass: 'bg-[#540225]/10 text-[#540225] border-[#540225]/25 font-bold',
-      category: 'GOVERNANCE',
+      badgeClass: 'bg-[#540225]/10 text-[#540225] border-[#540225]/20 font-bold',
+      category,
     };
   }
 
-  if (act === 'RATE_MODIFIED' || act === 'RATE_UPDATED' || act === 'EXCHANGE_RATE_UPDATED') {
+  if (
+    act === 'RATE_MODIFIED' ||
+    act === 'RATE_UPDATED' ||
+    act === 'RATE_CREATED' ||
+    act === 'RATE_DELETED' ||
+    act === 'EXCHANGE_RATE_UPDATED'
+  ) {
     return {
-      label: 'RATE MODIFIED',
-      badgeClass: 'bg-amber-50 text-amber-900 border-amber-200/90 font-bold',
-      category: 'FINANCE',
+      label: act === 'EXCHANGE_RATE_UPDATED' ? 'EXCHANGE RATE' : 'RATE MODIFIED',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200 font-bold',
+      category,
     };
   }
 
-  if (act.includes('STRUCTURE')) {
+  if (act.includes('STRUCTURE') || act === 'BATCH_IMPORT_EXECUTED') {
     return {
-      label: 'STRUCTURE UPDATED',
-      badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/90 font-bold',
-      category: 'STRUCTURE',
+      label: act === 'BATCH_IMPORT_EXECUTED' ? 'BATCH IMPORT' : 'STRUCTURE UPDATED',
+      badgeClass: 'bg-slate-100 text-slate-700 border-slate-200 font-bold',
+      category,
     };
   }
 
   return {
     label: action.replace(/_/g, ' '),
-    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200/90 font-bold',
-    category: 'WORKFLOW',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200 font-bold',
+    category,
   };
 }
 
 /**
- * Returns role badge styling for the PERFORMED BY column
+ * Returns clean formal neutral/burgundy role pill styling for the PERFORMED BY column
  */
 export function getActorRoleBadgeClass(role: string): string {
   const r = (role || '').toUpperCase();
-  if (r === 'SUPER_ADMIN') return 'bg-[#540225] text-white';
-  if (r === 'IT_ADMIN') return 'bg-cyan-700 text-white';
-  if (r === 'COORDINATOR') return 'bg-blue-600 text-white';
-  if (r === 'HOD') return 'bg-purple-700 text-white';
-  if (r === 'ACCOUNTANT' || r === 'FINANCE') return 'bg-emerald-700 text-white';
-  if (r === 'DEAN' || r === 'VICE_DEAN') return 'bg-indigo-700 text-white';
-  return 'bg-slate-600 text-white';
+  if (r.includes('SUPER_ADMIN')) {
+    return 'bg-[#540225]/10 text-[#540225] border border-[#540225]/20';
+  }
+  if (r.includes('ACCOUNTANT') || r.includes('FINANCE')) {
+    return 'bg-emerald-50 text-emerald-700 border border-emerald-200';
+  }
+  return 'bg-slate-100 text-slate-700 border border-slate-200';
 }
 
 /**
- * Export filtered audit rows to a compliance CSV file (TIU_Audit_Trail_YYYY-MM-DD.csv)
+ * Export filtered & sorted audit rows to a compliance CSV file (TIU_Audit_Trail_YYYY-MM-DD.csv)
  */
-export function exportAuditLogsToCsv(logs: AuditLog[]): void {
+export function exportAuditLogsToCsv(logs: AuditLog[], scopeSuffix = ''): void {
   if (!logs || logs.length === 0) {
-    alert('No audit logs available to export for the selected filter.');
     return;
   }
 
   const todayIso = new Date().toISOString().split('T')[0];
-  const filename = `TIU_Audit_Trail_${todayIso}.csv`;
+  const cleanSuffix = scopeSuffix ? `_${scopeSuffix.replace(/[^a-zA-Z0-9_-]/g, '')}` : '';
+  const filename = `TIU_Audit_Trail${cleanSuffix}_${todayIso}.csv`;
 
   const headers = [
     'Log ID',
     'Date',
-    'Time (UTC)',
+    'Time',
     'Performed By (Actor)',
     'Actor Role',
     'Actor ID',
-    'Event Action',
+    'Event Type',
     'Category',
-    'Target Entity / Subject',
+    'Target / Entity',
     'Entity Type',
     'Entity ID',
     'Change Summary',
@@ -338,25 +671,28 @@ export function exportAuditLogsToCsv(logs: AuditLog[]): void {
 
   const rows = logs.map((l) => {
     const { date, time } = formatAuditTimestamp(l.created_at);
+    const cat = getAuditCategory(l);
+    const target = formatAuditTargetLabel(l).display;
+    const summary = formatAuditRowSummary(l);
     return [
       escapeCsv(l.id),
       escapeCsv(date),
       escapeCsv(time),
       escapeCsv(l.actor_name),
-      escapeCsv(l.actor_role),
+      escapeCsv(formatActorRoleLabel(l.actor_role)),
       escapeCsv(l.actor_id || ''),
-      escapeCsv(l.action),
-      escapeCsv(l.category || ''),
-      escapeCsv(l.details?.target_name || l.details?.course_code || ''),
+      escapeCsv(getEventTypeConfig(l.action, l.entity_type).label),
+      escapeCsv(cat),
+      escapeCsv(target),
       escapeCsv(l.entity_type),
       escapeCsv(l.entity_id),
-      escapeCsv(l.details?.change_summary || ''),
-      escapeCsv(l.details?.old_values ? JSON.stringify(l.details.old_values) : ''),
-      escapeCsv(l.details?.new_values ? JSON.stringify(l.details.new_values) : ''),
+      escapeCsv(summary),
+      escapeCsv(l.old_values || l.details?.old_values ? JSON.stringify(l.old_values || l.details?.old_values) : ''),
+      escapeCsv(l.new_values || l.details?.new_values ? JSON.stringify(l.new_values || l.details?.new_values) : ''),
     ].join(',');
   });
 
-  const csvContent = [headers.join(','), ...rows].join('\r\n');
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

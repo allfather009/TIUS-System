@@ -1,23 +1,28 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AuditLog } from '@/types/database';
 import {
-  formatAuditTimestamp,
-  getEventTypeConfig,
+  formatActorRoleLabel,
+  formatAuditCurrencyText,
+  formatAuditRowSummary,
+  formatAuditTargetLabel,
   getActorRoleBadgeClass,
+  getEventTypeConfig,
 } from '@/lib/services/auditService';
+import { roundUsd } from '@/lib/utils/currency';
+import { BAGHDAD_TIME_ZONE, parsePayrollCycleKey } from '@/lib/utils';
 import {
   X,
   ShieldCheck,
   Clock,
   ArrowRight,
-  Database,
-  CheckCircle2,
   Copy,
   Check,
   FileCode,
   AlertTriangle,
+  Info,
+  ListChecks,
 } from 'lucide-react';
 
 interface AuditInspectModalProps {
@@ -26,108 +31,347 @@ interface AuditInspectModalProps {
   onClose: () => void;
 }
 
-// Clean numeric & currency formatter for audit values
-function formatAuditDiffValue(key: string, value: unknown): string {
-  if (value === undefined || value === null) return '—';
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (typeof value === 'object') return JSON.stringify(value);
+const CONTEXT_METADATA_KEYS = new Set([
+  'course',
+  'course_code',
+  'hours',
+  'payroll_cycle',
+  'total_payout',
+  'total_iqd',
+  'payout_iqd',
+  'gross_iqd',
+  'date',
+]);
 
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!isNaN(num) && typeof value !== 'string') {
-    const lk = key.toLowerCase();
-    // IQD rate or currency: 0 decimal places with commas
-    if (lk.includes('iqd')) {
-      return `${Math.round(num).toLocaleString('en-US')} IQD`;
-    }
-    // USD rate or currency: max 2 decimal places
-    if (
-      lk.includes('usd') ||
-      lk.includes('hourly_rate') ||
-      lk.includes('rate') ||
-      lk.includes('amount') ||
-      lk.includes('cost') ||
-      lk.includes('cap')
-    ) {
-      if (Number.isInteger(num)) {
-        return num.toLocaleString('en-US');
-      }
-      return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    }
-    // General float: max 2 decimal places
-    if (!Number.isInteger(num)) {
-      return num.toLocaleString('en-US', { maximumFractionDigits: 2 });
-    }
-    return num.toLocaleString('en-US');
-  }
+const ENTITY_TYPE_LABELS: Record<string, string> = {
+  system_setting: 'System Setting',
+  system_settings: 'System Setting',
+  timesheet: 'Timesheet',
+  timesheets: 'Timesheet',
+  academic_rate: 'Academic Rate',
+  academic_rates: 'Academic Rate',
+  user: 'User Profile',
+  users: 'User Profile',
+  role_permission: 'Role Permissions',
+  role_permissions: 'Role Permissions',
+  payroll_cycle: 'Payroll Cycle',
+  payroll_settings: 'Payroll Cycle',
+  faculty: 'Faculty',
+  department: 'Department',
+  course: 'Course',
+  stage: 'Academic Stage',
+};
 
-  // If value is a string representation of a float (e.g. "13.333333333333334")
-  if (typeof value === 'string' && /^-?\d+\.\d{3,}$/.test(value)) {
-    const parsed = parseFloat(value);
-    if (!isNaN(parsed)) {
-      return parsed.toLocaleString('en-US', { maximumFractionDigits: 2 });
-    }
-  }
+const FIELD_LABELS: Record<string, string> = {
+  exchange_rate: 'Exchange Rate',
+  base_currency: 'Base Currency',
+  hourly_rate: 'Hourly Rate',
+  hourly_rate_iqd: 'Hourly Rate (IQD)',
+  academic_title: 'Academic Title',
+  title: 'Academic Title',
+  weekly_cap: 'Weekly Cap',
+  max_weekly_hours: 'Weekly Cap',
+  status: 'Status',
+  previous_status: 'Previous Status',
+  new_status: 'New Status',
+  payroll_cycle: 'Payroll Cycle',
+  total_payout: 'Total Payout',
+  total_iqd: 'Total Payout',
+  payout_iqd: 'Total Payout',
+  gross_iqd: 'Total Payout',
+  course: 'Course',
+  course_code: 'Course',
+  hours: 'Hours',
+  date: 'Class Date',
+  rejection_reason: 'Rejection Reason',
+  dean_endorsement_note: 'Dean Endorsement Note',
+  is_active: 'Policy Status',
+  is_locked: 'Cycle Lock Status',
+  auto_lock: 'Automatic Rolling Cycle',
+  department_id: 'Department',
+  managed_faculty_id: 'Managed Faculty',
+  managed_department_ids: 'Managed Departments',
+  role: 'Primary Role',
+  roles: 'Assigned Roles',
+  iqd_cash_rounding_step: 'IQD Cash Rounding Step',
+  acting_dean_coverage_enabled: 'Acting Dean Coverage',
+  acting_dean_covered_faculty_ids: 'Covered Faculties',
+  finance_can_edit_exchange: 'Finance Edit Exchange',
+  coordinator_can_view_currency: 'Coordinator View Currency',
+  updated_users_count: 'Updated Faculty Profiles',
+};
 
-  return String(value);
+const STATUS_LABELS: Record<string, string> = {
+  APPROVED: 'Approved',
+  APPROVED_BY_COORDINATOR: 'Approved',
+  APPROVED_BY_HOD: 'Approved',
+  PAID: 'Paid',
+  PENDING: 'Pending',
+  PENDING_DEAN: 'Pending Dean',
+  PENDING_COORDINATOR: 'Pending Coordinator',
+  PENDING_HOD_APPROVAL: 'Pending HoD',
+  REJECTED: 'Rejected',
+  REJECTED_BY_DEAN: 'Rejected by Dean',
+  REJECTED_BY_COORDINATOR: 'Rejected by Coordinator',
+  REJECTED_BY_HOD: 'Rejected by HoD',
+  EXPIRED: 'Expired',
+};
+
+function formatEntityTypeLabel(entityType?: string | null): string {
+  const raw = String(entityType || '').trim();
+  if (!raw) return 'System Record';
+  const key = raw.toLowerCase();
+  if (ENTITY_TYPE_LABELS[key]) return ENTITY_TYPE_LABELS[key];
+  return raw
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-// Formats boolean permissions cleanly as Enabled (true) in green and Disabled (false) in red/slate
-function renderDiffValueBadge(key: string, value: unknown, isPrevious = false) {
-  if (value === undefined || value === null) {
+function formatFieldLabel(key: string): string {
+  const lower = key.toLowerCase().trim();
+  if (FIELD_LABELS[lower]) return FIELD_LABELS[lower];
+  // Preserve already-clean module titles (e.g. "Reports & Analytics (/admin/reports)")
+  if (key.includes(' ') || key.includes('(')) return key;
+  return key
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function isEmptyDiffValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'string') return value.trim().length === 0;
+  return false;
+}
+
+function areDiffValuesEqual(a: unknown, b: unknown): boolean {
+  if (isEmptyDiffValue(a) && isEmptyDiffValue(b)) return true;
+  if (a === b) return true;
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  return String(a ?? '').trim() === String(b ?? '').trim();
+}
+
+function formatBaghdadTimestamp(isoString: string): { display: string; utcIso: string } {
+  try {
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) {
+      return { display: '—', utcIso: '' };
+    }
+    const datePart = new Intl.DateTimeFormat('en-US', {
+      timeZone: BAGHDAD_TIME_ZONE,
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    }).format(d);
+    const timePart = new Intl.DateTimeFormat('en-US', {
+      timeZone: BAGHDAD_TIME_ZONE,
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    }).format(d);
+
+    return {
+      display: `${datePart} • ${timePart} (UTC+3)`,
+      utcIso: `UTC: ${d.toISOString()}`,
+    };
+  } catch {
+    return { display: '—', utcIso: '' };
+  }
+}
+
+function formatAuditValueText(key: string, value: unknown): string {
+  if (value === undefined || value === null) return '—';
+  if (typeof value === 'string' && value.trim() === '') return '—';
+
+  const lk = key.toLowerCase();
+
+  // Booleans
+  if (typeof value === 'boolean') {
+    if (lk.includes('lock')) return value ? 'Locked' : 'Unlocked';
+    if (lk === 'is_active') return value ? 'Active' : 'Inactive';
+    return value ? 'Enabled' : 'Disabled';
+  }
+
+  // Arrays (e.g. roles, managed_department_ids)
+  if (Array.isArray(value)) {
+    if (value.length === 0) return 'None';
+    if (lk === 'roles') {
+      return value.map((r) => formatActorRoleLabel(String(r))).join(', ');
+    }
+    return value.map((item) => String(item)).join(', ');
+  }
+
+  if (typeof value === 'object') {
+    return JSON.stringify(value);
+  }
+
+  // Status enum formatting
+  if (lk.includes('status')) {
+    const up = String(value).trim().toUpperCase();
+    if (STATUS_LABELS[up]) return STATUS_LABELS[up];
+    return String(value)
+      .replace(/_/g, ' ')
+      .toLowerCase()
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  // Role enum formatting
+  if (lk === 'role' || lk === 'actor_role') {
+    return formatActorRoleLabel(String(value));
+  }
+
+  // Payroll cycle formatting
+  if (lk === 'payroll_cycle' && typeof value === 'string') {
+    const parsed = parsePayrollCycleKey(value);
+    if (parsed) return parsed.rangeLabel;
+  }
+
+  // Numeric & canonical currency formatting
+  const numericVal =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim())
+      ? Number(value.trim())
+      : NaN;
+
+  if (Number.isFinite(numericVal)) {
+    if (lk === 'exchange_rate') {
+      return numericVal >= 5000
+        ? `${Math.round(numericVal).toLocaleString('en-US')} IQD / $100`
+        : `${Math.round(numericVal).toLocaleString('en-US')} IQD / $1`;
+    }
+    if (lk === 'hours') {
+      return `${numericVal.toFixed(1)} hrs`;
+    }
+    if (lk === 'weekly_cap' || lk === 'max_weekly_hours') {
+      return `${numericVal.toFixed(1)} hrs/wk`;
+    }
+    if (
+      lk.includes('iqd') ||
+      lk === 'total_payout' ||
+      lk.includes('payout') ||
+      lk.includes('gross')
+    ) {
+      return `${Math.round(numericVal).toLocaleString('en-US')} IQD`;
+    }
+    if (lk === 'hourly_rate' || lk.includes('rate')) {
+      if (numericVal > 1000) {
+        return `${Math.round(numericVal).toLocaleString('en-US')} IQD/hr`;
+      }
+      return `$${roundUsd(numericVal).toFixed(2)}/hr`;
+    }
+    if (!Number.isInteger(numericVal)) {
+      return roundUsd(numericVal).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+    }
+    return numericVal.toLocaleString('en-US');
+  }
+
+  return formatAuditCurrencyText(String(value));
+}
+
+function renderFormattedDiffCell(key: string, value: unknown, isOriginal = false) {
+  if (isEmptyDiffValue(value)) {
     return <span className="text-slate-400 font-mono text-[11px]">—</span>;
   }
 
-  if (typeof value === 'boolean' || value === 'true' || value === 'false') {
-    const isTrue = value === true || value === 'true';
-    const isLockedKey = key.toLowerCase().includes('lock');
-    const trueLabel = isLockedKey ? 'Locked (true)' : 'Enabled (true)';
-    const falseLabel = isLockedKey ? 'Unlocked (false)' : 'Disabled (false)';
-
-    if (isTrue) {
+  if (typeof value === 'boolean') {
+    const label = formatAuditValueText(key, value);
+    if (value) {
       return (
         <span
-          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-            isPrevious
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 line-through'
-              : 'bg-emerald-100 text-emerald-800 border-emerald-300 shadow-2xs'
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+            isOriginal
+              ? 'bg-slate-100 text-slate-600 border-slate-200'
+              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
           }`}
         >
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
-          {trueLabel}
+          {label}
         </span>
       );
     }
     return (
       <span
-        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-          isPrevious
-            ? 'bg-rose-50 text-rose-700 border-rose-200/80 line-through'
-            : 'bg-slate-100 text-slate-700 border-slate-300 shadow-2xs'
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+          isOriginal
+            ? 'bg-slate-100 text-slate-600 border-slate-200'
+            : 'bg-rose-50 text-rose-700 border-rose-200'
         }`}
       >
-        <span className="w-1.5 h-1.5 rounded-full bg-slate-400 inline-block" />
-        {falseLabel}
+        {label}
       </span>
     );
   }
 
-  const formatted = formatAuditDiffValue(key, value);
+  const lk = key.toLowerCase();
+  const formatted = formatAuditValueText(key, value);
+
+  if (lk.includes('status')) {
+    const up = String(value).trim().toUpperCase();
+    const isPositive = up === 'PAID' || up === 'APPROVED';
+    const isRejected = up.startsWith('REJECTED');
+    const pillClass = isOriginal
+      ? 'bg-slate-100 text-slate-700 border-slate-200'
+      : isPositive
+      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+      : isRejected
+      ? 'bg-rose-50 text-rose-700 border-rose-200'
+      : 'bg-amber-50 text-amber-800 border-amber-200';
+    return (
+      <span
+        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${pillClass}`}
+      >
+        {formatted}
+      </span>
+    );
+  }
+
   return (
-    <span className={isPrevious ? 'line-through text-rose-800' : 'text-emerald-800 font-bold'}>
+    <span
+      className={
+        isOriginal
+          ? 'text-slate-600 font-mono text-[11px]'
+          : 'text-slate-900 font-mono font-bold text-[11px]'
+      }
+    >
       {formatted}
     </span>
   );
 }
 
 export function AuditInspectModal({ log, isOpen, onClose }: AuditInspectModalProps) {
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'entity' | 'log' | 'json' | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
+
+  // Reset modal local state on open/change and bind Escape key
+  useEffect(() => {
+    setShowRawJson(false);
+    setCopiedKey(null);
+  }, [log?.id, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen || !log) return null;
 
-  const { date, time } = formatAuditTimestamp(log.created_at);
-  const eventConfig = getEventTypeConfig(log.action);
+  const { display: baghdadTimeDisplay, utcIso } = formatBaghdadTimestamp(log.created_at);
+  const eventConfig = getEventTypeConfig(log.action, log.entity_type);
+  const roleLabel = formatActorRoleLabel(log.actor_role);
   const roleBadgeClass = getActorRoleBadgeClass(log.actor_role);
+  const target = formatAuditTargetLabel(log);
+  const entityTypeLabel = formatEntityTypeLabel(log.entity_type);
+  const cleanSummary = formatAuditRowSummary(log);
 
   const details = log.details || {};
   const oldVals = (
@@ -146,27 +390,60 @@ export function AuditInspectModal({ log, isOpen, onClose }: AuditInspectModalPro
       : null
   ) as Record<string, unknown> | null;
 
-  // Filter out keys where String(old_values[key]) === String(new_values[key]) so unchanged properties are strictly hidden
   const allKeys = Array.from(
     new Set([...Object.keys(oldVals || {}), ...Object.keys(newVals || {})])
   );
 
-  const changedDiffKeys = allKeys.filter((k) => {
+  const isStatusTransitionEvent = Boolean(
+    (oldVals && 'status' in oldVals) || (newVals && 'status' in newVals)
+  );
+
+  // Separate real Field Changes from read-only Record Context metadata,
+  // and filter out empty/unchanged noise rows (e.g. null -> null).
+  const fieldChanges: Array<{ key: string; before: unknown; after: unknown }> = [];
+  const contextItems: Array<{ label: string; value: string }> = [];
+
+  for (const k of allKeys) {
     const before = oldVals ? oldVals[k] : undefined;
     const after = newVals ? newVals[k] : undefined;
-    if (before !== undefined && after !== undefined) {
-      if (typeof before === 'object' && typeof after === 'object') {
-        return JSON.stringify(before) !== JSON.stringify(after);
-      }
-      return String(before).trim() !== String(after).trim();
-    }
-    return true;
-  });
+    const lk = k.toLowerCase();
 
-  const handleCopyJson = () => {
-    navigator.clipboard.writeText(JSON.stringify(log, null, 2));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    // Skip rows where both sides are empty (null / undefined / '')
+    if (isEmptyDiffValue(before) && isEmptyDiffValue(after)) {
+      continue;
+    }
+
+    // If field is unchanged: surface recognized metadata keys in Record Context, hide others
+    if (areDiffValuesEqual(before, after)) {
+      if (CONTEXT_METADATA_KEYS.has(lk) && !isEmptyDiffValue(after ?? before)) {
+        contextItems.push({
+          label: formatFieldLabel(k),
+          value: formatAuditValueText(k, after ?? before),
+        });
+      }
+      continue;
+    }
+
+    // If a read-only metadata field (e.g. course, hours) exists only in new_values on a status transition,
+    // display it cleanly in Record Context rather than as a misleading "- -> CE102" addition
+    if (isStatusTransitionEvent && CONTEXT_METADATA_KEYS.has(lk) && isEmptyDiffValue(before)) {
+      contextItems.push({
+        label: formatFieldLabel(k),
+        value: formatAuditValueText(k, after),
+      });
+      continue;
+    }
+
+    fieldChanges.push({ key: k, before, after });
+  }
+
+  const handleCopy = (kind: 'entity' | 'log' | 'json', text: string) => {
+    if (!text) return;
+    navigator.clipboard.writeText(text).catch(() => {});
+    setCopiedKey(kind);
+    setTimeout(() => {
+      setCopiedKey((prev) => (prev === kind ? null : prev));
+    }, 1800);
   };
 
   const getInitials = (name: string) => {
@@ -178,25 +455,37 @@ export function AuditInspectModal({ log, isOpen, onClose }: AuditInspectModalPro
       .join('');
   };
 
+  const rejectionReasonText =
+    details.rejection_reason &&
+    String(details.rejection_reason).trim() &&
+    !/^no reason specified$/i.test(String(details.rejection_reason).trim())
+      ? String(details.rejection_reason).trim()
+      : null;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/60 backdrop-blur-xs"
+      aria-labelledby="audit-event-details-title"
+      onClick={onClose}
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
     >
       <div
-        className="relative w-full max-w-3xl max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150"
+        className="relative w-full max-w-2xl max-h-[88vh] flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto animate-in zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* 1. Pinned Top Header */}
-        <div className="shrink-0 flex items-center justify-between px-6 py-3.5 bg-gradient-to-r from-slate-900 to-[#1e293b] text-white">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center text-amber-300 border border-white/10 shadow-inner shrink-0">
-              <ShieldCheck className="w-5 h-5" />
+        {/* 1. Crisp Institutional White Header (matching /admin/rates modals) */}
+        <div className="shrink-0 flex items-start justify-between gap-4 px-6 py-4 bg-white border-b border-slate-200">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#540225]/8 text-[#540225] border border-[#540225]/15 flex items-center justify-center shrink-0 mt-0.5">
+              <ShieldCheck className="w-4.5 h-4.5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-headline font-bold text-base sm:text-lg text-white leading-tight">
+            <div className="min-w-0">
+              <div className="flex items-center flex-wrap gap-2">
+                <h3
+                  id="audit-event-details-title"
+                  className="font-headline font-bold text-base sm:text-lg text-[#0b1c30] leading-tight"
+                >
                   Audit Event Details
                 </h3>
                 <span
@@ -205,237 +494,227 @@ export function AuditInspectModal({ log, isOpen, onClose }: AuditInspectModalPro
                   {eventConfig.label}
                 </span>
               </div>
-              <p className="text-xs text-slate-300 font-mono flex items-center gap-1.5 mt-0.5">
-                <Clock className="w-3.5 h-3.5 text-slate-400" />
-                <span>{date}</span>
-                <span className="text-slate-400">•</span>
-                <span className="text-amber-300 font-semibold">{time} UTC</span>
+              <p
+                title={utcIso}
+                className="text-xs text-slate-500 flex items-center gap-1.5 mt-1 font-medium tabular-nums"
+              >
+                <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>{baghdadTimeDisplay}</span>
               </p>
             </div>
           </div>
+
           <button
+            type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition-colors cursor-pointer shrink-0"
             aria-label="Close modal"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4.5 h-4.5" />
           </button>
         </div>
 
         {/* 2. Scrollable Body */}
-        <div className="flex-1 p-6 space-y-6 overflow-y-auto">
-          {/* Metadata Card */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 border border-slate-200/80 rounded-xl p-4 text-xs">
+        <div className="flex-1 px-6 py-5 space-y-5 overflow-y-auto">
+          {/* Metadata Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 bg-slate-50/80 border border-slate-200/80 rounded-xl p-4 text-xs">
             {/* Actor */}
-            <div className="space-y-1">
-              <span className="text-[11px] uppercase tracking-wider font-bold text-slate-500">
+            <div className="space-y-1.5 min-w-0">
+              <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 block">
                 Performed By
               </span>
-              <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-full bg-[#0b1c30] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-7 h-7 rounded-full bg-[#0b1c30] text-white font-bold text-[10px] flex items-center justify-center shrink-0">
                   {getInitials(log.actor_name)}
                 </div>
-                <div className="truncate">
-                  <p className="font-bold text-slate-900 truncate">{log.actor_name}</p>
+                <div className="min-w-0">
+                  <p className="font-bold text-slate-900 truncate" title={log.actor_name}>
+                    {log.actor_name}
+                  </p>
                   <span
-                    className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-bold ${roleBadgeClass}`}
+                    className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-semibold mt-0.5 ${roleBadgeClass}`}
                   >
-                    {log.actor_role}
+                    {roleLabel}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Target Subject */}
-            <div className="space-y-1">
-              <span className="text-[11px] uppercase tracking-wider font-bold text-slate-500">
+            {/* Target Entity */}
+            <div className="space-y-1 min-w-0">
+              <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 block">
                 Target Entity
               </span>
-              <p className="font-bold text-slate-900 truncate">
-                {log.target_label || details.target_name || details.course_code || 'System Configuration'}
+              <p
+                className="font-bold text-slate-900 line-clamp-2 break-words leading-snug"
+                title={target.full}
+              >
+                {target.display}
               </p>
-              <p className="text-[11px] text-slate-500 font-mono truncate">
-                Type: <span className="font-semibold text-slate-700">{log.entity_type}</span>
+              <p className="text-[11px] text-slate-500">
+                Category: <span className="font-semibold text-slate-700">{entityTypeLabel}</span>
               </p>
             </div>
 
-            {/* Entity UUID */}
-            <div className="space-y-1">
-              <span className="text-[11px] uppercase tracking-wider font-bold text-slate-500">
+            {/* Entity Identifier with One-Click Copy */}
+            <div className="space-y-1 min-w-0">
+              <span className="text-[10px] uppercase tracking-wider font-bold text-slate-500 block">
                 Entity Identifier
               </span>
-              <p className="font-mono text-[11px] text-slate-700 bg-white border border-slate-200 rounded px-2 py-1 select-all truncate">
-                {log.entity_id}
-              </p>
+              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1">
+                <span
+                  title={log.entity_id}
+                  className="font-mono text-[11px] text-slate-700 select-all truncate flex-1"
+                >
+                  {log.entity_id}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('entity', log.entity_id)}
+                  title="Copy Entity Identifier"
+                  aria-label="Copy Entity Identifier"
+                  className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+                >
+                  {copiedKey === 'entity' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Change Summary Box */}
-          {(log.summary || details.change_summary) && (
-            <div className="bg-amber-50/50 border border-amber-200/70 rounded-xl p-3.5 flex items-start gap-3">
-              <div className="w-5 h-5 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 mt-0.5">
-                <CheckCircle2 className="w-3.5 h-3.5" />
+          {/* Concise Change Summary Callout */}
+          {cleanSummary && (
+            <div className="bg-slate-50 border border-slate-200/90 rounded-xl px-4 py-3 flex items-start gap-3">
+              <div className="w-5 h-5 rounded-full bg-[#540225]/10 text-[#540225] flex items-center justify-center shrink-0 mt-0.5">
+                <Info className="w-3.5 h-3.5" />
               </div>
-              <div>
-                <span className="text-xs font-bold text-amber-950 uppercase tracking-wide">
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
                   Change Summary
                 </span>
-                <p className="text-sm font-semibold text-amber-900 mt-0.5 leading-snug">
-                  {log.summary || details.change_summary}
+                <p className="text-xs sm:text-sm font-semibold text-slate-900 mt-0.5 leading-snug">
+                  {cleanSummary}
                 </p>
               </div>
             </div>
           )}
 
-          {/* Rejection Notice if applicable */}
-          {details.rejection_reason && (
-            <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 flex items-start gap-3">
+          {/* Rejection Reason Notice (if applicable) */}
+          {rejectionReasonText && (
+            <div className="bg-rose-50/70 border border-rose-200 rounded-xl px-4 py-3 flex items-start gap-3">
               <div className="w-5 h-5 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0 mt-0.5">
                 <AlertTriangle className="w-3.5 h-3.5" />
               </div>
               <div>
-                <span className="text-xs font-bold text-rose-950 uppercase tracking-wide">
-                  Rejection Reason Given
+                <span className="text-[10px] font-bold text-rose-800 uppercase tracking-wider block">
+                  Rejection Reason
                 </span>
-                <p className="text-sm text-rose-800 mt-0.5 leading-relaxed">
-                  &ldquo;{details.rejection_reason}&rdquo;
+                <p className="text-xs sm:text-sm text-rose-900 mt-0.5 leading-relaxed">
+                  &ldquo;{rejectionReasonText}&rdquo;
                 </p>
               </div>
             </div>
           )}
 
-          {/* Side-by-Side State Diff */}
+          {/* Compact Record Context Strip (read-only metadata fields kept out of diff noise) */}
+          {contextItems.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3.5 py-2.5 rounded-xl bg-slate-50/80 border border-slate-200/70 text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Record Context:
+              </span>
+              {contextItems.map((item, idx) => (
+                <span key={`${item.label}-${idx}`} className="inline-flex items-center gap-1 text-slate-700">
+                  <span className="text-slate-500 font-medium">{item.label}:</span>
+                  <span className="font-mono font-semibold text-slate-900 text-[11px]">
+                    {item.value}
+                  </span>
+                  {idx < contextItems.length - 1 && (
+                    <span className="text-slate-300 ml-2">•</span>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Single Clean Field Changes Table + View Full JSON Toggle */}
           <div>
             <div className="flex items-center justify-between mb-2.5">
               <h4 className="font-headline font-bold text-xs uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                <Database className="w-3.5 h-3.5 text-slate-400" />
-                <span>State Transition Diff (old_values vs new_values)</span>
+                <ListChecks className="w-3.5 h-3.5 text-[#540225]" />
+                <span>Field Changes</span>
               </h4>
               <button
                 type="button"
                 onClick={() => setShowRawJson(!showRawJson)}
-                className="text-xs font-semibold text-[#540225] hover:text-[#721c3b] flex items-center gap-1 cursor-pointer"
+                className="text-xs font-semibold text-[#540225] hover:text-[#721c3b] flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <FileCode className="w-3.5 h-3.5" />
-                <span>{showRawJson ? 'Hide Raw JSON' : 'View Full JSON'}</span>
+                <span>{showRawJson ? 'Hide Full JSON' : 'View Full JSON'}</span>
               </button>
             </div>
 
-            {/* Split Comparison Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Previous State */}
-              <div className="bg-rose-50/40 border border-rose-200/70 rounded-xl p-4">
-                <div className="flex items-center justify-between pb-2 mb-3 border-b border-rose-200/50">
-                  <span className="text-xs font-bold text-rose-900 uppercase tracking-wider">
-                    Previous State (old_values)
-                  </span>
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold">
-                    Before
-                  </span>
-                </div>
-                {oldVals && changedDiffKeys.some((k) => k in oldVals) ? (
-                  <dl className="space-y-2">
-                    {changedDiffKeys
-                      .filter((k) => k in oldVals)
-                      .map((k) => (
-                        <div key={k} className="flex items-baseline justify-between text-xs gap-2">
-                          <dt className="text-slate-600 font-medium capitalize truncate max-w-[50%]">
-                            {k.replace(/_/g, ' ')}:
-                          </dt>
-                          <dd className="font-mono text-[11px] truncate">
-                            {renderDiffValueBadge(k, oldVals[k], true)}
-                          </dd>
-                        </div>
-                      ))}
-                  </dl>
-                ) : (
-                  <div className="py-6 text-center text-xs text-slate-400 italic">
-                    No prior state (Initial creation or submission)
-                  </div>
-                )}
-              </div>
-
-              {/* New State */}
-              <div className="bg-emerald-50/40 border border-emerald-200/70 rounded-xl p-4">
-                <div className="flex items-center justify-between pb-2 mb-3 border-b border-emerald-200/50">
-                  <span className="text-xs font-bold text-emerald-900 uppercase tracking-wider">
-                    New State (new_values)
-                  </span>
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
-                    After
-                  </span>
-                </div>
-                {newVals && changedDiffKeys.some((k) => k in newVals) ? (
-                  <dl className="space-y-2">
-                    {changedDiffKeys
-                      .filter((k) => k in newVals)
-                      .map((k) => (
-                        <div key={k} className="flex items-baseline justify-between text-xs gap-2">
-                          <dt className="text-slate-600 font-medium capitalize truncate max-w-[50%]">
-                            {k.replace(/_/g, ' ')}:
-                          </dt>
-                          <dd className="font-mono text-[11px] truncate">
-                            {renderDiffValueBadge(k, newVals[k], false)}
-                          </dd>
-                        </div>
-                      ))}
-                  </dl>
-                ) : (
-                  <div className="py-6 text-center text-xs text-slate-400 italic">
-                    No new values captured
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Field Diff Breakdown */}
-            {changedDiffKeys.length > 0 && (
-              <div className="mt-3 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+            {fieldChanges.length > 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 text-[11px] uppercase tracking-wider">
+                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 text-[11px] uppercase tracking-wider font-semibold">
                     <tr>
-                      <th className="py-2.5 px-3">Field</th>
-                      <th className="py-2.5 px-3">Original Value</th>
-                      <th className="py-2.5 px-1 text-center"></th>
-                      <th className="py-2.5 px-3">Updated Value</th>
+                      <th className="py-2.5 px-3.5">Field</th>
+                      <th className="py-2.5 px-3.5">Original Value</th>
+                      <th className="py-2.5 px-1 text-center w-6"></th>
+                      <th className="py-2.5 px-3.5">Updated Value</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 font-mono text-[11px]">
-                    {changedDiffKeys.map((k) => {
-                      const before = oldVals ? oldVals[k] : undefined;
-                      const after = newVals ? newVals[k] : undefined;
-                      return (
-                        <tr key={k} className="hover:bg-slate-50/50">
-                          <td className="py-2.5 px-3 font-semibold text-slate-800 font-sans">
-                            {k.replace(/_/g, ' ')}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            {renderDiffValueBadge(k, before, true)}
-                          </td>
-                          <td className="py-2.5 px-1 text-center text-slate-400">
-                            <ArrowRight className="w-3.5 h-3.5 inline" />
-                          </td>
-                          <td className="py-2.5 px-3 font-bold">
-                            {renderDiffValueBadge(k, after, false)}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                  <tbody className="divide-y divide-slate-100">
+                    {fieldChanges.map(({ key, before, after }) => (
+                      <tr key={key} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-2.5 px-3.5 font-semibold text-slate-800">
+                          {formatFieldLabel(key)}
+                        </td>
+                        <td className="py-2.5 px-3.5">
+                          {renderFormattedDiffCell(key, before, true)}
+                        </td>
+                        <td className="py-2.5 px-1 text-center text-slate-400">
+                          <ArrowRight className="w-3.5 h-3.5 inline" />
+                        </td>
+                        <td className="py-2.5 px-3.5">
+                          {renderFormattedDiffCell(key, after, false)}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
-            )}
-
-            {/* Raw JSON viewer */}
-            {showRawJson && (
-              <div className="mt-4 relative bg-slate-900 rounded-xl p-4 text-slate-100 font-mono text-xs overflow-x-auto max-h-60 border border-slate-800 shadow-inner">
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 px-4 py-5 text-center text-xs text-slate-500">
+                No field-level value transitions recorded for this event. Use{' '}
                 <button
                   type="button"
-                  onClick={handleCopyJson}
-                  className="absolute top-3 right-3 px-2 py-1 bg-white/10 hover:bg-white/20 text-white rounded text-[11px] font-sans flex items-center gap-1 cursor-pointer transition-colors"
+                  onClick={() => setShowRawJson(true)}
+                  className="font-semibold text-[#540225] hover:underline cursor-pointer"
                 >
-                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? 'Copied' : 'Copy JSON'}</span>
+                  View Full JSON
+                </button>{' '}
+                for raw payload metadata.
+              </div>
+            )}
+
+            {/* Collapsible Raw JSON Viewer */}
+            {showRawJson && (
+              <div className="mt-3 relative bg-slate-900 rounded-xl p-4 text-slate-100 font-mono text-[11px] overflow-x-auto max-h-60 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => handleCopy('json', JSON.stringify(log, null, 2))}
+                  className="absolute top-3 right-3 px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[11px] font-sans font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  {copiedKey === 'json' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedKey === 'json' ? 'Copied' : 'Copy JSON'}</span>
                 </button>
                 <pre>{JSON.stringify(log, null, 2)}</pre>
               </div>
@@ -443,17 +722,37 @@ export function AuditInspectModal({ log, isOpen, onClose }: AuditInspectModalPro
           </div>
         </div>
 
-        {/* 3. Pinned Bottom Footer */}
-        <div className="shrink-0 flex items-center justify-between px-6 py-3.5 bg-slate-50 border-t border-slate-200">
-          <p className="text-xs text-slate-400 font-mono">
-            Log Record ID: {log.id}
-          </p>
+        {/* 3. Pinned Institutional Footer */}
+        <div className="shrink-0 flex items-center justify-between gap-3 px-6 py-3.5 bg-slate-50/80 border-t border-slate-200">
+          <div className="flex items-center gap-1.5 min-w-0 text-xs text-slate-500">
+            <span className="font-medium shrink-0">Log Record ID:</span>
+            <span
+              title={log.id}
+              className="font-mono text-[11px] text-slate-700 truncate select-all"
+            >
+              {log.id}
+            </span>
+            <button
+              type="button"
+              onClick={() => handleCopy('log', log.id)}
+              title="Copy Log Record ID"
+              aria-label="Copy Log Record ID"
+              className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer shrink-0"
+            >
+              {copiedKey === 'log' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm hover:shadow transition-all cursor-pointer"
+            className="px-5 py-2 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white font-bold text-xs shadow-2xs transition-colors cursor-pointer shrink-0"
           >
-            Done
+            Close
           </button>
         </div>
       </div>

@@ -216,10 +216,12 @@
     display: block !important;
   }
 
-  /* Hide app shell and navigation elements in print */
+  /* Hide app shell, navigation, filter controls, inputs, and interactive buttons in print */
   aside,
   nav,
   header,
+  input,
+  select,
   .no-print,
   button,
   .print\:hidden,
@@ -228,7 +230,7 @@
     visibility: hidden !important;
   }
 
-  /* Formal Official Audit Report Styles */
+  /* Formal Official A4 Audit Report Styles */
   .official-government-report {
     display: block !important;
     visibility: visible !important;
@@ -247,6 +249,7 @@
     width: 100% !important;
     border-collapse: collapse !important;
     table-layout: auto !important;
+    page-break-inside: auto !important;
   }
 
   .official-government-report th,
@@ -260,6 +263,10 @@
 
   .official-government-report thead {
     display: table-header-group !important;
+  }
+
+  .official-government-report tfoot {
+    display: table-footer-group !important;
   }
 
   .official-government-report tr {

@@ -166,58 +166,105 @@ export default function AdminSettingsPage() {
     session.hasPermission?.('can_manage_settings') ||
     session.user?.custom_permissions?.['can_manage_settings'] === true;
 
-  // Load settings with strict no-store cache and deep merge
+  // Load settings with strict no-store cache, abort cleanup, and transient-error retry
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    async function fetchSettingsWithRetry(): Promise<Response> {
+      try {
+        return await fetch('/api/system-settings', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+          signal: controller.signal,
+        });
+      } catch (firstErr) {
+        if (controller.signal.aborted || !active) throw firstErr;
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (controller.signal.aborted || !active) throw firstErr;
+        return await fetch('/api/system-settings', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+          signal: controller.signal,
+        });
+      }
+    }
+
     async function load() {
       setLoading(true);
       try {
-        const [res, hierarchy] = await Promise.all([
-          fetch('/api/system-settings', { cache: 'no-store' }),
+        const [settingsRes, hierarchyRes] = await Promise.allSettled([
+          fetchSettingsWithRetry(),
           getHierarchyData(),
         ]);
 
-        if (hierarchy?.faculties) {
-          setFaculties(hierarchy.faculties);
+        if (!active || controller.signal.aborted) return;
+
+        if (hierarchyRes.status === 'fulfilled' && hierarchyRes.value?.faculties) {
+          setFaculties(hierarchyRes.value.faculties);
+        } else if (hierarchyRes.status === 'rejected') {
+          console.warn('Failed to load academic hierarchy on mount:', hierarchyRes.reason);
         }
 
-        if (res.ok) {
-          const json = await res.json();
-          if (json.success && json.data) {
-            const data = json.data;
-            setSettings(data);
-            if (data.base_currency) setCurrency(data.base_currency);
-            if (data.exchange_rate) setExchangeRate(data.exchange_rate);
-            if (data.acting_dean_coverage_enabled !== undefined) {
-              setActingDeanCoverageEnabled(Boolean(data.acting_dean_coverage_enabled));
-            }
-            if (Array.isArray(data.acting_dean_covered_faculty_ids)) {
-              setActingDeanCoveredFacultyIds(data.acting_dean_covered_faculty_ids);
-            }
-
-            const merged: Record<string, Record<string, boolean>> = {};
-            for (const [r, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
-              merged[r] = { ...perms };
-            }
-            if (data.role_permissions && typeof data.role_permissions === 'object') {
-              for (const [r, perms] of Object.entries(data.role_permissions)) {
-                merged[r] = {
-                  ...(merged[r] || (DEFAULT_ROLE_PERMISSIONS as any)[r] || {}),
-                  ...(perms as Record<string, boolean>),
-                };
+        if (settingsRes.status === 'fulfilled') {
+          const res = settingsRes.value;
+          if (res.ok) {
+            const json = await res.json();
+            if (!active || controller.signal.aborted) return;
+            if (json.success && json.data) {
+              const data = json.data;
+              setSettings(data);
+              if (data.base_currency) setCurrency(data.base_currency);
+              if (data.exchange_rate) setExchangeRate(data.exchange_rate);
+              if (data.acting_dean_coverage_enabled !== undefined) {
+                setActingDeanCoverageEnabled(Boolean(data.acting_dean_coverage_enabled));
               }
+              if (Array.isArray(data.acting_dean_covered_faculty_ids)) {
+                setActingDeanCoveredFacultyIds(data.acting_dean_covered_faculty_ids);
+              }
+
+              const merged: Record<string, Record<string, boolean>> = {};
+              for (const [r, perms] of Object.entries(DEFAULT_ROLE_PERMISSIONS)) {
+                merged[r] = { ...perms };
+              }
+              if (data.role_permissions && typeof data.role_permissions === 'object') {
+                for (const [r, perms] of Object.entries(data.role_permissions)) {
+                  merged[r] = {
+                    ...(merged[r] || (DEFAULT_ROLE_PERMISSIONS as any)[r] || {}),
+                    ...(perms as Record<string, boolean>),
+                  };
+                }
+              }
+              setRolePermissions(merged);
             }
-            setRolePermissions(merged);
+          } else {
+            console.warn('Failed to load system settings:', res.status, res.statusText);
+            showToast('Unable to load settings', `Server returned ${res.status}. Please refresh the page.`, true);
           }
         } else {
-          console.error('Failed to load system settings:', res.status, res.statusText);
+          const reason = settingsRes.reason as { name?: string } | undefined;
+          if (reason?.name !== 'AbortError' && active && !controller.signal.aborted) {
+            console.warn('Failed to load system settings on mount:', reason);
+            showToast('Connection issue', 'Could not reach system settings service. Please refresh to retry.', true);
+          }
         }
-      } catch (err) {
-        console.error('Failed to load system settings on mount:', err);
+      } catch (err: unknown) {
+        const name = (err as { name?: string } | null)?.name;
+        if (name !== 'AbortError' && active && !controller.signal.aborted) {
+          console.warn('Failed to load system settings on mount:', err);
+        }
       } finally {
-        setLoading(false);
+        if (active) {
+          setLoading(false);
+        }
       }
     }
+
     load();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, []);
 
   // Save Acting Dean coverage

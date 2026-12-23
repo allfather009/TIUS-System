@@ -134,9 +134,24 @@ export async function createCourse(name: string, code: string, stage_id: string,
 
 export async function deleteFaculty(id: string) {
   const supabase = createClient();
-  const { data: old } = await supabase.from('faculties').select('*').eq('id', id).maybeSingle();
+  const [{ data: old }, { count: deptCount }] = await Promise.all([
+    supabase.from('faculties').select('*').eq('id', id).maybeSingle(),
+    supabase.from('departments').select('id', { count: 'exact', head: true }).eq('faculty_id', id),
+  ]);
+  if ((deptCount || 0) > 0) {
+    throw new Error(
+      `Cannot delete "${old?.name || 'this faculty'}" while ${deptCount} linked department(s) remain affiliated with it. Reassign or remove its departments first.`
+    );
+  }
   const { error } = await supabase.from('faculties').delete().eq('id', id);
-  if (error) throw error;
+  if (error) {
+    if (error.code === '23503') {
+      throw new Error(
+        `Cannot delete "${old?.name || 'this faculty'}" because it is still referenced by linked academic or personnel records.`
+      );
+    }
+    throw error;
+  }
 
   try {
     const actor = resolveClientActor();
@@ -160,9 +175,30 @@ export async function deleteFaculty(id: string) {
 
 export async function deleteDepartment(id: string) {
   const supabase = createClient();
-  const { data: old } = await supabase.from('departments').select('*').eq('id', id).maybeSingle();
+  const [{ data: old }, { count: stageCount }, { count: userCount }, { count: tsCount }] = await Promise.all([
+    supabase.from('departments').select('*').eq('id', id).maybeSingle(),
+    supabase.from('stages').select('id', { count: 'exact', head: true }).eq('department_id', id),
+    supabase.from('users').select('id', { count: 'exact', head: true }).eq('department_id', id),
+    supabase.from('timesheets').select('id', { count: 'exact', head: true }).eq('department_id', id),
+  ]);
+  if ((stageCount || 0) > 0 || (userCount || 0) > 0 || (tsCount || 0) > 0) {
+    const reasons: string[] = [];
+    if ((stageCount || 0) > 0) reasons.push(`${stageCount} stage(s)`);
+    if ((userCount || 0) > 0) reasons.push(`${userCount} faculty profile(s)`);
+    if ((tsCount || 0) > 0) reasons.push(`${tsCount} extra-hours record(s)`);
+    throw new Error(
+      `Cannot delete "${old?.name || 'this department'}" because it is still linked to ${reasons.join(', ')}.`
+    );
+  }
   const { error } = await supabase.from('departments').delete().eq('id', id);
-  if (error) throw error;
+  if (error) {
+    if (error.code === '23503') {
+      throw new Error(
+        `Cannot delete "${old?.name || 'this department'}" because it is still referenced by linked staff, stages, or timesheet records.`
+      );
+    }
+    throw error;
+  }
 
   try {
     const actor = resolveClientActor();
@@ -186,9 +222,24 @@ export async function deleteDepartment(id: string) {
 
 export async function deleteStage(id: string) {
   const supabase = createClient();
-  const { data: old } = await supabase.from('stages').select('*').eq('id', id).maybeSingle();
+  const [{ data: old }, { count: courseCount }] = await Promise.all([
+    supabase.from('stages').select('*').eq('id', id).maybeSingle(),
+    supabase.from('courses').select('id', { count: 'exact', head: true }).eq('stage_id', id),
+  ]);
+  if ((courseCount || 0) > 0) {
+    throw new Error(
+      `Cannot delete "${old?.name || 'this stage'}" while ${courseCount} course(s) remain assigned to it. Remove its courses first.`
+    );
+  }
   const { error } = await supabase.from('stages').delete().eq('id', id);
-  if (error) throw error;
+  if (error) {
+    if (error.code === '23503') {
+      throw new Error(
+        `Cannot delete "${old?.name || 'this stage'}" because it is still referenced by linked courses or records.`
+      );
+    }
+    throw error;
+  }
 
   try {
     const actor = resolveClientActor();
@@ -213,8 +264,26 @@ export async function deleteStage(id: string) {
 export async function deleteCourse(id: string) {
   const supabase = createClient();
   const { data: old } = await supabase.from('courses').select('*').eq('id', id).maybeSingle();
+  if (old?.code) {
+    const { count: tsCount } = await supabase
+      .from('timesheets')
+      .select('id', { count: 'exact', head: true })
+      .ilike('course_code', String(old.code).trim());
+    if ((tsCount || 0) > 0) {
+      throw new Error(
+        `Cannot delete course "${old.code} — ${old.name}" because it is referenced by ${tsCount} extra-hours record(s).`
+      );
+    }
+  }
   const { error } = await supabase.from('courses').delete().eq('id', id);
-  if (error) throw error;
+  if (error) {
+    if (error.code === '23503') {
+      throw new Error(
+        `Cannot delete course "${old?.code || old?.name || 'this course'}" because it is referenced by existing extra-hours records.`
+      );
+    }
+    throw error;
+  }
 
   try {
     const actor = resolveClientActor();
