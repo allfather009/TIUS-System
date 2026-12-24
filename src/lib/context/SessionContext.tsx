@@ -317,7 +317,7 @@ export function SessionProvider({
         role: targetRecord.role as UserRole,
         roles: effectiveRoles,
         roleTitle: targetRecord.academic_title || targetRecord.role,
-        avatarUrl: targetRecord.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(targetRecord.name)}&background=e5eeff&color=0b1c30&bold=true`,
+        avatarUrl: '',
         staffId: targetRecord.staff_id || '',
         departmentName: (targetRecord.department as any)?.name || targetRecord.departmentName || '',
         department_id: targetRecord.department_id || null,

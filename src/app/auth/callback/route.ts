@@ -14,6 +14,8 @@ import {
   TIUS_SESSION_COOKIE,
 } from '@/lib/auth/token';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get('code');
@@ -166,9 +168,7 @@ export async function GET(request: NextRequest) {
       role: primaryRole,
       roles: effectiveRoles.length > 0 ? effectiveRoles : [primaryRole],
       roleTitle: existingUser.academic_title || primaryRole,
-      avatarUrl:
-        existingUser.avatar_url ||
-        `https://ui-avatars.com/api/?name=${encodeURIComponent(existingUser.name || 'User')}&background=721c3b&color=fff`,
+      avatarUrl: '',
       staffId: existingUser.staff_id || '',
       departmentName: existingUser.departments?.[0] || '',
       department_id: existingUser.department_id || null,

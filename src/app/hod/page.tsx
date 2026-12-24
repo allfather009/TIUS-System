@@ -104,8 +104,6 @@ export default function HodPage() {
           }
         }
 
-        console.log('[HOD Page] Initializing HOD portal for email:', activeEmail);
-
         // 2. Fetch all departments for mapping
         const { data: deptRows } = await supabase.from('departments').select('*').order('name');
         const allDeptsList = (deptRows || []) as Department[];

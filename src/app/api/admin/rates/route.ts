@@ -26,6 +26,58 @@ async function fetchIqdPerUsd(supabaseAdmin: ReturnType<typeof createAdminClient
   }
 }
 
+async function syncMatchingUsersRate(
+  supabaseAdmin: ReturnType<typeof createAdminClient>,
+  matchTitles: string[],
+  nextTitle: string,
+  nextHourlyRateUsd: number,
+  nowIso: string,
+  shouldRenameTitle: boolean
+): Promise<{ updatedUsersCount: number; error?: string }> {
+  const normalizedMatches = new Set(
+    matchTitles.map((t) => t.trim().toLowerCase()).filter(Boolean)
+  );
+  if (normalizedMatches.size === 0) return { updatedUsersCount: 0 };
+
+  const { data: allTitledUsers, error: usersFetchErr } = await supabaseAdmin
+    .from('users')
+    .select('id, academic_title')
+    .not('academic_title', 'is', null);
+
+  if (usersFetchErr) {
+    console.error('[/api/admin/rates] Failed to query users for rate/title sync:', usersFetchErr);
+    return { updatedUsersCount: 0, error: usersFetchErr.message };
+  }
+
+  const matchingUserIds = (allTitledUsers || [])
+    .filter((u) => normalizedMatches.has(String(u.academic_title || '').trim().toLowerCase()))
+    .map((u) => String(u.id));
+
+  if (matchingUserIds.length === 0) {
+    return { updatedUsersCount: 0 };
+  }
+
+  const userUpdatePayload: Record<string, unknown> = {
+    hourly_rate: Number(nextHourlyRateUsd.toFixed(6)),
+    updated_at: nowIso,
+  };
+  if (shouldRenameTitle) {
+    userUpdatePayload.academic_title = nextTitle;
+  }
+
+  const { error: cascadeErr } = await supabaseAdmin
+    .from('users')
+    .update(userUpdatePayload)
+    .in('id', matchingUserIds);
+
+  if (cascadeErr) {
+    console.error('[/api/admin/rates] Failed to sync users.hourly_rate / title:', cascadeErr);
+    return { updatedUsersCount: 0, error: cascadeErr.message };
+  }
+
+  return { updatedUsersCount: matchingUserIds.length };
+}
+
 export async function GET(req: NextRequest) {
   try {
     const auth = await requireAuthenticatedSession(req);
@@ -149,6 +201,18 @@ export async function POST(req: NextRequest) {
       created_at: String(data.created_at),
       updated_at: String(data.updated_at),
     };
+
+    // Sync cached users.hourly_rate for any existing users holding this title (never touches timesheets)
+    if (createdRate.is_active !== false) {
+      await syncMatchingUsersRate(
+        supabaseAdmin,
+        [createdRate.title],
+        createdRate.title,
+        hourlyRateUsd,
+        now,
+        false
+      );
+    }
 
     const cleanUsd = roundUsd(hourlyRateUsd);
     await logAuditEvent({
@@ -385,43 +449,28 @@ async function handleUpdateRate(req: NextRequest) {
       );
     }
 
-    // 4. Safe cascade across users.academic_title when renamed (never touching timesheets / PAID records)
+    // 4. Safe cascade across users.academic_title & cached users.hourly_rate (never touching timesheets / PAID records)
     let updatedUsersCount = 0;
-    if (titleChanged) {
-      const { data: allTitledUsers, error: usersFetchErr } = await supabaseAdmin
-        .from('users')
-        .select('id, academic_title')
-        .not('academic_title', 'is', null);
-
-      if (usersFetchErr) {
-        console.error('[PUT /api/admin/rates] Failed to query users for title cascade:', usersFetchErr);
-      } else {
-        const matchingUserIds = (allTitledUsers || [])
-          .filter(
-            (u) =>
-              String(u.academic_title || '').trim().toLowerCase() === previousTitle.toLowerCase()
-          )
-          .map((u) => String(u.id));
-
-        if (matchingUserIds.length > 0) {
-          const { error: cascadeErr } = await supabaseAdmin
-            .from('users')
-            .update({ academic_title: nextTitle, updated_at: now })
-            .in('id', matchingUserIds);
-
-          if (cascadeErr) {
-            console.error('[PUT /api/admin/rates] Failed to cascade title rename to users:', cascadeErr);
-            return NextResponse.json(
-              {
-                success: false,
-                error: `Rate title updated, but failed to cascade to faculty profiles: ${cascadeErr.message}`,
-              },
-              { status: 500, headers: NO_CACHE_HEADERS }
-            );
-          }
-          updatedUsersCount = matchingUserIds.length;
-        }
+    if (titleChanged || rateChanged) {
+      const matchTitles = titleChanged ? [previousTitle, nextTitle] : [nextTitle];
+      const syncRes = await syncMatchingUsersRate(
+        supabaseAdmin,
+        matchTitles,
+        nextTitle,
+        nextUsd,
+        now,
+        titleChanged
+      );
+      if (syncRes.error && titleChanged) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Rate title updated, but failed to cascade to faculty profiles: ${syncRes.error}`,
+          },
+          { status: 500, headers: NO_CACHE_HEADERS }
+        );
       }
+      updatedUsersCount = syncRes.updatedUsersCount;
     }
 
     const updatedRate: AcademicRate = {

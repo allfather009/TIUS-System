@@ -493,9 +493,7 @@ export async function middleware(request: NextRequest) {
       role: realBundle.primaryRole,
       roles: realBundle.effectiveRoles,
       roleTitle: realBundle.dbUser.academic_title || realBundle.primaryRole,
-      avatarUrl:
-        realBundle.dbUser.avatar_url ||
-        `https://ui-avatars.com/api/?name=${encodeURIComponent(realBundle.dbUser.name || 'User')}&background=e5eeff&color=0b1c30&bold=true`,
+      avatarUrl: '',
       staffId: realBundle.dbUser.staff_id || '',
       department_id: realBundle.dbUser.department_id || null,
       managed_faculty_id: realBundle.managedFacultyId,

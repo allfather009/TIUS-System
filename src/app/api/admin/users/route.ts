@@ -13,9 +13,45 @@ import {
   NO_CACHE_HEADERS,
   requireAuthenticatedSession,
 } from '@/lib/auth/session';
+import { resolveCanonicalHourlyRateIqd } from '@/lib/services/rateService';
+import { getIqdPerUsd } from '@/lib/utils/currency';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
+
+/**
+ * Resolves the canonical cached USD hourly_rate from public.academic_rates and
+ * active system_settings.exchange_rate for a given academic_title.
+ * Returns null if the title is empty or does not match an active academic_rates row.
+ */
+async function resolveCanonicalRateUsdForTitle(
+  admin: ReturnType<typeof createAdminClient>,
+  rawTitle?: string | null
+): Promise<number | null> {
+  const cleanTitle = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+  if (!cleanTitle) return null;
+
+  const [{ data: rates }, { data: setting }] = await Promise.all([
+    admin.from('academic_rates').select('title, hourly_rate, hourly_rate_iqd, is_active'),
+    admin.from('system_settings').select('exchange_rate').eq('id', 1).maybeSingle(),
+  ]);
+
+  const normalized = cleanTitle.toLowerCase();
+  const matchedTier = (rates || []).find(
+    (r) => r.is_active !== false && String(r.title || '').trim().toLowerCase() === normalized
+  );
+  if (!matchedTier) return null;
+
+  const iqdPerUsd = getIqdPerUsd(setting?.exchange_rate);
+  if (iqdPerUsd <= 0) return null;
+
+  const iqdRate = resolveCanonicalHourlyRateIqd(
+    { academic_title: matchedTier.title },
+    [matchedTier],
+    setting?.exchange_rate
+  );
+  return Number((iqdRate / iqdPerUsd).toFixed(6));
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -254,6 +290,23 @@ export async function POST(req: NextRequest) {
         ? body.managed_faculty_id.trim()
         : null;
 
+    const resolvedAcademicTitle =
+      typeof body.academic_title === 'string' && body.academic_title.trim()
+        ? body.academic_title.trim()
+        : 'Lecturer';
+    const canonicalPostRateUsd = await resolveCanonicalRateUsdForTitle(
+      admin,
+      resolvedAcademicTitle
+    );
+    const resolvedPostHourlyRate =
+      canonicalPostRateUsd !== null
+        ? canonicalPostRateUsd
+        : body.hourly_rate !== undefined &&
+          body.hourly_rate !== null &&
+          Number.isFinite(Number(body.hourly_rate))
+        ? Number(body.hourly_rate)
+        : 0;
+
     const newId = crypto.randomUUID();
     const now = new Date().toISOString();
     const insertPayload: Record<string, unknown> = {
@@ -266,16 +319,10 @@ export async function POST(req: NextRequest) {
       department_ids: hasHod ? resolvedManagedIds : resolvedDeptId ? [resolvedDeptId] : [],
       managed_department_ids: resolvedManagedIds,
       managed_faculty_id: resolvedFacultyId,
-      academic_title:
-        typeof body.academic_title === 'string' && body.academic_title.trim()
-          ? body.academic_title.trim()
-          : 'Lecturer',
+      academic_title: resolvedAcademicTitle,
       employment_type:
         body.employment_type === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME',
-      hourly_rate:
-        body.hourly_rate !== undefined && body.hourly_rate !== null && Number.isFinite(Number(body.hourly_rate))
-          ? Number(body.hourly_rate)
-          : 35.0,
+      hourly_rate: resolvedPostHourlyRate,
       max_weekly_hours:
         body.max_weekly_hours !== undefined && body.max_weekly_hours !== null && Number.isFinite(Number(body.max_weekly_hours))
           ? Number(body.max_weekly_hours)
@@ -541,8 +588,17 @@ export async function PATCH(req: NextRequest) {
     if (departments !== undefined) {
       updatePayload.departments = departments || [];
     }
-    if (academic_title !== undefined) updatePayload.academic_title = academic_title;
-    if (hourly_rate !== undefined && hourly_rate !== null) updatePayload.hourly_rate = Number(hourly_rate);
+    if (academic_title !== undefined) {
+      updatePayload.academic_title = academic_title;
+      const canonicalPatchRateUsd = await resolveCanonicalRateUsdForTitle(admin, academic_title);
+      if (canonicalPatchRateUsd !== null) {
+        updatePayload.hourly_rate = canonicalPatchRateUsd;
+      } else if (hourly_rate !== undefined && hourly_rate !== null && Number.isFinite(Number(hourly_rate))) {
+        updatePayload.hourly_rate = Number(hourly_rate);
+      }
+    } else if (hourly_rate !== undefined && hourly_rate !== null && Number.isFinite(Number(hourly_rate))) {
+      updatePayload.hourly_rate = Number(hourly_rate);
+    }
     if (max_weekly_hours !== undefined) updatePayload.max_weekly_hours = Number(max_weekly_hours);
     if (typeof is_active === 'boolean') updatePayload.is_active = is_active;
 

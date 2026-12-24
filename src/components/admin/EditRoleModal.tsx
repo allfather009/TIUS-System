@@ -5,10 +5,10 @@ import { UniversityUser, Department, UserRole, AcademicRate, SystemSettings, Fac
 import { X, ShieldAlert, Check, Building2, GraduationCap } from 'lucide-react';
 import {
   getAcademicRates,
-  getRateForTitle,
+  resolveCanonicalHourlyRateIqd,
   DEFAULT_ACADEMIC_RATES,
 } from '@/lib/services/rateService';
-import { getIqdPerUsd } from '@/lib/utils/currency';
+import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
 import { getSystemSettings } from '@/lib/services/systemSettingsService';
 import { getHierarchyData } from '@/lib/services/hierarchyService';
 import {
@@ -123,19 +123,45 @@ export function EditRoleModal({
     }
   }, [isOpen, user?.id, user?.role, user?.managed_faculty_id]);
 
-  const fmtRate = (val: AcademicRate | number) => {
-    if (!sysSettings) return typeof val === 'object' ? `$${val.hourly_rate.toFixed(2)}` : `$${Number(val).toFixed(2)}`;
-    const iqdPerUsd = getIqdPerUsd(sysSettings.exchange_rate);
-    const iqd = typeof val === 'object'
-      ? (val.hourly_rate_iqd != null ? Number(val.hourly_rate_iqd) : Math.round(Number(val.hourly_rate) * iqdPerUsd))
-      : (val > 1000 ? val : Math.round(val * iqdPerUsd));
-
-    if (sysSettings.base_currency === 'IQD') {
-      return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
+  const formatCanonicalIqdAsDisplay = (iqd: number) => {
+    const baseCurrency = sysSettings?.base_currency || 'IQD';
+    const iqdPerUsd = getIqdPerUsd(sysSettings?.exchange_rate);
+    if (baseCurrency === 'USD') {
+      const usd = iqdPerUsd > 0 ? roundUsd(iqd / iqdPerUsd) : 0;
+      return `$${usd.toFixed(2)}`;
     }
-    const usd = iqdPerUsd > 0 ? iqd / iqdPerUsd : 0;
-    return `$${usd.toFixed(2)}`;
+    return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
   };
+
+  const fmtRate = (val: AcademicRate) => {
+    const iqd = resolveCanonicalHourlyRateIqd(
+      { academic_title: val.title },
+      [val],
+      sysSettings?.exchange_rate
+    );
+    return formatCanonicalIqdAsDisplay(iqd);
+  };
+
+  // Derive the currently selected title's canonical rate strictly from live academic_rates
+  const matchedActiveRate = useMemo(() => {
+    const clean = (academicTitle || '').trim().toLowerCase();
+    if (!clean || clean === 'head of department') return null;
+    const rateItems = rates.length > 0 ? rates : DEFAULT_ACADEMIC_RATES;
+    return (
+      rateItems.find(
+        (r) => r.is_active !== false && r.title.trim().toLowerCase() === clean
+      ) || null
+    );
+  }, [academicTitle, rates]);
+
+  const selectedTitleRateIqd = useMemo(() => {
+    if (!matchedActiveRate) return null;
+    return resolveCanonicalHourlyRateIqd(
+      { academic_title: matchedActiveRate.title },
+      rates.length > 0 ? rates : DEFAULT_ACADEMIC_RATES,
+      sysSettings?.exchange_rate
+    );
+  }, [matchedActiveRate, rates, sysSettings?.exchange_rate]);
 
   const [prevUserId, setPrevUserId] = useState<string | null>(null);
   if (user && user.id !== prevUserId) {
@@ -378,9 +404,11 @@ export function EditRoleModal({
           ? academicTitle
           : null;
 
-      const calculatedRate = finalAcademicTitle
-        ? getRateForTitle(finalAcademicTitle, rates)
-        : undefined;
+      const iqdPerUsd = getIqdPerUsd(sysSettings?.exchange_rate);
+      const calculatedRate =
+        finalAcademicTitle && selectedTitleRateIqd !== null && iqdPerUsd > 0
+          ? Number((selectedTitleRateIqd / iqdPerUsd).toFixed(6))
+          : undefined;
 
       const primaryDeptId = selectedDeptIds[0] || null;
       const finalManagedIds = hasHodRole ? selectedDeptIds.slice(0, 2) : [];
@@ -748,13 +776,13 @@ export function EditRoleModal({
               <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                 <span>Official Academic Rank / Title</span>
               </label>
-              {academicTitle ? (
-                <span className="text-xs font-bold text-slate-800 font-mono bg-white px-2.5 py-0.5 rounded-md border border-slate-200 shadow-2xs">
-                  {fmtRate(getRateForTitle(academicTitle, rates))} / hr
+              {selectedTitleRateIqd !== null ? (
+                <span className="text-xs font-bold text-slate-800 font-mono bg-white px-2.5 py-0.5 rounded-md border border-slate-200 shadow-2xs tabular-nums">
+                  {formatCanonicalIqdAsDisplay(selectedTitleRateIqd)} / hr
                 </span>
               ) : (
-                <span className="text-[11px] text-slate-400 font-mono">
-                  No Overtime Rate Tier
+                <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-md border border-slate-200">
+                  Rate Not Set
                 </span>
               )}
             </div>

@@ -98,13 +98,6 @@ export async function GET(req: NextRequest) {
 
     const totalCostUSD = iqdPerUsd > 0 ? roundUsd(estimatedCostIQD / iqdPerUsd) : 0;
 
-    console.log('[KPI Metrics Debug]', {
-      totalRecords: timesheets?.length,
-      approvedRecords: approvedTimesheets.length,
-      totalHours,
-      estimatedCostIQD,
-    });
-
     return NextResponse.json(
       {
         success: true,

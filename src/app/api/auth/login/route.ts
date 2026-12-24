@@ -179,9 +179,7 @@ export async function POST(req: Request) {
       role: primaryRole,
       roles: effectiveRoles.length > 0 ? effectiveRoles : [primaryRole],
       roleTitle: userRecord.academic_title || primaryRole,
-      avatarUrl:
-        userRecord.avatar_url ||
-        `https://ui-avatars.com/api/?name=${encodeURIComponent(userRecord.name || 'User')}&background=e5eeff&color=0b1c30&bold=true`,
+      avatarUrl: '',
       staffId: userRecord.staff_id || '',
       departmentName: (userRecord.department as { name?: string } | null)?.name || '',
       department_id: userRecord.department_id || null,

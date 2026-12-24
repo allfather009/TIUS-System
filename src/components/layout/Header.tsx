@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import { Menu } from 'lucide-react';
 import { useSession } from '@/lib/context/SessionContext';
 import { useSidebar } from '@/lib/context/SidebarContext';
@@ -15,21 +15,41 @@ interface HeaderProps {
   onSearchChange?: (val: string) => void;
 }
 
+function getUserInitials(nameStr?: string | null, emailStr?: string | null): string {
+  const cleanedName = (nameStr || '').trim();
+  if (cleanedName && cleanedName.toLowerCase() !== 'unknown user') {
+    const parts = cleanedName.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    if (parts.length === 1) {
+      return parts[0].slice(0, 2).toUpperCase();
+    }
+  }
+
+  const emailLocal = (emailStr || '').split('@')[0].replace(/[^a-zA-Z0-9]/g, '');
+  if (emailLocal.length >= 2) {
+    return emailLocal.slice(0, 2).toUpperCase();
+  }
+  if (emailLocal.length === 1) {
+    return emailLocal.toUpperCase();
+  }
+
+  return 'U';
+}
+
 export function Header({
   breadcrumbCategory = 'TIU Academic Portal',
   breadcrumbPage = 'Extra Hours & Payroll',
 }: HeaderProps) {
   const session = useSession();
   const { toggleMobileOpen } = useSidebar();
-  const [imageError, setImageError] = useState(false);
 
   // Extract active user dynamically from session state (powers both Header and Sidebar)
   const user = session?.user || session?.activeUser;
 
-  // 1. Name: user?.name || 'Unknown User'
   const name = user?.name || 'Unknown User';
 
-  // 2. Subtitle/Role: user?.academic_title or fallback to formatting user?.role (replacing underscores with spaces)
   const formatRole = (role?: string) => {
     if (!role) return 'Faculty';
     return role.replace(/_/g, ' ');
@@ -40,24 +60,7 @@ export function Header({
     user?.roleTitle ||
     formatRole(user?.role);
 
-  // 3. Avatar: user?.avatar_url if exists, otherwise generate dynamic initials
-  const avatarUrl = user?.avatar_url || user?.avatarUrl || null;
-
-  // Reset image error if avatarUrl changes
-  React.useEffect(() => {
-    setImageError(false);
-  }, [avatarUrl]);
-
-  // Generate initials dynamically from user?.name (e.g. user?.name.split(' ').map(n => n[0]).join(''))
-  const getInitials = (nameStr?: string) => {
-    if (!nameStr) return 'U';
-    const parts = nameStr.trim().split(/\s+/).filter(Boolean);
-    if (parts.length === 0) return 'U';
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  };
-
-  const initials = getInitials(name);
+  const initials = getUserInitials(user?.name, user?.email);
 
   const isSimulating = session?.isSimulating || session?.user?.isSimulation;
 
@@ -85,24 +88,16 @@ export function Header({
         </div>
       </div>
 
-      {/* Right: Dynamic User Profile Badge */}
+      {/* Right: Standardized Institutional User Initials Badge */}
       <div className="flex items-center gap-3 sm:gap-4 shrink-0">
         <div className="flex items-center gap-2.5 sm:gap-3">
-          {avatarUrl && !imageError ? (
-            <img
-              alt={name}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover ring-2 ring-[#721c3b]/15 shadow-sm shrink-0"
-              src={avatarUrl}
-              onError={() => setImageError(true)}
-            />
-          ) : (
-            <div
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#eff4ff] text-[#0b1c30] border border-blue-100 flex items-center justify-center font-bold text-xs shadow-2xs tracking-tight shrink-0 select-none ring-2 ring-[#721c3b]/10"
-              title={name}
-            >
-              {initials}
-            </div>
-          )}
+          <div
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-slate-100 text-slate-700 border border-slate-200/90 flex items-center justify-center font-bold text-xs shadow-2xs tracking-tight shrink-0 select-none"
+            title={name}
+            aria-label={name}
+          >
+            {initials}
+          </div>
           <div className="hidden sm:flex flex-col text-left">
             <span className="text-xs font-bold text-slate-900 leading-tight">
               {name}

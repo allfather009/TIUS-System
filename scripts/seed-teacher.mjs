@@ -5,8 +5,12 @@
 // ==============================================================================
 import { createClient } from '@supabase/supabase-js';
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://asqlmvmabopyflqmzzqx.supabase.co';
-const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_sikyBX32eE1AYeH_qipJ-A_aih0fgfO';
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+  console.error('Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY in environment.');
+  process.exit(1);
+}
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -15,7 +19,11 @@ async function main() {
   console.log('Target Email: teacher@tiu.edu.iq');
 
   // 1. Ensure Auth Account
-  const defaultPassword = 'TeacherPassword2025!';
+  const defaultPassword = process.env.SEED_TEACHER_PASSWORD;
+  if (!defaultPassword) {
+    console.error('Missing SEED_TEACHER_PASSWORD in environment.');
+    process.exit(1);
+  }
   let userId = 'f28d7827-4388-400b-ab7e-bb32e0d6dd5a';
 
   try {
@@ -81,7 +89,6 @@ async function main() {
 
   console.log('\nAccount Ready for Testing:');
   console.log('Email: teacher@tiu.edu.iq');
-  console.log('Password:', defaultPassword);
   console.log('Role: TEACHER');
   console.log('Academic Title: Assistant Professor');
   console.log('Hourly Rate: $45.00 / hr');

@@ -3,8 +3,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Department, UniversityUser, UserRole, EmploymentType, AcademicRate, SystemSettings } from '@/types/database';
 import { X, Check } from 'lucide-react';
-import { getAcademicRates, getRateForTitle } from '@/lib/services/rateService';
-import { getIqdPerUsd } from '@/lib/utils/currency';
+import { getAcademicRates, resolveCanonicalHourlyRateIqd } from '@/lib/services/rateService';
+import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
 import { getSystemSettings } from '@/lib/services/systemSettingsService';
 import { CustomSelect, CustomSelectGroup, CustomSelectOption } from '@/components/ui/CustomSelect';
 
@@ -62,19 +62,43 @@ export function AddUserModal({
     }
   }, [isOpen]);
 
-  const fmtRate = (val: AcademicRate | number) => {
-    if (!sysSettings) return typeof val === 'object' ? `$${val.hourly_rate.toFixed(2)}` : `$${Number(val).toFixed(2)}`;
-    const iqdPerUsd = getIqdPerUsd(sysSettings.exchange_rate);
-    const iqd = typeof val === 'object'
-      ? (val.hourly_rate_iqd != null ? Number(val.hourly_rate_iqd) : Math.round(Number(val.hourly_rate) * iqdPerUsd))
-      : (val > 1000 ? val : Math.round(val * iqdPerUsd));
-
-    if (sysSettings.base_currency === 'IQD') {
-      return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
+  const formatCanonicalIqdAsDisplay = (iqd: number) => {
+    const baseCurrency = sysSettings?.base_currency || 'IQD';
+    const iqdPerUsd = getIqdPerUsd(sysSettings?.exchange_rate);
+    if (baseCurrency === 'USD') {
+      const usd = iqdPerUsd > 0 ? roundUsd(iqd / iqdPerUsd) : 0;
+      return `$${usd.toFixed(2)}`;
     }
-    const usd = iqdPerUsd > 0 ? iqd / iqdPerUsd : 0;
-    return `$${usd.toFixed(2)}`;
+    return `${Math.round(iqd).toLocaleString('en-US')} IQD`;
   };
+
+  const fmtRate = (val: AcademicRate) => {
+    const iqd = resolveCanonicalHourlyRateIqd(
+      { academic_title: val.title },
+      [val],
+      sysSettings?.exchange_rate
+    );
+    return formatCanonicalIqdAsDisplay(iqd);
+  };
+
+  const matchedActiveRate = useMemo(() => {
+    const clean = (academicTitle || '').trim().toLowerCase();
+    if (!clean) return null;
+    return (
+      rates.find(
+        (r) => r.is_active !== false && r.title.trim().toLowerCase() === clean
+      ) || null
+    );
+  }, [academicTitle, rates]);
+
+  const selectedTitleRateIqd = useMemo(() => {
+    if (!matchedActiveRate) return null;
+    return resolveCanonicalHourlyRateIqd(
+      { academic_title: matchedActiveRate.title },
+      rates,
+      sysSettings?.exchange_rate
+    );
+  }, [matchedActiveRate, rates, sysSettings?.exchange_rate]);
 
   const departmentGroups: CustomSelectGroup[] = useMemo(() => {
     const groupsMap: Record<string, CustomSelectOption[]> = {};
@@ -126,17 +150,11 @@ export function AddUserModal({
 
     setSaving(true);
     try {
-      const isTeacherFlow = ['TEACHER', 'DEAN', 'VICE_DEAN'].includes(role);
+      const iqdPerUsd = getIqdPerUsd(sysSettings?.exchange_rate);
       const calculatedRate =
-        isTeacherFlow
-          ? getRateForTitle(academicTitle, rates)
-          : role === 'HOD'
-          ? 65
-          : role === 'COORDINATOR'
-          ? 55
-          : role === 'IT_ADMIN'
-          ? 50
-          : 45;
+        selectedTitleRateIqd !== null && iqdPerUsd > 0
+          ? Number((selectedTitleRateIqd / iqdPerUsd).toFixed(6))
+          : 0;
 
       await onAddUser({
         name,
@@ -258,9 +276,15 @@ export function AddUserModal({
               <div className="space-y-1">
                 <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
                   <span>Academic Title *</span>
-                  <span className="text-[10px] text-amber-700 font-semibold font-mono">
-                    {fmtRate(getRateForTitle(academicTitle, rates))}/hr
-                  </span>
+                  {selectedTitleRateIqd !== null ? (
+                    <span className="text-[10px] text-amber-700 font-semibold font-mono tabular-nums">
+                      {formatCanonicalIqdAsDisplay(selectedTitleRateIqd)} / hr
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-slate-400 font-semibold">
+                      Rate Not Set
+                    </span>
+                  )}
                 </label>
                 <CustomSelect
                   value={academicTitle}

@@ -9,6 +9,8 @@ import {
   TIUS_SIM_USER_ID_COOKIE,
 } from '@/lib/auth/token';
 
+export const dynamic = 'force-dynamic';
+
 function clearAllAuthCookies(response: NextResponse) {
   response.cookies.delete(TIUS_AUTH_COOKIE);
   response.cookies.delete(TIUS_SESSION_COOKIE);
