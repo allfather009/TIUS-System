@@ -25,10 +25,7 @@ export async function GET(request: NextRequest) {
     }
 
     const { session } = auth;
-    const isAuthorized =
-      session.user.roles.includes('SUPER_ADMIN') ||
-      session.user.roles.includes('IT_ADMIN') ||
-      hasEffectivePermission(session, 'can_audit_logs');
+    const isAuthorized = hasEffectivePermission(session, 'can_audit_logs');
 
     if (!isAuthorized) {
       return NextResponse.json(

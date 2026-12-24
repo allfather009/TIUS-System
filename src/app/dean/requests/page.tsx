@@ -177,9 +177,11 @@ export default function DeanApprovalsQueuePage() {
   const isSuper =
     session.isSuperAdmin ||
     currentRole === 'SUPER_ADMIN' ||
-    currentRole === 'IT_ADMIN' ||
-    (session.hasRole?.('SUPER_ADMIN') ?? false) ||
-    (session.hasRole?.('IT_ADMIN') ?? false);
+    (session.hasRole?.('SUPER_ADMIN') ?? false);
+  const canReviewDeanRequests =
+    isSuper || (session.hasPermission?.('can_review_dean_requests') ?? false);
+  const canViewAllDepartments =
+    isSuper || (session.hasPermission?.('can_view_all_departments') ?? false);
   const isDeanAuthority =
     isDeanUser(session.user) ||
     currentRole === 'DEAN' ||
@@ -256,24 +258,6 @@ export default function DeanApprovalsQueuePage() {
         setFaculties(hierarchy.faculties || []);
         setDepartments(hierarchy.departments || []);
         setSystemSettings(sys);
-
-        // Determine default faculty:
-        // Priority 1: User's managed_faculty_id or faculties.dean_user_id match
-        const directDeanFaculty = (hierarchy.faculties || []).find(
-          (f) => f.id === session.user?.managed_faculty_id || (session.user?.id && f.dean_user_id === session.user.id)
-        );
-        if (session.user?.managed_faculty_id) {
-          setSelectedFacultyId(session.user.managed_faculty_id);
-        } else if (directDeanFaculty) {
-          setSelectedFacultyId(directDeanFaculty.id);
-        } else if (hierarchy.faculties && hierarchy.faculties.length > 0) {
-          // Priority 2: If Coordinator with Acting Dean coverage, pick first covered faculty
-          if (isCoordinatorAuthority && sys?.acting_dean_coverage_enabled && Array.isArray(sys.acting_dean_covered_faculty_ids) && sys.acting_dean_covered_faculty_ids.length > 0) {
-            setSelectedFacultyId(sys.acting_dean_covered_faculty_ids[0]);
-          } else {
-            setSelectedFacultyId(hierarchy.faculties[0].id);
-          }
-        }
       } catch (err) {
         console.error('[Dean Approvals] Error initializing:', err);
       } finally {
@@ -281,23 +265,81 @@ export default function DeanApprovalsQueuePage() {
       }
     }
     init();
-  }, [session.user?.id, session.user?.managed_faculty_id, isCoordinatorAuthority]);
+  }, []);
 
-  // Determine authorized faculties for current user
+  // Determine authorized faculties for current user under unified access matrix
   const authorizedFaculties = useMemo(() => {
+    if (!canReviewDeanRequests) return [];
     if (isSuper) return faculties;
-    if (isDeanAuthority) {
+    if (isDeanAuthority && !canViewAllDepartments) {
       const managedId = session.user?.managed_faculty_id;
-      return faculties.filter((f) => f.id === managedId || f.dean_user_id === session.user?.id);
+      return faculties.filter(
+        (f) => f.id === managedId || (Boolean(session.user?.id) && f.dean_user_id === session.user?.id)
+      );
     }
-    if (isCoordinatorAuthority) {
-      if (systemSettings?.acting_dean_coverage_enabled && Array.isArray(systemSettings?.acting_dean_covered_faculty_ids)) {
-        return faculties.filter((f) => systemSettings.acting_dean_covered_faculty_ids!.includes(f.id));
+    if (isCoordinatorAuthority && !isDeanAuthority && !canViewAllDepartments) {
+      if (
+        systemSettings?.acting_dean_coverage_enabled &&
+        Array.isArray(systemSettings?.acting_dean_covered_faculty_ids)
+      ) {
+        return faculties.filter((f) =>
+          systemSettings.acting_dean_covered_faculty_ids!.includes(f.id)
+        );
       }
       return [];
     }
-    return [];
-  }, [faculties, isSuper, isDeanAuthority, isCoordinatorAuthority, session.user, systemSettings]);
+    if (canViewAllDepartments) {
+      return faculties;
+    }
+
+    // Other granted roles (e.g. VICE_DEAN, IT_ADMIN, HOD, TEACHER) without global dept scope:
+    // resolve faculty strictly from user's department_id / department_ids / managed_department_ids
+    const userDeptIds = new Set<string>(
+      [
+        session.user?.department_id,
+        ...(Array.isArray(session.user?.department_ids) ? session.user!.department_ids : []),
+        ...(Array.isArray(session.user?.managed_department_ids)
+          ? session.user!.managed_department_ids
+          : []),
+      ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    );
+    if (userDeptIds.size === 0) return [];
+    const allowedFacultyIds = new Set<string>();
+    departments.forEach((d) => {
+      if (userDeptIds.has(d.id) && d.faculty_id) {
+        allowedFacultyIds.add(d.faculty_id);
+      }
+    });
+    return faculties.filter((f) => allowedFacultyIds.has(f.id));
+  }, [
+    canReviewDeanRequests,
+    isSuper,
+    faculties,
+    departments,
+    isDeanAuthority,
+    isCoordinatorAuthority,
+    canViewAllDepartments,
+    session.user,
+    systemSettings,
+  ]);
+
+  // Keep selectedFacultyId strictly within authorizedFaculties
+  useEffect(() => {
+    if (!hierarchyLoaded) return;
+    if (authorizedFaculties.length === 0) {
+      if (selectedFacultyId) setSelectedFacultyId('');
+      return;
+    }
+    if (!selectedFacultyId || !authorizedFaculties.some((f) => f.id === selectedFacultyId)) {
+      const preferred =
+        authorizedFaculties.find(
+          (f) =>
+            f.id === session.user?.managed_faculty_id ||
+            (Boolean(session.user?.id) && f.dean_user_id === session.user?.id)
+        ) || authorizedFaculties[0];
+      setSelectedFacultyId(preferred.id);
+    }
+  }, [hierarchyLoaded, authorizedFaculties, selectedFacultyId, session.user?.id, session.user?.managed_faculty_id]);
 
   const activeFaculty = useMemo(() => {
     return faculties.find((f) => f.id === selectedFacultyId) || null;
@@ -376,9 +418,11 @@ export default function DeanApprovalsQueuePage() {
     }
   }, [hierarchyLoaded, selectedFacultyId]);
 
+  const hasAccess = isSuper || (canReviewDeanRequests && authorizedFaculties.length > 0);
+
   // 2. Fetch requests for selected faculty
   const loadRequests = useCallback(async (silent = false) => {
-    if (!selectedFacultyId) return;
+    if (!hasAccess || !selectedFacultyId) return;
     if (!silent) setLoading(true);
 
     try {
@@ -395,7 +439,7 @@ export default function DeanApprovalsQueuePage() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [selectedFacultyId]);
+  }, [hasAccess, selectedFacultyId]);
 
   useEffect(() => {
     loadRequests();
@@ -404,7 +448,7 @@ export default function DeanApprovalsQueuePage() {
   // Real-time updates subscription
   const realtimeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   useEffect(() => {
-    if (!selectedFacultyId) return;
+    if (!hasAccess || !selectedFacultyId) return;
 
     const supabase = createClient();
     const channel = supabase
@@ -573,6 +617,10 @@ export default function DeanApprovalsQueuePage() {
 
   // 5. Actions: Endorse Claim
   const handleEndorse = async (rowId: string) => {
+    if (!canReviewDeanRequests) {
+      showToast('Permission Denied', 'You do not have permission to endorse Dean requests.', 'error');
+      return;
+    }
     setActionLoadingId(rowId);
     try {
       const res = await fetch('/api/requests', {
@@ -606,6 +654,10 @@ export default function DeanApprovalsQueuePage() {
 
   // Batch Endorse
   const handleBatchEndorse = async () => {
+    if (!canReviewDeanRequests) {
+      showToast('Permission Denied', 'You do not have permission to endorse Dean requests.', 'error');
+      return;
+    }
     if (selectedRowIds.size === 0) return;
     setBatchLoading(true);
 
@@ -658,6 +710,10 @@ export default function DeanApprovalsQueuePage() {
 
   // Rejection Submit
   const handleRejectSubmit = async () => {
+    if (!canReviewDeanRequests) {
+      showToast('Permission Denied', 'You do not have permission to reject Dean requests.', 'error');
+      return;
+    }
     if (!rejectionModal.row) return;
     const reason = rejectionModal.reason.trim();
     if (!reason) {
@@ -692,12 +748,6 @@ export default function DeanApprovalsQueuePage() {
     }
   };
 
-  // Permission Check
-  const hasAccess =
-    isSuper ||
-    (isDeanAuthority && authorizedFaculties.length > 0) ||
-    (isCoordinatorAuthority && isActingCoverageActive);
-
   if (hierarchyLoaded && !hasAccess && !loading) {
     return (
       <div className="min-h-screen bg-[#f8f9ff]">
@@ -715,13 +765,13 @@ export default function DeanApprovalsQueuePage() {
               </div>
               <h2 className="text-xl font-bold text-slate-900 mb-2">Dean Authority Required</h2>
               <p className="text-xs text-slate-500 mb-6 leading-relaxed">
-                This queue is restricted to Faculty Deans and appointed Acting Deans. You do not hold Dean jurisdiction or active coverage over an academic faculty.
+                This queue requires <code className="font-mono text-[11px] bg-slate-100 px-1 py-0.5 rounded">can_review_dean_requests</code> and an authorized faculty jurisdiction (or active Acting Dean Coverage).
               </p>
               <Link
-                href="/teacher"
+                href="/"
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#540225] text-white text-xs font-bold hover:bg-[#721c3b] transition-all"
               >
-                Return to Faculty Dashboard
+                Return to Authorized Portal
               </Link>
             </div>
           </main>
@@ -1430,15 +1480,19 @@ export default function DeanApprovalsQueuePage() {
         onClose={() => setSelectedDetailClaim(null)}
         mode="dean"
         existingRequests={requests}
-        onEndorse={handleEndorse}
-        onReject={(claim) => {
-          setRejectionModal({
-            isOpen: true,
-            row: claim as DeanTimesheetRow,
-            reason: '',
-            submitting: false,
-          });
-        }}
+        onEndorse={canReviewDeanRequests ? handleEndorse : undefined}
+        onReject={
+          canReviewDeanRequests
+            ? (claim) => {
+                setRejectionModal({
+                  isOpen: true,
+                  row: claim as DeanTimesheetRow,
+                  reason: '',
+                  submitting: false,
+                });
+              }
+            : undefined
+        }
         isActingLoading={Boolean(actionLoadingId)}
       />
 

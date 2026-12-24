@@ -36,9 +36,16 @@ import {
 
 export default function AdminRatesPage() {
   const session = useSession();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
-  // Active identity & strict role state initialized deterministically
-  const [activeRole, setActiveRole] = useState<UserRole>('SUPER_ADMIN');
+  const activeRole = (session.role || session.user?.role || 'TEACHER') as UserRole;
+  const sessionChecked = Boolean(session.user || session.realUser || session.role) || mounted;
+  const isAuthorized =
+    session.isSuperAdmin || (session.hasPermission?.('can_manage_rates') ?? false);
+
   const [rates, setRates] = useState<AcademicRate[]>([]);
   const [allUsers, setAllUsers] = useState<UniversityUser[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,30 +74,6 @@ export default function AdminRatesPage() {
     }, 4500);
   };
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const forcedRole = params.get('role');
-      if (['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'HOD', 'DEAN', 'VICE_DEAN', 'TEACHER', 'ACCOUNTANT'].includes(forcedRole || '')) {
-        setActiveRole(forcedRole as UserRole);
-        return;
-      }
-      const match = document.cookie.match(/tius_session=([^;]+)/);
-      if (match) {
-        try {
-          const raw = match[1];
-          const decoded = raw.includes('%') ? decodeURIComponent(raw) : raw;
-          const sess = JSON.parse(decoded);
-          if (sess?.role) {
-            setActiveRole(sess.role as UserRole);
-          }
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }, []);
-
   // Fetch rates, system settings, and university users
   const loadRates = async () => {
     setLoading(true);
@@ -116,8 +99,9 @@ export default function AdminRatesPage() {
   };
 
   useEffect(() => {
+    if (!isAuthorized) return;
     loadRates();
-  }, []);
+  }, [isAuthorized]);
 
   const iqdPerUsd = useMemo(() => getIqdPerUsd(exchangeRate), [exchangeRate]);
 
@@ -356,13 +340,7 @@ export default function AdminRatesPage() {
 
   // STRICT ACCESS BARRIER: ONLY SUPER_ADMIN OR PERMITTED USERS CAN ACCESS
   // --------------------------------------------------------------------------
-  const isAuthorized =
-    activeRole === 'SUPER_ADMIN' ||
-    session.isSuperAdmin ||
-    session.hasPermission?.('can_manage_rates') ||
-    session.user?.custom_permissions?.['can_manage_rates'] === true;
-
-  if (!isAuthorized) {
+  if (sessionChecked && !isAuthorized) {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
@@ -371,7 +349,7 @@ export default function AdminRatesPage() {
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
-            activeViewLabel={activeRole}
+            activeViewLabel={session.activeViewLabel || activeRole}
           />
 
           <main className="flex-1 flex items-center justify-center p-8 pt-24">
@@ -382,7 +360,7 @@ export default function AdminRatesPage() {
 
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 text-red-800 text-xs font-bold uppercase tracking-wider mb-3 border border-red-200">
                 <Lock className="w-3.5 h-3.5 text-[#ba1a1a]" />
-                403 Forbidden • Super Admin or Permission Required
+                403 Forbidden • Academic Rates Permission Required
               </div>
 
               <h1 className="font-headline text-2xl sm:text-3xl font-extrabold text-[#0b1c30] tracking-tight mb-3">
@@ -390,24 +368,14 @@ export default function AdminRatesPage() {
               </h1>
 
               <p className="text-sm text-slate-600 leading-relaxed mb-6 max-w-lg mx-auto">
-                You are currently signed in with the <strong className="text-slate-900 font-semibold">{activeRole}</strong> role.
-                The academic pay scale configuration at <code className="bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded font-mono text-xs">/admin/rates</code> is
-                strictly restricted to <strong className="text-[#540225] font-semibold">Super Administrators</strong> and authorized rate administrators.
+                You are currently signed in with the <strong className="text-slate-900 font-semibold">{session.activeViewLabel || activeRole}</strong> role.
+                The academic pay scale configuration at <code className="bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded font-mono text-xs">/admin/rates</code> requires the{' '}
+                <code className="bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded font-mono text-xs">can_manage_rates</code> permission.
               </p>
 
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2 border-t border-slate-100">
                 <Link
-                  href={
-                    activeRole === 'TEACHER'
-                      ? '/teacher'
-                      : activeRole === 'HOD'
-                      ? '/hod'
-                      : activeRole === 'ACCOUNTANT'
-                      ? '/finance'
-                      : activeRole === 'COORDINATOR'
-                      ? '/coordinator'
-                      : '/admin/roles'
-                  }
+                  href="/"
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 transition-colors shadow-2xs"
                 >
                   <ArrowLeft className="w-4 h-4 text-slate-400" />
@@ -435,7 +403,7 @@ export default function AdminRatesPage() {
           searchQuery={search}
           onSearchChange={setSearch}
           searchPlaceholder="Search academic titles, professorships..."
-          activeViewLabel={activeRole === 'SUPER_ADMIN' ? 'Super Admin' : (session.user?.name || activeRole)}
+          activeViewLabel={session.activeViewLabel || activeRole}
         />
 
         <main className="w-full pt-20 pb-16 px-3 sm:px-6 lg:px-8">

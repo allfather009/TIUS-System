@@ -4,22 +4,13 @@ import { logAuditEvent } from '@/lib/services/serverAuditService';
 import { AcademicRate } from '@/types/database';
 import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
 import {
+  hasEffectivePermission,
   NO_CACHE_HEADERS,
   requireAuthenticatedSession,
-  VerifiedServerSession,
 } from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
-
-function canManageAcademicRates(session: VerifiedServerSession): boolean {
-  const roles = session.user.roles as string[];
-  return (
-    roles.includes('ACCOUNTANT') ||
-    roles.includes('FINANCE') ||
-    roles.includes('SUPER_ADMIN') ||
-    session.user.custom_permissions?.can_manage_rates === true
-  );
-}
+export const revalidate = 0;
 
 async function fetchIqdPerUsd(supabaseAdmin: ReturnType<typeof createAdminClient>): Promise<number> {
   try {
@@ -87,13 +78,13 @@ export async function POST(req: NextRequest) {
     }
 
     const { session } = auth;
-    const canManageRates = canManageAcademicRates(session);
+    const canManageRates = hasEffectivePermission(session, 'can_manage_rates');
 
     if (!canManageRates) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Forbidden: Only Finance / Accountant or Super Admin can modify academic rates.',
+          error: 'Forbidden: Only authorized administrators or users with Academic Rates permission can modify academic rates.',
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );
@@ -201,13 +192,13 @@ async function handleUpdateRate(req: NextRequest) {
     }
 
     const { session } = auth;
-    const canManageRates = canManageAcademicRates(session);
+    const canManageRates = hasEffectivePermission(session, 'can_manage_rates');
 
     if (!canManageRates) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Forbidden: Only Finance / Accountant or Super Admin can modify academic rates.',
+          error: 'Forbidden: Only authorized administrators or users with Academic Rates permission can modify academic rates.',
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );
@@ -527,13 +518,13 @@ export async function DELETE(req: NextRequest) {
     }
 
     const { session } = auth;
-    const canManageRates = canManageAcademicRates(session);
+    const canManageRates = hasEffectivePermission(session, 'can_manage_rates');
 
     if (!canManageRates) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Forbidden: Only Finance / Accountant or Super Admin can modify academic rates.',
+          error: 'Forbidden: Only authorized administrators or users with Academic Rates permission can modify academic rates.',
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );

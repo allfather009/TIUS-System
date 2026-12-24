@@ -139,6 +139,178 @@ async function fetchUserBundleInEdge(userId: string): Promise<{
   };
 }
 
+function matchesDeniedPortal(candidate: string, deniedPath: string): boolean {
+  if (!deniedPath) return false;
+  if (candidate === '/finance') {
+    return (
+      deniedPath === '/finance' ||
+      (deniedPath.startsWith('/finance/') && !deniedPath.startsWith('/finance/archive')) ||
+      deniedPath === '/payroll' ||
+      (deniedPath.startsWith('/payroll/') && !deniedPath.startsWith('/payroll/archive'))
+    );
+  }
+  if (candidate === '/finance/archive') {
+    return (
+      deniedPath === '/finance/archive' ||
+      deniedPath.startsWith('/finance/archive/') ||
+      deniedPath === '/payroll/archive' ||
+      deniedPath.startsWith('/payroll/archive/')
+    );
+  }
+  if (candidate === '/dean/requests') {
+    return deniedPath === '/dean' || deniedPath.startsWith('/dean/');
+  }
+  return deniedPath === candidate || deniedPath.startsWith(`${candidate}/`);
+}
+
+function isPortalPermitted(
+  candidate: string,
+  effectiveRoles: ReturnType<typeof getEffectiveRoles>,
+  perms: Record<string, boolean>,
+  rolePermissions: Record<string, Record<string, boolean>> | null
+): boolean {
+  const isSuperAdmin = effectiveRoles.includes('SUPER_ADMIN');
+  if (isSuperAdmin) return true;
+
+  switch (candidate) {
+    case '/teacher':
+      return (
+        effectiveRoles.includes('TEACHER') ||
+        effectiveRoles.includes('DEAN') ||
+        effectiveRoles.includes('VICE_DEAN') ||
+        effectiveRoles.includes('HOD') ||
+        effectiveRoles.includes('COORDINATOR')
+      );
+    case '/hod':
+      return effectiveRoles.includes('HOD');
+    case '/coordinator':
+      return effectiveRoles.includes('COORDINATOR');
+    case '/dean/requests':
+      return resolveEffectivePermissionForRoles(
+        'can_review_dean_requests',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/finance':
+      return resolveEffectivePermissionForRoles(
+        'can_view_finance',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/finance/archive':
+      return resolveEffectivePermissionForRoles(
+        'can_view_payment_archive',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/admin/roles':
+      return resolveEffectivePermissionForRoles(
+        'can_manage_roles',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/admin/structure':
+      return resolveEffectivePermissionForRoles(
+        'can_manage_structure',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/admin/rates':
+      return resolveEffectivePermissionForRoles(
+        'can_manage_rates',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/admin/audit':
+      return resolveEffectivePermissionForRoles(
+        'can_audit_logs',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/admin/settings':
+      return resolveEffectivePermissionForRoles(
+        'can_manage_settings',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/admin/import':
+      return resolveEffectivePermissionForRoles(
+        'can_batch_import',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    case '/admin/reports':
+      return resolveEffectivePermissionForRoles(
+        'can_export_payroll',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * Resolves a safe fallback portal that is actually permitted for the user's effective
+ * roles/permissions and does NOT match `deniedPath`. Returns `null` when no alternative
+ * permitted portal exists so the caller can pass through to render the page's Access Denied card
+ * instead of triggering an infinite redirect loop.
+ */
+function resolveSafeFallbackPortal(
+  effectiveRoles: ReturnType<typeof getEffectiveRoles>,
+  perms: Record<string, boolean>,
+  rolePermissions: Record<string, Record<string, boolean>> | null,
+  deniedPath: string
+): string | null {
+  const primaryPortal =
+    effectiveRoles.length > 0 ? getDefaultPortalForRoles(effectiveRoles) : '/login';
+
+  if (
+    primaryPortal !== '/login' &&
+    !matchesDeniedPortal(primaryPortal, deniedPath) &&
+    isPortalPermitted(primaryPortal, effectiveRoles, perms, rolePermissions)
+  ) {
+    return primaryPortal;
+  }
+
+  const candidatePortals = [
+    '/teacher',
+    '/hod',
+    '/coordinator',
+    '/dean/requests',
+    '/finance',
+    '/finance/archive',
+    '/admin/roles',
+    '/admin/structure',
+    '/admin/rates',
+    '/admin/audit',
+    '/admin/settings',
+    '/admin/import',
+    '/admin/reports',
+  ];
+
+  for (const candidate of candidatePortals) {
+    if (
+      !matchesDeniedPortal(candidate, deniedPath) &&
+      isPortalPermitted(candidate, effectiveRoles, perms, rolePermissions)
+    ) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
 export async function middleware(request: NextRequest) {
   const { supabaseResponse, user } = await updateSession(request);
 
@@ -349,8 +521,39 @@ export async function middleware(request: NextRequest) {
     managed_department_ids: managedDeptIds,
   });
 
-  // Default portal destinations per held roles
+  const isPayrollRoute = pathname === '/payroll' || pathname.startsWith('/payroll/');
+  const isFinanceRoute = pathname === '/finance' || pathname.startsWith('/finance/');
+  const isTeacherRoute = pathname === '/teacher' || pathname.startsWith('/teacher/');
+  const isHodRoute = pathname === '/hod' || pathname.startsWith('/hod/');
+  const isCoordinatorRoute = pathname === '/coordinator' || pathname.startsWith('/coordinator/');
+  const isDeanRoute = pathname === '/dean' || pathname.startsWith('/dean/');
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+
+  const isSuperAdmin = effectiveRoles.includes('SUPER_ADMIN');
+  const perms = customPermissions || {};
+
+  // Load dynamic role permissions from system_settings BEFORE evaluating /payroll, /admin, /finance, /dean, or default portal redirects
+  let rolePermissions: Record<string, Record<string, boolean>> | null = null;
+  if (
+    pathname === '/' ||
+    pathname === '/login' ||
+    isPayrollRoute ||
+    isAdminRoute ||
+    isFinanceRoute ||
+    isDeanRoute
+  ) {
+    const settingsRows = await serviceRestGet<Array<{ role_permissions?: Record<string, Record<string, boolean>> }>>(
+      'system_settings?select=role_permissions&limit=1'
+    );
+    if (settingsRows?.[0]?.role_permissions && typeof settingsRows[0].role_permissions === 'object') {
+      rolePermissions = settingsRows[0].role_permissions;
+    }
+  }
+
+  // Default portal destinations per held roles (permission-aware with legacy fallback)
   const getDefaultPortal = (): string => {
+    const safe = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, '');
+    if (safe) return safe;
     if (effectiveRoles.length > 0) {
       return getDefaultPortalForRoles(effectiveRoles);
     }
@@ -375,85 +578,86 @@ export async function middleware(request: NextRequest) {
     return supabaseResponse;
   }
 
-  // 4. Canonical redirect for legacy /payroll route -> /finance
-  if (pathname === '/payroll' || pathname.startsWith('/payroll/')) {
-    if (
-      effectiveRoles.includes('ACCOUNTANT') ||
-      effectiveRoles.includes('SUPER_ADMIN') ||
-      customPermissions.can_view_finance
-    ) {
+  // 4. Canonical redirect for legacy /payroll & /payroll/archive routes -> /finance & /finance/archive
+  if (isPayrollRoute) {
+    const isPayrollArchive =
+      pathname === '/payroll/archive' || pathname.startsWith('/payroll/archive/');
+    const isPermitted = isPayrollArchive
+      ? isSuperAdmin ||
+        resolveEffectivePermissionForRoles(
+          'can_view_payment_archive',
+          effectiveRoles,
+          perms,
+          rolePermissions
+        )
+      : isSuperAdmin ||
+        resolveEffectivePermissionForRoles(
+          'can_view_finance',
+          effectiveRoles,
+          perms,
+          rolePermissions
+        );
+
+    if (isPermitted) {
       const url = request.nextUrl.clone();
-      url.pathname = '/finance';
-      return NextResponse.redirect(url);
-    } else {
-      const url = request.nextUrl.clone();
-      url.pathname = getDefaultPortal();
+      url.pathname = isPayrollArchive ? '/finance/archive' : '/finance';
       return NextResponse.redirect(url);
     }
+
+    const fallback = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
+    if (!fallback) {
+      return supabaseResponse;
+    }
+    const url = request.nextUrl.clone();
+    url.pathname = fallback;
+    url.searchParams.set('denied', 'role_isolation');
+    return NextResponse.redirect(url);
   }
 
   // ==============================================================================
   // 5. STRICT ROLE-BASED ACCESS CONTROL & CUSTOM PERMISSION EVALUATION
   // ==============================================================================
 
-  const isFinanceRoute = pathname === '/finance' || pathname.startsWith('/finance/');
-  const isTeacherRoute = pathname === '/teacher' || pathname.startsWith('/teacher/');
-  const isHodRoute = pathname === '/hod' || pathname.startsWith('/hod/');
-  const isCoordinatorRoute = pathname === '/coordinator' || pathname.startsWith('/coordinator/');
-  const isDeanRoute = pathname === '/dean' || pathname.startsWith('/dean/');
-  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
-
   let allowed = false;
-  let redirectUrl = getDefaultPortal();
+  let redirectUrl: string | null = null;
   let deniedReason = 'role_isolation';
-
-  const isSuperAdmin = effectiveRoles.includes('SUPER_ADMIN');
-  const perms = customPermissions || {};
-
-  // Load dynamic role permissions from system_settings for role governance
-  let rolePermissions: Record<string, Record<string, boolean>> | null = null;
-  if (isAdminRoute || isFinanceRoute || isDeanRoute) {
-    const settingsRows = await serviceRestGet<Array<{ role_permissions?: Record<string, Record<string, boolean>> }>>(
-      'system_settings?select=role_permissions&limit=1'
-    );
-    if (settingsRows?.[0]?.role_permissions && typeof settingsRows[0].role_permissions === 'object') {
-      rolePermissions = settingsRows[0].role_permissions;
-    }
-  }
 
   // 1. Finance Route (/finance, /finance/*)
   if (isFinanceRoute) {
     const isArchiveRoute =
       pathname === '/finance/archive' ||
-      pathname.startsWith('/finance/archive/') ||
-      pathname.startsWith('/payroll/archive');
+      pathname.startsWith('/finance/archive/');
     if (isArchiveRoute) {
-      const canViewPaymentArchive = resolveEffectivePermissionForRoles(
-        'can_view_payment_archive',
-        effectiveRoles,
-        perms,
-        rolePermissions
-      );
-      if (canViewPaymentArchive || isSuperAdmin || effectiveRoles.includes('ACCOUNTANT')) {
+      const canViewPaymentArchive =
+        isSuperAdmin ||
+        resolveEffectivePermissionForRoles(
+          'can_view_payment_archive',
+          effectiveRoles,
+          perms,
+          rolePermissions
+        );
+      if (canViewPaymentArchive) {
         allowed = true;
       } else {
         allowed = false;
-        redirectUrl = getDefaultPortal();
+        redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
         deniedReason = 'role_isolation';
       }
     } else {
-      const canViewFinance = resolveEffectivePermissionForRoles(
-        'can_view_finance',
-        effectiveRoles,
-        perms,
-        rolePermissions
-      );
+      const canViewFinance =
+        isSuperAdmin ||
+        resolveEffectivePermissionForRoles(
+          'can_view_finance',
+          effectiveRoles,
+          perms,
+          rolePermissions
+        );
 
-      if (effectiveRoles.includes('ACCOUNTANT') || isSuperAdmin || canViewFinance) {
+      if (canViewFinance) {
         allowed = true;
       } else {
         allowed = false;
-        redirectUrl = getDefaultPortal();
+        redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
         deniedReason = 'role_isolation';
       }
     }
@@ -472,7 +676,7 @@ export async function middleware(request: NextRequest) {
       allowed = true;
     } else {
       allowed = false;
-      redirectUrl = getDefaultPortal();
+      redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
       deniedReason = 'role_isolation';
     }
   }
@@ -483,7 +687,7 @@ export async function middleware(request: NextRequest) {
       allowed = true;
     } else {
       allowed = false;
-      redirectUrl = getDefaultPortal();
+      redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
       deniedReason = 'role_isolation';
     }
   }
@@ -494,34 +698,31 @@ export async function middleware(request: NextRequest) {
       allowed = true;
     } else {
       allowed = false;
-      redirectUrl = getDefaultPortal();
+      redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
       deniedReason = 'role_isolation';
     }
   }
 
-  // 5. Dean Route (/dean, /dean/*)
+  // 5. Dean Route (/dean, /dean/*) - STRICTLY gated by can_review_dean_requests (or SUPER_ADMIN)
   else if (isDeanRoute) {
-    if (
-      effectiveRoles.includes('DEAN') ||
-      effectiveRoles.includes('COORDINATOR') ||
+    const canReviewDeanRequests =
       isSuperAdmin ||
-      effectiveRoles.includes('IT_ADMIN') ||
       resolveEffectivePermissionForRoles(
         'can_review_dean_requests',
         effectiveRoles,
         perms,
         rolePermissions
-      )
-    ) {
+      );
+    if (canReviewDeanRequests) {
       allowed = true;
     } else {
       allowed = false;
-      redirectUrl = getDefaultPortal();
+      redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
       deniedReason = 'role_isolation';
     }
   }
 
-  // 6. Admin Routes (/admin, /admin/*) - STRICTLY FOR SUPER_ADMIN & EXPLICIT CUSTOM PERMISSIONS
+  // 6. Admin Routes (/admin, /admin/*) - STRICTLY FOR SUPER_ADMIN & EFFECTIVE PERMISSIONS
   else if (isAdminRoute) {
     const isStructurePath = pathname === '/admin/structure' || pathname.startsWith('/admin/structure/');
     const isRatesPath = pathname === '/admin/rates' || pathname.startsWith('/admin/rates/');
@@ -541,9 +742,12 @@ export async function middleware(request: NextRequest) {
       }
       allowed = true;
     } else {
-      const canManageRoles =
-        effectiveRoles.includes('IT_ADMIN') ||
-        resolveEffectivePermissionForRoles('can_manage_roles', effectiveRoles, perms, rolePermissions);
+      const canManageRoles = resolveEffectivePermissionForRoles(
+        'can_manage_roles',
+        effectiveRoles,
+        perms,
+        rolePermissions
+      );
       const canManageSettings = resolveEffectivePermissionForRoles(
         'can_manage_settings',
         effectiveRoles,
@@ -589,69 +793,72 @@ export async function middleware(request: NextRequest) {
 
       if (isAdminDashboardPath) {
         const url = request.nextUrl.clone();
-        if (canManageRoles || effectiveRoles.includes('IT_ADMIN')) url.pathname = '/admin/roles';
+        if (canManageRoles) url.pathname = '/admin/roles';
         else if (canManageStructure) url.pathname = '/admin/structure';
         else if (canManageRates) url.pathname = '/admin/rates';
         else if (canAuditLogs) url.pathname = '/admin/audit';
         else if (canManageSettings) url.pathname = '/admin/settings';
         else if (canBatchImport) url.pathname = '/admin/import';
         else if (canExportPayroll) url.pathname = '/admin/reports';
-        else url.pathname = getDefaultPortal();
+        else {
+          const safe = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
+          url.pathname = safe || '/admin/roles';
+        }
         return NextResponse.redirect(url);
       }
 
       if (isRolesPath) {
         allowed = canManageRoles;
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       } else if (isSettingsPath) {
         allowed = canManageSettings;
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       } else if (isRatesPath) {
         allowed = canManageRates;
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       } else if (isStructurePath) {
         allowed = canManageStructure;
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       } else if (isAuditPath) {
         allowed = canAuditLogs;
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       } else if (isImportPath) {
         allowed = canBatchImport;
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       } else if (isReportsPath) {
         allowed = canExportPayroll;
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       } else if (isDepartmentsPath) {
         allowed = canViewDepartments;
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       } else {
         allowed = Object.values(perms).some(Boolean);
         if (!allowed) {
-          redirectUrl = getDefaultPortal();
+          redirectUrl = resolveSafeFallbackPortal(effectiveRoles, perms, rolePermissions, pathname);
           deniedReason = 'permission_required';
         }
       }
@@ -661,6 +868,9 @@ export async function middleware(request: NextRequest) {
   }
 
   if (!allowed) {
+    if (!redirectUrl) {
+      return supabaseResponse;
+    }
     const url = request.nextUrl.clone();
     url.pathname = redirectUrl;
     url.searchParams.set('denied', deniedReason);

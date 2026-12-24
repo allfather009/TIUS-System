@@ -74,15 +74,23 @@ interface FilteredFacultyNode {
 }
 
 export default function AcademicStructurePage() {
-  const { user, role, isSuperAdmin, hasPermission } = useSession();
-  const activeRole = role || 'TEACHER';
+  const { user, role, isSuperAdmin, hasPermission, hasRole, activeViewLabel } = useSession();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
-  const isSuper = isSuperAdmin || activeRole === 'SUPER_ADMIN' || user?.role === 'SUPER_ADMIN';
-  const isItAdmin = activeRole === 'IT_ADMIN' || user?.role === 'IT_ADMIN';
-  const isCoordinator = activeRole === 'COORDINATOR' || user?.role === 'COORDINATOR';
+  const activeRole = role || 'TEACHER';
+  const sessionChecked = Boolean(user || role) || mounted;
+
+  const isSuper = isSuperAdmin || activeRole === 'SUPER_ADMIN' || user?.role === 'SUPER_ADMIN' || (hasRole?.('SUPER_ADMIN') ?? false);
+  const isItAdmin = activeRole === 'IT_ADMIN' || user?.role === 'IT_ADMIN' || (hasRole?.('IT_ADMIN') ?? false);
+  const isCoordinator = activeRole === 'COORDINATOR' || user?.role === 'COORDINATOR' || (hasRole?.('COORDINATOR') ?? false);
 
   const isGlobalAdminOrCoordinator = isSuper || isItAdmin || isCoordinator;
-  const isHod = !isGlobalAdminOrCoordinator && (isHodUser(user) || activeRole === 'HOD');
+  const canViewAllDepartments = isSuper || (hasPermission?.('can_view_all_departments') ?? false);
+  const canViewGlobalTree = isGlobalAdminOrCoordinator || canViewAllDepartments;
+  const isHod = !canViewGlobalTree && (isHodUser(user) || activeRole === 'HOD');
   const isAuthorized = isSuper || (hasPermission?.('can_manage_structure') ?? false);
 
   const [faculties, setFaculties] = useState<Faculty[]>([]);
@@ -294,8 +302,9 @@ export default function AcademicStructurePage() {
   }, [user]);
 
   useEffect(() => {
+    if (!isAuthorized) return;
     loadData();
-  }, [loadData, activeRole, isSuperAdmin, userDeptJurisdictions]);
+  }, [isAuthorized, loadData, activeRole, isSuperAdmin, userDeptJurisdictions]);
 
   // Pre-indexed O(N) lookup maps (zero N+1 queries, multi-faculty Dean safe)
   const usersById = useMemo(() => {
@@ -406,7 +415,7 @@ export default function AcademicStructurePage() {
 
   // Filter faculties by RBAC scope
   const visibleFaculties = useMemo(() => {
-    if (isGlobalAdminOrCoordinator) {
+    if (canViewGlobalTree) {
       return allFaculties;
     }
 
@@ -429,7 +438,7 @@ export default function AcademicStructurePage() {
         return { ...faculty, departments: hodDepartments };
       })
       .filter((faculty) => faculty.departments && faculty.departments.length > 0);
-  }, [isGlobalAdminOrCoordinator, allFaculties, userAssignedDeptIds, user, userDeptJurisdictions]);
+  }, [canViewGlobalTree, allFaculties, userAssignedDeptIds, user, userDeptJurisdictions]);
 
   const visibleDepartments = useMemo(
     () => visibleFaculties.flatMap((f) => f.departments || []),
@@ -970,7 +979,7 @@ export default function AcademicStructurePage() {
     }
   };
 
-  if (role && !isAuthorized) {
+  if (sessionChecked && !isAuthorized) {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
@@ -978,7 +987,7 @@ export default function AcademicStructurePage() {
           <Header
             breadcrumbCategory="TIU Central Administration"
             breadcrumbPage="Access Denied"
-            activeViewLabel={activeRole}
+            activeViewLabel={activeViewLabel || activeRole}
           />
           <main className="flex-1 flex items-center justify-center p-8 pt-24">
             <div className="max-w-2xl w-full bg-white rounded-3xl shadow-xl border border-red-200 p-8 sm:p-10 text-center relative overflow-hidden">

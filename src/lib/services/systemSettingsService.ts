@@ -92,63 +92,63 @@ export const SYSTEM_PERMISSIONS: PermissionDefinition[] = [
   {
     key: 'can_manage_roles',
     label: 'Manage User Roles',
-    description: 'Access and manage user accounts, assign roles, and directory administration (/admin/roles)',
+    description: 'Access and manage user accounts, assign roles, and directory administration',
     category: 'admin_modules',
     route: '/admin/roles',
   },
   {
     key: 'can_manage_rates',
     label: 'Academic Rates',
-    description: 'Configure and modify hourly pay rates by academic title (/admin/rates)',
+    description: 'Configure and modify hourly pay rates by academic title',
     category: 'admin_modules',
     route: '/admin/rates',
   },
   {
     key: 'can_manage_structure',
     label: 'Academic Structure',
-    description: 'Configure faculties, departments, and course stages (/admin/structure)',
+    description: 'Configure faculties, departments, and course stages',
     category: 'admin_modules',
     route: '/admin/structure',
   },
   {
     key: 'can_manage_settings',
     label: 'System & Currency Settings',
-    description: 'Access global preferences, currency rates, and permission governance (/admin/settings)',
+    description: 'Access global preferences, currency rates, and permission governance',
     category: 'admin_modules',
     route: '/admin/settings',
   },
   {
     key: 'can_audit_logs',
     label: 'Audit Logs',
-    description: 'View chronological audit trails and administrative security actions (/admin/audit)',
+    description: 'View chronological audit trails and administrative security actions',
     category: 'admin_modules',
     route: '/admin/audit',
   },
   {
     key: 'can_batch_import',
     label: 'Batch Import Data',
-    description: 'Bulk import users, faculty records, and course catalogs from CSV (/admin/import)',
+    description: 'Bulk import users, faculty records, and course catalogs from CSV',
     category: 'admin_modules',
     route: '/admin/import',
   },
   {
     key: 'can_export_payroll',
     label: 'Reports & Analytics',
-    description: 'Access cross-department analytics, financial summaries, and reporting (/admin/reports)',
+    description: 'Access cross-department analytics, financial summaries, and reporting',
     category: 'admin_modules',
     route: '/admin/reports',
   },
   {
     key: 'can_view_finance',
     label: 'Payroll & Finance Portal',
-    description: 'Access central extra-hours payroll calculation & disbursal portal (/finance)',
+    description: 'Access central extra-hours payroll calculation & disbursal portal',
     category: 'admin_modules',
     route: '/finance',
   },
   {
     key: 'can_view_payment_archive',
     label: 'Payment Archive',
-    description: 'Access historical paid timesheets and payment archive records (/finance/archive)',
+    description: 'Access historical paid timesheets and payment archive records',
     category: 'admin_modules',
     route: '/finance/archive',
   },
@@ -193,7 +193,7 @@ export const SYSTEM_PERMISSIONS: PermissionDefinition[] = [
   {
     key: 'can_review_dean_requests',
     label: 'Dean Requests Review & Endorsement',
-    description: 'Review, endorse, or reject department extra hours submissions for governing faculty (/dean/requests)',
+    description: 'Review, endorse, or reject department extra hours submissions for governing faculty',
     category: 'operational',
     route: '/dean/requests',
   },
@@ -378,15 +378,20 @@ export function resolveEffectivePermissionForRoles(
     return false;
   }
 
-  // Aliases support for backward compatibility with exact synonyms only
+  // Aliases support for backward compatibility with exact synonyms only (canonical key always checked first)
   const aliases: Record<string, string[]> = {
     can_manage_roles: ['can_manage_roles', 'can_edit_roles'],
+    can_edit_roles: ['can_manage_roles', 'can_edit_roles'],
     can_manage_rates: ['can_manage_rates', 'can_edit_rates'],
+    can_edit_rates: ['can_manage_rates', 'can_edit_rates'],
     can_manage_structure: ['can_manage_structure'],
     can_manage_settings: ['can_manage_settings'],
     can_audit_logs: ['can_audit_logs', 'can_view_audit'],
+    can_view_audit: ['can_audit_logs', 'can_view_audit'],
     can_batch_import: ['can_batch_import', 'can_import_data'],
+    can_import_data: ['can_batch_import', 'can_import_data'],
     can_export_payroll: ['can_export_payroll', 'can_view_reports'],
+    can_view_reports: ['can_export_payroll', 'can_view_reports'],
     can_view_finance: ['can_view_finance'],
     can_view_payment_archive: ['can_view_payment_archive'],
     can_export_csv: ['can_export_csv'],
@@ -394,8 +399,11 @@ export function resolveEffectivePermissionForRoles(
     can_lock_cycles: ['can_lock_cycles'],
     can_view_currency_settings: ['can_view_currency_settings'],
     can_manage_currency: ['can_manage_currency', 'can_edit_exchange_rate'],
+    can_edit_exchange_rate: ['can_manage_currency', 'can_edit_exchange_rate'],
     can_view_all_departments: ['can_view_all_departments'],
     can_review_dean_requests: ['can_review_dean_requests', 'can_review_dean', 'dean_approvals'],
+    can_review_dean: ['can_review_dean_requests', 'can_review_dean', 'dean_approvals'],
+    dean_approvals: ['can_review_dean_requests', 'can_review_dean', 'dean_approvals'],
   };
 
   const keysToCheck = aliases[permissionKey] || [permissionKey];
@@ -555,7 +563,7 @@ export async function updateRolePermissions(
  * Universal Permission Check: Can this user view currency & exchange rates?
  */
 export function checkCanViewCurrency(
-  userRole?: string,
+  userRole?: string | string[] | null,
   customPerms?: Record<string, boolean> | null,
   isSuperAdmin?: boolean,
   rolePerms?: Record<string, Record<string, boolean>> | null
@@ -568,7 +576,7 @@ export function checkCanViewCurrency(
  * Universal Permission Check: Can this user edit/save system currency exchange rates?
  */
 export function checkCanEditCurrency(
-  userRole?: string,
+  userRole?: string | string[] | null,
   customPerms?: Record<string, boolean> | null,
   isSuperAdmin?: boolean,
   rolePerms?: Record<string, Record<string, boolean>> | null
@@ -581,7 +589,7 @@ export function checkCanEditCurrency(
  * Universal Permission Check: Can this user manage payroll cycle settings & lockout?
  */
 export function checkCanManageCycles(
-  userRole?: string,
+  userRole?: string | string[] | null,
   customPerms?: Record<string, boolean> | null,
   isSuperAdmin?: boolean,
   rolePerms?: Record<string, Record<string, boolean>> | null

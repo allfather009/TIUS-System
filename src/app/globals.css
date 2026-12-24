@@ -105,6 +105,12 @@
   transition: left 300ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+/* Global simulation banner clearance: 40px banner (h-10) + 64px fixed header (h-16) + 24px breathing room */
+[data-simulating="true"] .portal-content-offset > main.pt-20,
+[data-simulating="true"] .portal-content-offset > main.pt-24 {
+  padding-top: 8rem !important;
+}
+
 /* Material Symbols Outlined Icon helper */
 .material-symbols-outlined {
   font-family: 'Material Symbols Outlined';

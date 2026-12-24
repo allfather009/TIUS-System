@@ -29,16 +29,15 @@ import {
 
 import { useSession } from '@/lib/context/SessionContext';
 import { useSidebar } from '@/lib/context/SidebarContext';
-import { checkCanViewCurrency, checkCanManageCycles, getSystemSettings, updateSystemSettings } from '@/lib/services/systemSettingsService';
+import { getSystemSettings } from '@/lib/services/systemSettingsService';
 import { getPayrollSettings, updatePayrollSettings } from '@/lib/services/payrollSettingsService';
 import { CurrencySettingsModal } from '@/components/payroll/CurrencySettingsModal';
 import { CycleSettingsModal } from '@/components/payroll/CycleSettingsModal';
 import { PayrollReportModal } from '@/components/payroll/PayrollReportModal';
-import { getPayrollDisbursalSummary, exportPayrollToCSV } from '@/lib/services/payrollService';
+import { getPayrollDisbursalSummary } from '@/lib/services/payrollService';
 import { PayrollSettings, SystemSettings, UserRole } from '@/types/database';
 import { getEffectiveRoles, isDeanUser, isHodUser } from '@/lib/utils/roles';
 import { PayrollDisbursalSummary } from '@/types/payroll';
-import { createClient } from '@/lib/supabase/client';
 
 interface SidebarProps {
   activeItem?: 'teacher' | 'hod' | 'hod-requests' | 'hod-workload' | 'coordinator' | 'superadmin' | 'roles' | 'payroll' | 'payment-archive' | 'departments' | 'reports' | 'settings' | 'rates' | 'structure' | 'audit-logs' | 'import' | '';
@@ -140,15 +139,20 @@ export function Sidebar({
   const canManageSettings = isSuperAdmin || (session.hasPermission?.('can_manage_settings') ?? false);
   const canBatchImport = isSuperAdmin || (session.hasPermission?.('can_batch_import') ?? false);
   const canViewCurrency = isSuperAdmin || (session.hasPermission?.('can_view_currency_settings') ?? false);
+  const canEditCurrency = isSuperAdmin || (session.hasPermission?.('can_manage_currency') ?? false);
   const canManageCycles = isSuperAdmin || (session.hasPermission?.('can_lock_cycles') ?? false);
   const canViewFinance = isSuperAdmin || (session.hasPermission?.('can_view_finance') ?? false);
   const canViewPaymentArchive = isSuperAdmin || (session.hasPermission?.('can_view_payment_archive') ?? false);
   const canExportCSV = isSuperAdmin || (session.hasPermission?.('can_export_csv') ?? false);
   const canGenerateReport = isSuperAdmin || (session.hasPermission?.('can_generate_payroll_report') ?? false);
+  const canViewAllDepartments = isSuperAdmin || (session.hasPermission?.('can_view_all_departments') ?? false);
+  const canReviewDeanRequests = isSuperAdmin || (session.hasPermission?.('can_review_dean_requests') ?? false);
 
   // Native modal management inside Sidebar so operational modals never redirect away from current user dashboard
   const [internalCurrencyOpen, setInternalCurrencyOpen] = useState(false);
+  const [baseCurrency, setBaseCurrency] = useState<'USD' | 'IQD'>('IQD');
   const [exchangeRate, setExchangeRate] = useState<number>(150000);
+  const [iqdRoundingStep, setIqdRoundingStep] = useState<number>(250);
 
   const [internalCycleOpen, setInternalCycleOpen] = useState(false);
   const [payrollSettings, setPayrollSettings] = useState<PayrollSettings | null>(null);
@@ -166,8 +170,14 @@ export function Sidebar({
           getPayrollSettings(),
         ]);
         if (mounted) {
-          if (sys) setSysSettings(sys);
-          if (sys?.exchange_rate) setExchangeRate(sys.exchange_rate);
+          if (sys) {
+            setSysSettings(sys);
+            if (sys.base_currency === 'USD' || sys.base_currency === 'IQD') {
+              setBaseCurrency(sys.base_currency);
+            }
+            if (sys.exchange_rate) setExchangeRate(sys.exchange_rate);
+            if (sys.iqd_cash_rounding_step) setIqdRoundingStep(sys.iqd_cash_rounding_step);
+          }
           if (pay) setPayrollSettings(pay);
         }
       } catch {}
@@ -185,10 +195,25 @@ export function Sidebar({
       return;
     }
     try {
-      const sys = await getSystemSettings();
-      if (sys?.exchange_rate) setExchangeRate(sys.exchange_rate);
-    } catch {}
-    setInternalCurrencyOpen(true);
+      const res = await fetch('/api/currency-settings', { cache: 'no-store' });
+      if (!res.ok) {
+        console.warn('Currency settings access denied or failed:', res.status);
+        return;
+      }
+      const json = await res.json();
+      if (json?.success && json?.data) {
+        if (json.data.base_currency === 'USD' || json.data.base_currency === 'IQD') {
+          setBaseCurrency(json.data.base_currency);
+        }
+        if (json.data.exchange_rate) setExchangeRate(Number(json.data.exchange_rate));
+        if (json.data.iqd_cash_rounding_step) {
+          setIqdRoundingStep(Number(json.data.iqd_cash_rounding_step));
+        }
+      }
+      setInternalCurrencyOpen(true);
+    } catch (err) {
+      console.error('Failed to fetch currency settings:', err);
+    }
   };
 
   const handleCycleClick = async () => {
@@ -211,8 +236,22 @@ export function Sidebar({
       return;
     }
     try {
-      const sum = await getPayrollDisbursalSummary({ status: 'APPROVED' });
-      exportPayrollToCSV(sum.departments);
+      const res = await fetch('/api/finance/export?status=APPROVED&month=active', {
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        console.error('Failed to export CSV from sidebar (HTTP ' + res.status + ')');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', 'TIU_Payroll_Cash_Disbursal.csv');
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
     } catch (err) {
       console.error('Failed to export CSV from sidebar:', err);
     }
@@ -225,7 +264,17 @@ export function Sidebar({
       return;
     }
     try {
-      const sum = await getPayrollDisbursalSummary({ status: 'APPROVED' });
+      const [sum, sys] = await Promise.all([
+        getPayrollDisbursalSummary({ status: 'APPROVED', forReport: true }),
+        getSystemSettings(),
+      ]);
+      if (sys) {
+        if (sys.base_currency === 'USD' || sys.base_currency === 'IQD') {
+          setBaseCurrency(sys.base_currency);
+        }
+        if (sys.exchange_rate) setExchangeRate(sys.exchange_rate);
+        if (sys.iqd_cash_rounding_step) setIqdRoundingStep(sys.iqd_cash_rounding_step);
+      }
       setReportSummary(sum);
       setInternalReportOpen(true);
     } catch (err) {
@@ -234,9 +283,21 @@ export function Sidebar({
   };
 
   const handleSaveCurrency = async (newRate: number) => {
-    setExchangeRate(newRate);
     try {
-      await updateSystemSettings({ exchange_rate: newRate });
+      const res = await fetch('/api/currency-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exchange_rate: newRate }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setExchangeRate(newRate);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('tius_currency_settings_updated'));
+        }
+      } else {
+        console.error('Failed to update exchange rate:', json?.error || res.status);
+      }
     } catch (err) {
       console.error('Failed to update exchange rate:', err);
     }
@@ -274,7 +335,7 @@ export function Sidebar({
     mainPortals = [];
   } else if (userHasDeanRole || userHasHodRole) {
     mainPortals = [
-      ...(userHasDeanRole
+      ...(userHasDeanRole && canReviewDeanRequests
         ? [
             {
               key: 'dean-approvals',
@@ -341,16 +402,18 @@ export function Sidebar({
       },
     ];
   } else if (userHasItAdminRole || currentRole === 'IT_ADMIN') {
-    mainPortals = [
-      {
-        key: 'roles',
-        label: 'IT Admin',
-        href: '/admin/roles',
-        icon: Users,
-        active: singleActiveKey === 'superadmin' || singleActiveKey === 'roles',
-        badge: 'IT',
-      },
-    ];
+    mainPortals = canManageRoles
+      ? [
+          {
+            key: 'roles',
+            label: 'IT Admin',
+            href: '/admin/roles',
+            icon: Users,
+            active: singleActiveKey === 'superadmin' || singleActiveKey === 'roles',
+            badge: 'IT',
+          },
+        ]
+      : [];
   } else if (userHasCoordinatorRole || currentRole === 'COORDINATOR') {
     mainPortals = [
       {
@@ -367,7 +430,7 @@ export function Sidebar({
         icon: GraduationCap,
         active: singleActiveKey === 'teacher',
       },
-      ...(isActingCoverageActive
+      ...(canReviewDeanRequests && isActingCoverageActive
         ? [
             {
               key: 'dean-approvals',
@@ -486,8 +549,13 @@ export function Sidebar({
     });
   }
 
+  const showDeanApprovalsInManagement =
+    canReviewDeanRequests &&
+    !mainPortals.some((p) => p.key === 'dean-approvals') &&
+    (!(userHasCoordinatorRole && !userHasDeanRole && !canViewAllDepartments) || isActingCoverageActive);
+
   const managementSystem = [
-    ...(canManageRoles && !userHasSuperAdminRole && !userHasItAdminRole
+    ...(canManageRoles && !mainPortals.some((p) => p.key === 'roles' || p.key === 'superadmin')
       ? [
           {
             key: 'roles',
@@ -542,7 +610,7 @@ export function Sidebar({
           },
         ]
       : []),
-    ...((isSuperAdminUser || userHasSuperAdminRole || userHasItAdminRole) && !mainPortals.some((p) => p.key === 'dean-approvals')
+    ...(showDeanApprovalsInManagement
       ? [
           {
             key: 'dean-approvals',
@@ -988,7 +1056,7 @@ export function Sidebar({
         onClose={() => setInternalCurrencyOpen(false)}
         exchangeRate={exchangeRate}
         onSave={handleSaveCurrency}
-        financeCanEditExchange={session.hasPermission?.('can_manage_currency') ?? false}
+        financeCanEditExchange={canEditCurrency}
       />
 
       {payrollSettings && (
@@ -1000,13 +1068,17 @@ export function Sidebar({
         />
       )}
 
-      {reportSummary && (
+      {reportSummary && canGenerateReport && (
         <PayrollReportModal
           summary={reportSummary}
           isOpen={internalReportOpen}
           onClose={() => setInternalReportOpen(false)}
-          onExportCSV={() => exportPayrollToCSV(reportSummary.departments)}
+          onExportCSV={canExportCSV ? handleExportCSVClick : undefined}
+          canExportCSV={canExportCSV}
+          currency={baseCurrency}
           exchangeRate={exchangeRate}
+          roundingStep={iqdRoundingStep}
+          isCycleLocked={payrollSettings?.is_locked}
         />
       )}
     </>

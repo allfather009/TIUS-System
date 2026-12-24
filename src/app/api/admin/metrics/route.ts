@@ -20,12 +20,8 @@ export async function GET(req: NextRequest) {
 
     const { session } = auth;
     const isAuthorized =
-      session.user.roles.some((r) =>
-        ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(r)
-      ) ||
       hasEffectivePermission(session, 'can_export_payroll') ||
-      hasEffectivePermission(session, 'can_manage_roles') ||
-      hasEffectivePermission(session, 'can_view_all_departments');
+      hasEffectivePermission(session, 'can_manage_roles');
 
     if (!isAuthorized) {
       return NextResponse.json(

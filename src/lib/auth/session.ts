@@ -34,16 +34,34 @@ export interface VerifiedServerSession {
     email: string;
     role: UserRole; // DB-derived canonical primary role
     roles: UserRole[]; // DB-derived getEffectiveRoles(...)
+    academic_title?: string | null;
+    staff_id?: string | null;
+    avatar_url?: string | null;
+    departmentName?: string;
     department_id: string | null;
     managed_department_ids: string[]; // users.managed_department_ids ∪ department_heads ∪ departments.hod_id
     managed_faculty_id: string | null; // users.managed_faculty_id ?? faculties.dean_user_id
+    department_ids?: string[];
+    departments?: string[];
     custom_permissions: Record<string, boolean>;
     is_active: boolean;
   };
   realUser: {
     id: string;
+    name?: string;
+    email?: string;
     role: UserRole;
     roles: UserRole[];
+    academic_title?: string | null;
+    staff_id?: string | null;
+    avatar_url?: string | null;
+    departmentName?: string;
+    department_id?: string | null;
+    managed_department_ids?: string[];
+    managed_faculty_id?: string | null;
+    department_ids?: string[];
+    departments?: string[];
+    custom_permissions?: Record<string, boolean>;
     is_active: boolean;
   };
   isSimulated: boolean;
@@ -165,9 +183,15 @@ interface DbUserBundle {
   email: string;
   role: UserRole;
   roles: UserRole[];
+  academic_title: string | null;
+  staff_id: string | null;
+  avatar_url: string | null;
+  departmentName: string;
   department_id: string | null;
   managed_department_ids: string[];
   managed_faculty_id: string | null;
+  department_ids: string[];
+  departments: string[];
   custom_permissions: Record<string, boolean>;
   is_active: boolean;
 }
@@ -180,7 +204,7 @@ async function loadUserBundleFromDb(
     admin
       .from('users')
       .select(
-        'id, name, email, role, roles, department_id, managed_department_ids, managed_faculty_id, custom_permissions, is_active'
+        'id, name, email, role, roles, academic_title, staff_id, avatar_url, department_id, managed_department_ids, managed_faculty_id, department_ids, departments, custom_permissions, is_active, department:departments(name)'
       )
       .eq('id', userId)
       .maybeSingle(),
@@ -199,11 +223,17 @@ async function loadUserBundleFromDb(
     email?: string | null;
     role?: string | null;
     roles?: string[] | null;
+    academic_title?: string | null;
+    staff_id?: string | null;
+    avatar_url?: string | null;
     department_id?: string | null;
     managed_department_ids?: string[] | null;
     managed_faculty_id?: string | null;
+    department_ids?: string[] | null;
+    departments?: string[] | null;
     custom_permissions?: unknown;
     is_active?: boolean | null;
+    department?: { name?: string | null } | Array<{ name?: string | null }> | null;
   };
 
   const managedDeptIds = Array.from(
@@ -241,15 +271,23 @@ async function loadUserBundleFromDb(
       ? (row.custom_permissions as Record<string, boolean>)
       : {};
 
+  const deptRel = Array.isArray(row.department) ? row.department[0] : row.department;
+
   return {
     id: String(row.id),
     name: String(row.name || row.email || 'User'),
     email: String(row.email || ''),
     role: canonicalRole,
     roles: effectiveRoles.length > 0 ? effectiveRoles : [canonicalRole],
+    academic_title: row.academic_title || null,
+    staff_id: row.staff_id || null,
+    avatar_url: row.avatar_url || null,
+    departmentName: String(deptRel?.name || ''),
     department_id: row.department_id || null,
     managed_department_ids: managedDeptIds,
     managed_faculty_id: managedFacultyId,
+    department_ids: Array.isArray(row.department_ids) ? row.department_ids : [],
+    departments: Array.isArray(row.departments) ? row.departments : [],
     custom_permissions: customPerms,
     is_active: row.is_active !== false,
   };
@@ -439,9 +477,15 @@ export async function resolveServerSession(
         email: realBundle.email,
         role: roleEnum,
         roles: [roleEnum],
+        academic_title: null,
+        staff_id: realBundle.staff_id,
+        avatar_url: realBundle.avatar_url,
+        departmentName: '',
         department_id: null,
         managed_department_ids: [],
         managed_faculty_id: null,
+        department_ids: [],
+        departments: [],
         custom_permissions: {},
         is_active: true,
       };
@@ -457,12 +501,7 @@ export async function resolveServerSession(
       ok: true,
       session: {
         user: effectiveUser,
-        realUser: {
-          id: realBundle.id,
-          role: realBundle.role,
-          roles: realBundle.roles,
-          is_active: realBundle.is_active,
-        },
+        realUser: { ...realBundle },
         isSimulated: true,
         rolePermissions,
       },
@@ -473,12 +512,7 @@ export async function resolveServerSession(
     ok: true,
     session: {
       user: realBundle,
-      realUser: {
-        id: realBundle.id,
-        role: realBundle.role,
-        roles: realBundle.roles,
-        is_active: realBundle.is_active,
-      },
+      realUser: { ...realBundle },
       isSimulated: false,
       rolePermissions,
     },
@@ -521,9 +555,6 @@ export function getAuthorizedScope(session: VerifiedServerSession): AuthorizedSc
   const isSuperAdmin = roles.includes('SUPER_ADMIN');
   const isGlobal =
     isSuperAdmin ||
-    roles.includes('COORDINATOR') ||
-    roles.includes('IT_ADMIN') ||
-    roles.includes('ACCOUNTANT') ||
     hasEffectivePermission(session, 'can_view_all_departments');
 
   return {

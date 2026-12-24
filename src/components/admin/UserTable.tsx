@@ -1,21 +1,22 @@
 'use client';
 
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useRef } from 'react';
 import { UniversityUser, Department, UserRole } from '@/types/database';
 import {
   Search,
-  FileSpreadsheet,
-  Download,
-  RotateCw,
   Edit2,
-  ChevronDown,
   X,
   Eye,
-  Shield,
   Trash2,
   AlertCircle,
+  AlertTriangle,
   MoreVertical,
   Building2,
+  UserX,
+  UserCheck,
+  Shield,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -32,7 +33,10 @@ import { getEffectiveRoles, hasAnyRole, hasRole } from '@/lib/utils/roles';
 interface UserTableProps {
   users: UniversityUser[];
   departments: Department[];
+  activeAcademicTitles?: string[];
+  loading?: boolean;
   onEditUser?: (user: UniversityUser) => void;
+  onToggleActiveUser?: (user: UniversityUser) => void;
   onDeleteUser?: (user: UniversityUser) => void;
   onRefresh?: () => void;
   isReadOnly?: boolean;
@@ -53,9 +57,11 @@ const STANDARD_ACADEMIC_TITLES = [
 export function UserTable({
   users,
   departments,
+  activeAcademicTitles,
+  loading = false,
   onEditUser,
+  onToggleActiveUser,
   onDeleteUser,
-  onRefresh,
   isReadOnly = false,
   title,
   mode: explicitMode,
@@ -70,93 +76,108 @@ export function UserTable({
   const [selectedStatus, setSelectedStatus] = useState<string>('ACTIVE');
   const [userToDelete, setUserToDelete] = useState<UniversityUser | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
-  const pageSize = 8;
+  const pageSize = 20;
+  const tableCardRef = useRef<HTMLDivElement>(null);
   const session = useSession();
 
-  // Filter out myself (logged in user) and Super Admins from the faculty & staff directory table
-  const directoryUsers = useMemo(() => {
-    return users.filter((u) => {
-      // Do not show Super Admin in the faculty & staff directory table
-      if (u.role === 'SUPER_ADMIN' || u.email?.toLowerCase() === 'barez.hassan@tiu.edu.iq') return false;
-      if (!isReadOnly) {
-        // In admin governance mode, don't show myself
-        if (session.user?.id && u.id === session.user.id) return false;
-        if (session.user?.email && u.email?.toLowerCase() === session.user.email.toLowerCase()) return false;
+  // Normalized set of active academic rate titles for title-hygiene checks
+  const activeTitlesSet = useMemo(() => {
+    if (!activeAcademicTitles || activeAcademicTitles.length === 0) return null;
+    return new Set(activeAcademicTitles.map((t) => t.trim().toLowerCase()));
+  }, [activeAcademicTitles]);
+
+  const isCurrentLoggedOrSimulatedUser = useCallback(
+    (u: UniversityUser): boolean => {
+      if (session.user?.id && u.id === session.user.id) return true;
+      if (session.user?.email && u.email?.toLowerCase() === session.user.email.toLowerCase()) {
+        return true;
       }
-      return true;
-    });
-  }, [users, session.user, isReadOnly]);
+      return false;
+    },
+    [session.user]
+  );
 
-  // Filtered users
-  const filteredUsers = useMemo(() => {
+  // Exclude root SUPER_ADMIN accounts from the staff directory & filter pills while keeping
+  // all manageable university staff visible (including the currently logged-in or simulated non-Super-Admin user).
+  const directoryUsers = useMemo(() => {
+    return users.filter(
+      (u) => !hasRole(u, 'SUPER_ADMIN') && u.email?.toLowerCase() !== 'barez.hassan@tiu.edu.iq'
+    );
+  }, [users]);
+
+  // Base scope BEFORE role quick-filter & search so role pill counts reconcile directly
+  // against the active Status (Active / Inactive / All) + Faculty/Unit filter.
+  const baseScopedUsers = useMemo(() => {
     return directoryUsers.filter((u) => {
-      // Search
-      const searchLower = search.toLowerCase();
-      const matchesSearch =
-        !search ||
-        u.name.toLowerCase().includes(searchLower) ||
-        u.email.toLowerCase().includes(searchLower) ||
-        (u.staff_id && u.staff_id.toLowerCase().includes(searchLower)) ||
-        (u.academic_title && u.academic_title.toLowerCase().includes(searchLower)) ||
-        (u.department?.name && u.department.name.toLowerCase().includes(searchLower));
-
-      // Role
-      const matchesRole =
-        selectedRoleFilter === 'ALL' || hasRole(u, selectedRoleFilter as UserRole);
-
       if (mode === 'hod') {
-        // Academic Title
         const uTitle = (u.academic_title || (u as any).academicTitle || '').trim().toLowerCase();
         const matchesTitle =
           selectedTitle === 'ALL' || uTitle === selectedTitle.trim().toLowerCase();
 
-        // Contract Type (Full-Time vs Part-Time)
-        const emp = (u.employment_type || (u as any).contract_type || (u as any).contractType || '').toUpperCase();
+        const emp = (
+          u.employment_type ||
+          (u as any).contract_type ||
+          (u as any).contractType ||
+          ''
+        ).toUpperCase();
         const isPartTime = emp.includes('PART') || emp === 'PT';
         const matchesContract =
           selectedContract === 'ALL' ||
           (selectedContract === 'FULL_TIME' && !isPartTime) ||
           (selectedContract === 'PART_TIME' && isPartTime);
 
-        return matchesSearch && matchesRole && matchesTitle && matchesContract;
+        return matchesTitle && matchesContract;
       }
 
-      // Department (Admin mode)
+      // Admin mode: Department + Status scope
       const matchesDept =
         selectedDept === 'ALL' ||
         u.department_id === selectedDept ||
-        (Array.isArray(u.department_ids) && u.department_ids.includes(selectedDept));
+        (Array.isArray(u.department_ids) && u.department_ids.includes(selectedDept)) ||
+        (Array.isArray(u.managed_department_ids) &&
+          u.managed_department_ids.includes(selectedDept));
 
-      // Status (Admin mode)
       const matchesStatus =
-        selectedStatus === 'ALL' || (selectedStatus === 'ACTIVE' && u.is_active !== false);
+        selectedStatus === 'ALL' ||
+        (selectedStatus === 'ACTIVE' && u.is_active !== false) ||
+        (selectedStatus === 'INACTIVE' && u.is_active === false);
 
-      return matchesSearch && matchesDept && matchesRole && matchesStatus;
+      return matchesDept && matchesStatus;
     });
-  }, [
-    directoryUsers,
-    search,
-    selectedRoleFilter,
-    mode,
-    selectedTitle,
-    selectedContract,
-    selectedDept,
-    selectedStatus,
-  ]);
+  }, [directoryUsers, mode, selectedTitle, selectedContract, selectedDept, selectedStatus]);
 
-  // Counts for role quick filters
+  // Reconciled role quick-filter counts derived directly from baseScopedUsers
   const counts = useMemo(() => {
     return {
-      all: directoryUsers.length,
-      coordinators: directoryUsers.filter((u) => hasRole(u, 'COORDINATOR')).length,
-      hods: directoryUsers.filter((u) => hasRole(u, 'HOD')).length,
-      deans: directoryUsers.filter((u) => hasRole(u, 'DEAN')).length,
-      viceDeans: directoryUsers.filter((u) => hasRole(u, 'VICE_DEAN')).length,
-      teachers: directoryUsers.filter((u) => hasRole(u, 'TEACHER')).length,
-      itAdmins: directoryUsers.filter((u) => hasRole(u, 'IT_ADMIN')).length,
-      accountants: directoryUsers.filter((u) => hasRole(u, 'ACCOUNTANT')).length,
+      all: baseScopedUsers.length,
+      coordinators: baseScopedUsers.filter((u) => hasRole(u, 'COORDINATOR')).length,
+      deans: baseScopedUsers.filter((u) => hasRole(u, 'DEAN')).length,
+      viceDeans: baseScopedUsers.filter((u) => hasRole(u, 'VICE_DEAN')).length,
+      hods: baseScopedUsers.filter((u) => hasRole(u, 'HOD')).length,
+      teachers: baseScopedUsers.filter((u) => hasRole(u, 'TEACHER')).length,
+      itAdmins: baseScopedUsers.filter((u) => hasRole(u, 'IT_ADMIN')).length,
+      accountants: baseScopedUsers.filter((u) => hasRole(u, 'ACCOUNTANT')).length,
     };
-  }, [directoryUsers]);
+  }, [baseScopedUsers]);
+
+  // Filtered users (Role pill + Search applied on top of baseScopedUsers)
+  const filteredUsers = useMemo(() => {
+    const searchLower = search.toLowerCase().trim();
+    return baseScopedUsers.filter((u) => {
+      const matchesRole =
+        selectedRoleFilter === 'ALL' || hasRole(u, selectedRoleFilter as UserRole);
+      if (!matchesRole) return false;
+
+      if (!searchLower) return true;
+      return (
+        u.name.toLowerCase().includes(searchLower) ||
+        u.email.toLowerCase().includes(searchLower) ||
+        (u.staff_id && u.staff_id.toLowerCase().includes(searchLower)) ||
+        (u.academic_title && u.academic_title.toLowerCase().includes(searchLower)) ||
+        (u.department?.name && u.department.name.toLowerCase().includes(searchLower))
+      );
+    });
+  }, [baseScopedUsers, selectedRoleFilter, search]);
 
   // Department lookup for consistent display & sorting
   const deptNameById = useMemo(
@@ -254,7 +275,6 @@ export function UserTable({
   // Pagination (runs AFTER filtering and sorting)
   const totalPages = Math.ceil(sortedUsers.length / pageSize) || 1;
 
-  // Reset currentPage to 1 whenever search or filter options change
   React.useEffect(() => {
     setCurrentPage(1);
   }, [search, selectedDept, selectedRoleFilter, selectedStatus, selectedTitle, selectedContract]);
@@ -263,6 +283,13 @@ export function UserTable({
     const start = (currentPage - 1) * pageSize;
     return sortedUsers.slice(start, start + pageSize);
   }, [sortedUsers, currentPage, pageSize]);
+
+  const handlePageChange = useCallback((nextPage: number) => {
+    setCurrentPage(nextPage);
+    if (tableCardRef.current) {
+      tableCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
 
   // Windowed pagination items with smart ellipsis
   const paginationItems = useMemo(() => {
@@ -273,21 +300,14 @@ export function UserTable({
     const items: (number | string)[] = [];
 
     if (currentPage <= 3) {
-      // Near beginning: 1, 2, 3, 4, '...', totalPages
-      for (let i = 1; i <= 4; i++) {
-        items.push(i);
-      }
+      for (let i = 1; i <= 4; i++) items.push(i);
       items.push('...');
       items.push(totalPages);
     } else if (currentPage >= totalPages - 2) {
-      // Near end: 1, '...', totalPages - 3, totalPages - 2, totalPages - 1, totalPages
       items.push(1);
       items.push('...');
-      for (let i = totalPages - 3; i <= totalPages; i++) {
-        items.push(i);
-      }
+      for (let i = totalPages - 3; i <= totalPages; i++) items.push(i);
     } else {
-      // In middle: 1, '...', currentPage - 1, currentPage, currentPage + 1, '...', totalPages
       items.push(1);
       items.push('...');
       items.push(currentPage - 1);
@@ -307,69 +327,68 @@ export function UserTable({
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   };
 
+  // Formal institutional role badges (zero neon purple, indigo, or fuchsia)
   const getRoleBadge = (role: UserRole) => {
     switch (role) {
       case 'SUPER_ADMIN':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-slate-600" />
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#800020]/10 text-[#800020] border border-[#800020]/20">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#800020]" />
             Super Admin
-          </span>
-        );
-      case 'IT_ADMIN':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
-            IT Support
-          </span>
-        );
-      case 'COORDINATOR':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/70">
-            <span className="w-1.5 h-1.5 rounded-full bg-indigo-600" />
-            Coordinator
           </span>
         );
       case 'DEAN':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-purple-50 text-purple-700 border border-purple-200/70">
-            <span className="w-1.5 h-1.5 rounded-full bg-purple-600" />
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#800020]/10 text-[#800020] border border-[#800020]/20">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#800020]" />
             Dean
           </span>
         );
       case 'VICE_DEAN':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-fuchsia-50 text-fuchsia-700 border border-fuchsia-200/70">
-            <span className="w-1.5 h-1.5 rounded-full bg-fuchsia-600" />
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-800 border border-sky-200/80">
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-600" />
             Vice Dean
+          </span>
+        );
+      case 'COORDINATOR':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-stone-100 text-stone-800 border border-stone-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-stone-600" />
+            Coordinator
           </span>
         );
       case 'HOD':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-semibold tracking-wide bg-amber-50/80 text-amber-800 border border-amber-200/80">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200/80">
             <Building2 className="w-3 h-3 text-amber-700 shrink-0" />
             Head of Department
           </span>
         );
       case 'ACCOUNTANT':
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-            Finance / Accountant
+            Finance
+          </span>
+        );
+      case 'IT_ADMIN':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
+            IT Support
           </span>
         );
       case 'TEACHER':
       default:
         return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-50 text-slate-600 border border-slate-200">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-50 text-slate-600 border border-slate-200">
             <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
             Teacher
           </span>
         );
     }
   };
-
-
 
   const deptFilterOptions: CustomSelectOption[] = useMemo(() => {
     return [
@@ -416,11 +435,21 @@ export function UserTable({
 
   const contractFilterOptions: CustomSelectOption[] = useMemo(() => {
     const ftCount = directoryUsers.filter((u) => {
-      const emp = (u.employment_type || (u as any).contract_type || (u as any).contractType || '').toUpperCase();
+      const emp = (
+        u.employment_type ||
+        (u as any).contract_type ||
+        (u as any).contractType ||
+        ''
+      ).toUpperCase();
       return !emp.includes('PART') && emp !== 'PT';
     }).length;
     const ptCount = directoryUsers.filter((u) => {
-      const emp = (u.employment_type || (u as any).contract_type || (u as any).contractType || '').toUpperCase();
+      const emp = (
+        u.employment_type ||
+        (u as any).contract_type ||
+        (u as any).contractType ||
+        ''
+      ).toUpperCase();
       return emp.includes('PART') || emp === 'PT';
     }).length;
 
@@ -433,13 +462,27 @@ export function UserTable({
 
   const statusFilterOptions: CustomSelectOption[] = [
     { value: 'ACTIVE', label: 'Active Staff' },
+    { value: 'INACTIVE', label: 'Inactive Staff' },
     { value: 'ALL', label: 'All Records' },
   ];
+
+  // Unified TIU Burgundy active pill helper
+  const getQuickPillClass = (isActive: boolean) =>
+    `px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer tabular-nums ${
+      isActive
+        ? 'bg-[#800020] text-white shadow-2xs'
+        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+    }`;
+
+  // Effective caller is Super Admin only when not simulating a non-Super-Admin role
+  const callerIsActiveSuperAdmin =
+    Boolean(session.isSuperAdmin) && !session.isSimulating;
+  const canRealSuperAdminSimulate = session.realUser?.role === 'SUPER_ADMIN';
 
   return (
     <div className="space-y-4">
       {/* Search & Filtration Bar */}
-      <div className="p-4 rounded-2xl bg-white shadow-xs border border-slate-100 space-y-3">
+      <div className="p-4 rounded-2xl bg-white shadow-xs border border-slate-200/80 space-y-3">
         <div className="flex flex-col md:flex-row items-center gap-3">
           {/* Search Input */}
           <div className="relative flex-1 w-full">
@@ -452,12 +495,14 @@ export function UserTable({
                 setCurrentPage(1);
               }}
               placeholder="Search faculty name, staff ID, or academic email..."
-              className="w-full h-10 pl-9 pr-9 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#721c3b]/30 focus:bg-white transition-all"
+              className="w-full h-10 pl-9 pr-9 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#800020]/20 focus:border-[#800020] focus:bg-white transition-all"
             />
             {search && (
               <button
+                type="button"
                 onClick={() => setSearch('')}
-                className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
+                className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                aria-label="Clear search"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -523,125 +568,109 @@ export function UserTable({
           </div>
         </div>
 
-        {/* Quick Role Filter Pills */}
-        <div className="flex items-center gap-2 pt-2 border-t border-slate-50 overflow-x-auto text-xs pb-1">
+        {/* Quick Role Filter Pills — Unified TIU Burgundy Active Style */}
+        <div className="flex items-center gap-2 pt-2 border-t border-slate-100 overflow-x-auto text-xs pb-1">
           <span className="text-slate-400 font-bold uppercase text-[10px] tracking-wider shrink-0 mr-1">
             Quick Filters:
           </span>
+
           <button
+            type="button"
             onClick={() => {
               setSelectedRoleFilter('ALL');
               setCurrentPage(1);
             }}
-            className={`px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer ${
-              selectedRoleFilter === 'ALL'
-                ? 'bg-[#540225] text-white shadow-2xs'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
+            className={getQuickPillClass(selectedRoleFilter === 'ALL')}
           >
             All Roles ({counts.all})
           </button>
+
           {(counts.coordinators > 0 || !isReadOnly) && (
             <button
+              type="button"
               onClick={() => {
                 setSelectedRoleFilter('COORDINATOR');
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer ${
-                selectedRoleFilter === 'COORDINATOR'
-                  ? 'bg-indigo-600 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={getQuickPillClass(selectedRoleFilter === 'COORDINATOR')}
             >
               Coordinators ({counts.coordinators})
             </button>
           )}
+
           {(counts.deans > 0 || !isReadOnly) && (
             <button
+              type="button"
               onClick={() => {
                 setSelectedRoleFilter('DEAN');
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer ${
-                selectedRoleFilter === 'DEAN'
-                  ? 'bg-purple-600 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={getQuickPillClass(selectedRoleFilter === 'DEAN')}
             >
               Deans ({counts.deans})
             </button>
           )}
+
           {(counts.viceDeans > 0 || !isReadOnly) && (
             <button
+              type="button"
               onClick={() => {
                 setSelectedRoleFilter('VICE_DEAN');
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer ${
-                selectedRoleFilter === 'VICE_DEAN'
-                  ? 'bg-fuchsia-600 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={getQuickPillClass(selectedRoleFilter === 'VICE_DEAN')}
             >
               Vice Deans ({counts.viceDeans})
             </button>
           )}
+
           {(counts.hods > 0 || !isReadOnly) && (
             <button
+              type="button"
               onClick={() => {
                 setSelectedRoleFilter('HOD');
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer ${
-                selectedRoleFilter === 'HOD'
-                  ? 'bg-blue-600 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={getQuickPillClass(selectedRoleFilter === 'HOD')}
             >
               HoDs ({counts.hods})
             </button>
           )}
+
           {(counts.teachers > 0 || !isReadOnly) && (
             <button
+              type="button"
               onClick={() => {
                 setSelectedRoleFilter('TEACHER');
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer ${
-                selectedRoleFilter === 'TEACHER'
-                  ? 'bg-slate-700 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={getQuickPillClass(selectedRoleFilter === 'TEACHER')}
             >
               Teachers ({counts.teachers})
             </button>
           )}
+
           {(counts.itAdmins > 0 || !isReadOnly) && (
             <button
+              type="button"
               onClick={() => {
                 setSelectedRoleFilter('IT_ADMIN');
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer ${
-                selectedRoleFilter === 'IT_ADMIN'
-                  ? 'bg-cyan-700 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={getQuickPillClass(selectedRoleFilter === 'IT_ADMIN')}
             >
               IT Support ({counts.itAdmins})
             </button>
           )}
+
           {(counts.accountants > 0 || !isReadOnly) && (
             <button
+              type="button"
               onClick={() => {
                 setSelectedRoleFilter('ACCOUNTANT');
                 setCurrentPage(1);
               }}
-              className={`px-3 py-1 rounded-full font-semibold transition-all shrink-0 cursor-pointer ${
-                selectedRoleFilter === 'ACCOUNTANT'
-                  ? 'bg-amber-600 text-white shadow-2xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={getQuickPillClass(selectedRoleFilter === 'ACCOUNTANT')}
             >
               Accountants ({counts.accountants})
             </button>
@@ -650,13 +679,19 @@ export function UserTable({
       </div>
 
       {/* Directory Table Container */}
-      <div className="bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden">
+      <div
+        ref={tableCardRef}
+        className="bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden scroll-mt-32"
+      >
         {/* Table Top Bar */}
         <div className="p-4 px-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <h3 className="font-headline font-bold text-base text-[#0b1c30]">
               {title || 'Faculty & Staff Directory'}
             </h3>
+            <span className="text-[11px] font-mono font-semibold text-slate-500 bg-slate-100 border border-slate-200/80 px-2 py-0.5 rounded-full tabular-nums">
+              {sortedUsers.length} {sortedUsers.length === 1 ? 'member' : 'staff'}
+            </span>
           </div>
         </div>
 
@@ -704,7 +739,13 @@ export function UserTable({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {users.length === 0 ? (
+              {loading && users.length === 0 ? (
+                <tr>
+                  <td colSpan={isReadOnly ? 5 : 6} className="py-16 text-center text-slate-400 align-middle">
+                    Loading faculty &amp; staff directory...
+                  </td>
+                </tr>
+              ) : users.length === 0 ? (
                 <tr>
                   <td colSpan={isReadOnly ? 5 : 6} className="py-16 text-center align-middle">
                     <div className="flex flex-col items-center justify-center max-w-sm mx-auto space-y-2">
@@ -713,7 +754,7 @@ export function UserTable({
                       </div>
                       <p className="font-semibold text-sm text-slate-800">0 Users Found</p>
                       <p className="text-xs text-slate-500 leading-relaxed">
-                        No faculty or staff accounts have been loaded or registered yet. Connect to Supabase or import them via the sidebar to populate the directory.
+                        No faculty or staff accounts have been loaded or registered yet.
                       </p>
                     </div>
                   </td>
@@ -735,9 +776,8 @@ export function UserTable({
                       ? [user.department_id]
                       : [];
 
-                  const deptMap = new Map(departments.map((d) => [d.id, d.name]));
                   const resolvedNames = managedIds
-                    .map((id) => deptMap.get(id) || id)
+                    .map((id) => deptNameById.get(id) || id)
                     .filter(Boolean);
 
                   const displayNames =
@@ -747,7 +787,8 @@ export function UserTable({
                       ? user.departments
                       : user.department?.name
                       ? [user.department.name]
-                      : typeof (user as any).department === 'string' && (user as any).department.trim()
+                      : typeof (user as any).department === 'string' &&
+                        (user as any).department.trim()
                       ? [(user as any).department.trim()]
                       : user.role === 'IT_ADMIN'
                       ? ['Information Technology Services']
@@ -755,21 +796,75 @@ export function UserTable({
                       ? ['University Finance & Treasury']
                       : ['Central Administration'];
 
+                  const isSelf = isCurrentLoggedOrSimulatedUser(user);
+                  const isTargetSuperAdmin = hasRole(user, 'SUPER_ADMIN');
+                  const isInactive = user.is_active === false;
+
+                  // Strict client-side guards matching server RBAC
+                  const canEditTarget =
+                    Boolean(onEditUser) &&
+                    !isSelf &&
+                    (!isTargetSuperAdmin || callerIsActiveSuperAdmin);
+                  const canToggleActiveTarget =
+                    Boolean(onToggleActiveUser) &&
+                    !isSelf &&
+                    !isTargetSuperAdmin;
+                  const canDeleteTarget =
+                    Boolean(onDeleteUser) &&
+                    !isSelf &&
+                    !isTargetSuperAdmin;
+                  const canSimulateTarget =
+                    canRealSuperAdminSimulate && !isSelf && !isTargetSuperAdmin;
+
+                  const rawTitle = (user.academic_title || '').trim();
+                  const hasAssignedTitle =
+                    Boolean(rawTitle) && rawTitle.toLowerCase() !== 'head of department';
+                  const isAcademicRole = hasAnyRole(user, [
+                    'TEACHER',
+                    'HOD',
+                    'DEAN',
+                    'VICE_DEAN',
+                    'COORDINATOR',
+                  ]);
+                  const isLegacyTitle =
+                    mode === 'admin' &&
+                    hasAssignedTitle &&
+                    isAcademicRole &&
+                    activeTitlesSet !== null &&
+                    !activeTitlesSet.has(rawTitle.toLowerCase());
+
+                  const hasOverflowItems =
+                    canSimulateTarget || canToggleActiveTarget || canDeleteTarget;
+
                   return (
                     <tr
                       key={user.id}
-                      className="hover:bg-slate-50/60 transition-colors group"
+                      className={`hover:bg-slate-50/70 transition-colors group ${
+                        isInactive ? 'opacity-70 bg-slate-50/40' : ''
+                      }`}
                     >
-                      {/* Staff Member (Combined Name + Email) */}
-                      <td className="py-3.5 px-4 align-middle">
+                      {/* Staff Member (Combined Name + Email + You/Inactive tags) */}
+                      <td className="py-3 px-4 align-middle">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-full bg-slate-100 text-slate-700 font-semibold text-xs border border-slate-200/80 flex items-center justify-center shrink-0 shadow-2xs">
+                          <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 font-semibold text-[11px] border border-slate-200/80 flex items-center justify-center shrink-0">
                             {getInitials(user.name)}
                           </div>
                           <div className="flex flex-col min-w-0">
-                            <span className="text-slate-900 font-semibold text-sm truncate">
-                              {user.name}
-                            </span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-slate-900 font-semibold text-sm truncate">
+                                {user.name}
+                              </span>
+                              {isSelf && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 leading-none shrink-0">
+                                  You
+                                </span>
+                              )}
+                              {isInactive && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 leading-none shrink-0">
+                                  Inactive
+                                </span>
+                              )}
+                            </div>
                             <span className="text-slate-500 text-xs font-mono truncate">
                               {user.email}
                             </span>
@@ -777,14 +872,24 @@ export function UserTable({
                         </div>
                       </td>
 
-                      {/* Academic Title & Contract Type */}
-                      <td className="py-3.5 px-4 align-middle whitespace-nowrap">
+                      {/* Academic Title (+ Legacy Title Indicator in Admin mode / Contract in HoD mode) */}
+                      <td className="py-3 px-4 align-middle whitespace-nowrap">
                         <div className="flex flex-col gap-1 items-start">
-                          {user.academic_title &&
-                          user.academic_title.toLowerCase().trim() !== 'head of department' ? (
-                            <span className="text-slate-800 text-xs font-semibold">
-                              {user.academic_title}
-                            </span>
+                          {hasAssignedTitle ? (
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-slate-800 text-xs font-semibold">
+                                {rawTitle}
+                              </span>
+                              {isLegacyTitle && (
+                                <span
+                                  title={`"${rawTitle}" is not listed in active Academic Rates. Edit this profile to map to an official rate tier.`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200/90 leading-none"
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5 text-amber-600 shrink-0" />
+                                  <span>Legacy</span>
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-slate-400 font-mono text-xs">— Not Assigned —</span>
                           )}
@@ -792,12 +897,14 @@ export function UserTable({
                           {mode === 'hod' && (
                             <span
                               className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border tracking-tight ${
-                                user.employment_type === 'PART_TIME' || (user as any).contractType === 'Part-Time'
+                                user.employment_type === 'PART_TIME' ||
+                                (user as any).contractType === 'Part-Time'
                                   ? 'bg-amber-50 text-amber-800 border-amber-200/80'
                                   : 'bg-emerald-50 text-emerald-800 border-emerald-200/80'
                               }`}
                             >
-                              {user.employment_type === 'PART_TIME' || (user as any).contractType === 'Part-Time'
+                              {user.employment_type === 'PART_TIME' ||
+                              (user as any).contractType === 'Part-Time'
                                 ? 'Part-Time'
                                 : 'Full-Time'}
                             </span>
@@ -806,13 +913,13 @@ export function UserTable({
                       </td>
 
                       {/* Department */}
-                      <td className="py-3.5 px-4 align-middle">
+                      <td className="py-3 px-4 align-middle">
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-slate-700 text-sm font-medium">
+                          <span className="text-slate-700 text-xs font-medium">
                             {displayNames[0] || 'Central Administration'}
                           </span>
                           {displayNames.length > 1 && (
-                            <span className="text-xs text-slate-500 flex items-center gap-1">
+                            <span className="text-[11px] text-slate-500 flex items-center gap-1">
                               <span className="text-[10px] text-slate-400 font-semibold tracking-wider uppercase">
                                 2nd:
                               </span>{' '}
@@ -821,7 +928,10 @@ export function UserTable({
                           )}
                           {displayNames.length > 2 &&
                             displayNames.slice(2).map((deptName, idx) => (
-                              <span key={idx} className="text-xs text-slate-500 flex items-center gap-1">
+                              <span
+                                key={idx}
+                                className="text-[11px] text-slate-500 flex items-center gap-1"
+                              >
                                 <span className="text-[10px] text-slate-400 font-semibold tracking-wider uppercase">
                                   {idx + 3}rd:
                                 </span>{' '}
@@ -832,7 +942,7 @@ export function UserTable({
                       </td>
 
                       {/* Assigned Role */}
-                      <td className="py-3.5 px-4 align-middle whitespace-nowrap">
+                      <td className="py-3 px-4 align-middle whitespace-nowrap">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {getEffectiveRoles(user).map((roleItem) => (
                             <React.Fragment key={roleItem}>
@@ -843,9 +953,9 @@ export function UserTable({
                       </td>
 
                       {/* Weekly Extra Hours Cap */}
-                      <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        {hasAnyRole(user, ['TEACHER', 'HOD', 'DEAN', 'VICE_DEAN', 'COORDINATOR']) ? (
-                          <span className="font-mono text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200/80 px-2 py-0.5 rounded inline-block">
+                      <td className="py-3 px-4 align-middle whitespace-nowrap">
+                        {isAcademicRole ? (
+                          <span className="font-mono text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200/80 px-2 py-0.5 rounded inline-block tabular-nums">
                             {user.max_weekly_hours != null
                               ? Number(user.max_weekly_hours).toFixed(1)
                               : '8.0'}{' '}
@@ -856,55 +966,94 @@ export function UserTable({
                         )}
                       </td>
 
-                      {/* Action */}
+                      {/* Action: Direct Edit Button + Compact Overflow Menu */}
                       {!isReadOnly && (
-                        <td className="py-3.5 px-4 text-right align-middle whitespace-nowrap">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
+                        <td className="py-3 px-4 text-right align-middle whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {canEditTarget ? (
                               <button
                                 type="button"
-                                aria-label="Actions"
-                                className="text-slate-400 hover:text-slate-700 hover:bg-slate-100 p-1.5 rounded-lg transition-colors cursor-pointer outline-none"
+                                onClick={() => onEditUser?.(user)}
+                                title={`Edit ${user.name}`}
+                                aria-label={`Edit ${user.name}`}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
                               >
-                                <MoreVertical className="w-4 h-4" />
+                                <Edit2 className="w-3.5 h-3.5" />
                               </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-40">
-                              {session.realUser?.role === 'SUPER_ADMIN' && (
-                                <DropdownMenuItem
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    session.simulateUser(user);
-                                  }}
-                                  className="gap-2 cursor-pointer"
-                                >
-                                  <Eye className="w-4 h-4" /> Simulate User
-                                </DropdownMenuItem>
-                              )}
-                              {onEditUser && (
-                                <DropdownMenuItem
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onEditUser(user);
-                                  }}
-                                  className="gap-2 cursor-pointer"
-                                >
-                                  <Edit2 className="w-4 h-4" /> Edit Role
-                                </DropdownMenuItem>
-                              )}
-                              {onDeleteUser && (
-                                <DropdownMenuItem
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setUserToDelete(user);
-                                  }}
-                                  className="gap-2 text-rose-600 focus:text-rose-600 focus:bg-rose-50 cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" /> Delete User
-                                </DropdownMenuItem>
-                              )}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
+                            ) : (
+                              <span
+                                title={
+                                  isSelf
+                                    ? 'Your own role cannot be modified here'
+                                    : 'Super Admin account is protected'
+                                }
+                                className="p-1.5 rounded-lg text-slate-300 inline-flex items-center cursor-not-allowed"
+                              >
+                                {isTargetSuperAdmin ? (
+                                  <Shield className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                )}
+                              </span>
+                            )}
+
+                            {hasOverflowItems && (
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <button
+                                    type="button"
+                                    aria-label={`More actions for ${user.name}`}
+                                    className="text-slate-400 hover:text-slate-700 hover:bg-slate-100 p-1.5 rounded-lg transition-colors cursor-pointer outline-none"
+                                  >
+                                    <MoreVertical className="w-4 h-4" />
+                                  </button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-44">
+                                  {canSimulateTarget && (
+                                    <DropdownMenuItem
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        session.simulateUser(user);
+                                      }}
+                                      className="gap-2 cursor-pointer"
+                                    >
+                                      <Eye className="w-4 h-4" /> Simulate Portal
+                                    </DropdownMenuItem>
+                                  )}
+                                  {canToggleActiveTarget && (
+                                    <DropdownMenuItem
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onToggleActiveUser?.(user);
+                                      }}
+                                      className="gap-2 cursor-pointer"
+                                    >
+                                      {isInactive ? (
+                                        <>
+                                          <UserCheck className="w-4 h-4 text-emerald-600" /> Reactivate
+                                        </>
+                                      ) : (
+                                        <>
+                                          <UserX className="w-4 h-4 text-amber-600" /> Deactivate
+                                        </>
+                                      )}
+                                    </DropdownMenuItem>
+                                  )}
+                                  {canDeleteTarget && (
+                                    <DropdownMenuItem
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setUserToDelete(user);
+                                      }}
+                                      className="gap-2 text-rose-600 focus:text-rose-600 focus:bg-rose-50 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-4 h-4" /> Delete User
+                                    </DropdownMenuItem>
+                                  )}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            )}
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -915,58 +1064,68 @@ export function UserTable({
           </table>
         </div>
 
-        {/* Pagination Bar */}
-        <div className="p-4 px-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-          <div>
-            Showing {filteredUsers.length === 0 ? 0 : (currentPage - 1) * pageSize + 1} to{' '}
-            {Math.min(currentPage * pageSize, filteredUsers.length)} of {filteredUsers.length}{' '}
-            records
-          </div>
+        {/* Pagination Bar (Hidden when 0 records match; navigation buttons hidden when totalPages <= 1) */}
+        {sortedUsers.length > 0 && (
+          <div className="px-6 py-3.5 border-t border-slate-200/80 bg-slate-50/40 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+            <div className="tabular-nums">
+              Showing{' '}
+              <span className="font-semibold text-slate-800">
+                {(currentPage - 1) * pageSize + 1}–
+                {Math.min(currentPage * pageSize, sortedUsers.length)}
+              </span>{' '}
+              of <span className="font-semibold text-slate-800">{sortedUsers.length}</span> staff
+            </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap justify-center">
-            <button
-              type="button"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage <= 1}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors font-medium cursor-pointer"
-            >
-              Previous
-            </button>
-
-            {paginationItems.map((item, idx) =>
-              item === '...' ? (
-                <span
-                  key={`ellipsis-${idx}`}
-                  className="w-8 h-8 flex items-center justify-center text-slate-400 font-bold select-none"
-                >
-                  …
-                </span>
-              ) : (
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1.5 flex-wrap justify-center">
                 <button
-                  key={item}
                   type="button"
-                  onClick={() => setCurrentPage(item as number)}
-                  className={`w-8 h-8 rounded-xl font-bold transition-all cursor-pointer ${
-                    currentPage === item
-                      ? 'bg-[#540225] text-white shadow-2xs'
-                      : 'text-slate-600 hover:bg-slate-100 border border-transparent'
-                  }`}
+                  onClick={() => handlePageChange(Math.max(1, currentPage - 1))}
+                  disabled={currentPage <= 1}
+                  className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
-                  {item}
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Previous</span>
                 </button>
-              )
-            )}
 
-            <button
-              type="button"
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage >= totalPages}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors font-medium cursor-pointer"
-            >
-              Next
-            </button>
+                {paginationItems.map((item, idx) =>
+                  item === '...' ? (
+                    <span
+                      key={`ellipsis-${idx}`}
+                      className="h-8 min-w-[2rem] px-1 inline-flex items-center justify-center text-slate-400 font-semibold select-none"
+                    >
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => handlePageChange(item as number)}
+                      aria-current={currentPage === item ? 'page' : undefined}
+                      className={`h-8 min-w-[2rem] px-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
+                        currentPage === item
+                          ? 'bg-[#800020] border-[#800020] text-white shadow-2xs'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  )
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => handlePageChange(Math.min(totalPages, currentPage + 1))}
+                  disabled={currentPage >= totalPages}
+                  className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
-        </div>
+        )}
       </div>
 
       {/* Delete Confirmation Modal */}
@@ -977,21 +1136,22 @@ export function UserTable({
               <div className="w-16 h-16 rounded-full bg-red-50 flex items-center justify-center mb-2 border border-red-100">
                 <AlertCircle className="w-8 h-8 text-red-500" />
               </div>
-              <h2 className="font-headline text-xl font-bold text-slate-900">
-                Delete User?
-              </h2>
+              <h2 className="font-headline text-xl font-bold text-slate-900">Delete User?</h2>
               <p className="text-sm text-slate-500 leading-relaxed">
-                Are you sure you want to permanently delete <strong>{userToDelete.name}</strong>? This action cannot be undone.
+                Are you sure you want to permanently delete <strong>{userToDelete.name}</strong>?
+                This action cannot be undone.
               </p>
             </div>
             <div className="flex gap-3 mt-8 w-full">
               <button
+                type="button"
                 onClick={() => setUserToDelete(null)}
                 className="flex-1 px-5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={() => {
                   onDeleteUser?.(userToDelete);
                   setUserToDelete(null);

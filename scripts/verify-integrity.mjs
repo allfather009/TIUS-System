@@ -624,6 +624,9 @@ async function main() {
     connectionString: process.env.DATABASE_URL,
     ssl: process.env.DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false },
   });
+  pool.on('error', (err) => {
+    console.warn('[Pool] Idle client error (ignored; pool will reconnect):', err.message);
+  });
 
   const testStartIso = new Date().toISOString();
   const createdTimesheetIds = [];
@@ -1322,10 +1325,17 @@ async function main() {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        if (createdTimesheetIds.length > 0) {
+        const { rows: syntheticByCode } = await client.query(
+          `SELECT id FROM public.timesheets WHERE course_code = 'INT-TEST-999' AND status <> 'PAID'`
+        );
+        const nonPaidSyntheticIds = syntheticByCode.map((r) => String(r.id));
+        const allTimesheetIdsToDelete = Array.from(
+          new Set([...createdTimesheetIds, ...nonPaidSyntheticIds])
+        );
+        if (allTimesheetIdsToDelete.length > 0) {
           await client.query(`SET LOCAL tius.allow_test_cleanup = 'on'`);
           await client.query(`DELETE FROM public.timesheets WHERE id = ANY($1::uuid[])`, [
-            createdTimesheetIds,
+            allTimesheetIdsToDelete,
           ]);
         }
         if (createdRateIds.length > 0) {
@@ -1333,11 +1343,17 @@ async function main() {
             createdRateIds,
           ]);
         }
-        const entityIdsToDelete = [...createdTimesheetIds, ...createdRateIds];
+        const entityIdsToDelete = [...allTimesheetIdsToDelete, ...createdRateIds];
         if (entityIdsToDelete.length > 0) {
           await client.query(
             `DELETE FROM public.audit_logs WHERE created_at >= $1 AND entity_id = ANY($2::text[])`,
             [testStartIso, entityIdsToDelete]
+          );
+        }
+        if (nonPaidSyntheticIds.length > 0) {
+          await client.query(
+            `DELETE FROM public.audit_logs WHERE entity_id = ANY($1::text[]) OR target_label ILIKE '%INT-TEST-999%'`,
+            [nonPaidSyntheticIds]
           );
         }
         await client.query(
@@ -1355,17 +1371,15 @@ async function main() {
         client.release();
       }
 
-      if (createdTimesheetIds.length > 0) {
-        const { rows: remaining } = await pool.query(
-          `SELECT count(*)::int AS cnt FROM public.timesheets WHERE id = ANY($1::uuid[])`,
-          [createdTimesheetIds]
-        );
-        if (remaining[0]?.cnt !== 0) {
-          console.error(`[Cleanup] WARNING: ${remaining[0]?.cnt} synthetic timesheets remain!`);
-          process.exitCode = 1;
-        } else {
-          console.log('[Cleanup] Verified 0 residual synthetic timesheets remain.');
-        }
+      const { rows: remaining } = await pool.query(
+        `SELECT count(*)::int AS cnt FROM public.timesheets WHERE id = ANY($1::uuid[]) OR (course_code = 'INT-TEST-999' AND status <> 'PAID')`,
+        [createdTimesheetIds]
+      );
+      if (remaining[0]?.cnt !== 0) {
+        console.error(`[Cleanup] WARNING: ${remaining[0]?.cnt} synthetic timesheets remain!`);
+        process.exitCode = 1;
+      } else {
+        console.log('[Cleanup] Verified 0 residual synthetic timesheets remain.');
       }
     } finally {
       await pool.end();

@@ -4,7 +4,6 @@ import { getPayrollSettings } from './payrollSettingsService';
 import { getSystemSettings } from './systemSettingsService';
 import { getAcademicRates, getRateForTitle, resolveCanonicalHourlyRateIqd } from './rateService';
 import { getIqdPerUsd, roundUsd } from '@/lib/utils/currency';
-import { recordAuditLog, resolveClientActor } from './auditService';
 import { getEffectiveRoles, hasRole, normalizeRolesArray, resolveCanonicalPrimaryRole } from '@/lib/utils/roles';
 import {
   formatPayrollCycleKey,
@@ -219,116 +218,65 @@ export async function updateUserPermissions(
 export async function createSingleUser(
   userData: Omit<UniversityUser, 'id' | 'department'>
 ): Promise<{ success: boolean; user?: UniversityUser; error?: string }> {
-  const newId = crypto.randomUUID();
-  const now = new Date().toISOString();
-
-  const newUser: UniversityUser = {
-    ...userData,
-    roles: userData.roles && userData.roles.length > 0 ? userData.roles : [userData.role],
-    id: newId,
-    hourly_rate: userData.hourly_rate || 35.0,
-    is_active: userData.is_active ?? true,
-    created_at: now,
-    updated_at: now,
-  };
+  if (typeof window === 'undefined') {
+    return { success: false, error: 'Cannot create user outside browser session.' };
+  }
 
   try {
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from('users')
-      .insert([newUser])
-      .select('*, department:departments(*)')
-      .maybeSingle();
-
-    if (!error && data) {
-      updateLocalUser(data as UniversityUser);
-      const resolvedActor = resolveClientActor();
-      recordAuditLog({
-        action_type: 'USER_CREATED',
-        action: 'USER_CREATED',
-        category: 'GOVERNANCE',
-        entity_type: 'user',
-        entity_id: data.id,
-        actor_id: resolvedActor.id,
-        actor_name: resolvedActor.name,
-        actor_email: resolvedActor.email,
-        actor_role: resolvedActor.role,
-        target_label: data.name,
-        summary: `Created staff user account for ${data.name} (${data.role})`,
-        old_values: {},
-        new_values: {
-          role: data.role,
-          name: data.name,
-          email: data.email,
-          academic_title: data.academic_title,
-          hourly_rate: data.hourly_rate,
-        },
-      });
-      return { success: true, user: data as UniversityUser };
+    const res = await fetch('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(userData),
+    });
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && (json?.data || json?.user)) {
+      const createdUser = (json.user || json.data) as UniversityUser;
+      updateLocalUser(createdUser);
+      return { success: true, user: createdUser };
     }
-  } catch (err) {
-    console.warn('Supabase insert failed, saving to local store:', err);
+    return {
+      success: false,
+      error: json?.error || `Failed to create user (HTTP ${res.status})`,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Network error calling /api/admin/users';
+    return { success: false, error: msg };
   }
-
-  // Save to local storage
-  if (typeof window !== 'undefined') {
-    const current = await getUsers();
-    const depts = await getDepartments();
-    const dept = newUser.department_id ? depts.find((d) => d.id === newUser.department_id) : null;
-    const itemToSave = { ...newUser, department: dept };
-    localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify([itemToSave, ...current]));
-    return { success: true, user: itemToSave };
-  }
-
-  return { success: false, error: 'Could not create user' };
 }
 
 export async function deleteUser(userId: string): Promise<{ success: boolean; error?: string }> {
+  if (typeof window === 'undefined') {
+    return { success: false, error: 'Cannot delete user outside browser session.' };
+  }
+
   try {
-    const supabase = createClient();
-    const { data: targetUser } = await supabase
-      .from('users')
-      .select('*')
-      .eq('id', userId)
-      .maybeSingle();
-
-    const { error } = await supabase.from('users').delete().eq('id', userId);
-
-    if (!error) {
-      if (typeof window !== 'undefined') {
-        const current = await getUsers();
-        localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(current.filter((u) => u.id !== userId)));
+    const res = await fetch(`/api/admin/users?id=${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    });
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      try {
+        const stored = localStorage.getItem(STORAGE_USERS_KEY);
+        if (stored) {
+          const parsed = JSON.parse(stored) as UniversityUser[];
+          localStorage.setItem(
+            STORAGE_USERS_KEY,
+            JSON.stringify(parsed.filter((u) => u.id !== userId))
+          );
+        }
+      } catch {
+        // ignore local cache cleanup error
       }
-      const resolvedActor = resolveClientActor();
-      recordAuditLog({
-        action_type: 'USER_DELETED',
-        action: 'USER_DELETED',
-        category: 'GOVERNANCE',
-        entity_type: 'user',
-        entity_id: userId,
-        actor_id: resolvedActor.id,
-        actor_name: resolvedActor.name,
-        actor_email: resolvedActor.email,
-        actor_role: resolvedActor.role,
-        target_label: targetUser?.name || 'Staff User',
-        summary: `Deleted user account for ${targetUser?.name || 'user'} (${targetUser?.role || 'User'})`,
-        old_values: targetUser || {},
-        new_values: {},
-      });
       return { success: true };
     }
-  } catch (err) {
-    console.warn('Supabase delete failed:', err);
+    return {
+      success: false,
+      error: json?.error || `Failed to delete user (HTTP ${res.status})`,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Network error calling /api/admin/users';
+    return { success: false, error: msg };
   }
-
-  // Update in localStorage fallback
-  if (typeof window !== 'undefined') {
-    const current = await getUsers();
-    localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(current.filter((u) => u.id !== userId)));
-    return { success: true };
-  }
-
-  return { success: false, error: 'Failed to delete user' };
 }
 
 export type BulkImportRow = {

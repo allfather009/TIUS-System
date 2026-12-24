@@ -8,6 +8,7 @@ import {
 } from '@/lib/services/systemSettingsService';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
 import {
+  hasEffectivePermission,
   NO_CACHE_HEADERS,
   requireAuthenticatedSession,
 } from '@/lib/auth/session';
@@ -163,18 +164,10 @@ export async function POST(req: Request) {
     const hasGovernanceKeys = bodyKeys.some((k) => isGovernanceKey(k));
     const hasCurrencyKeys = bodyKeys.some((k) => CURRENCY_KEYS.has(k));
 
-    const rolesAsStrings = session.user.roles as string[];
-    const isSuperAdmin = rolesAsStrings.includes('SUPER_ADMIN');
-    const customPerms = session.user.custom_permissions || {};
-    const canManageSettings =
-      isSuperAdmin || customPerms.can_manage_settings === true;
-    const canManageCurrency =
-      canManageSettings ||
-      rolesAsStrings.includes('ACCOUNTANT') ||
-      rolesAsStrings.includes('FINANCE') ||
-      customPerms.can_manage_currency === true;
+    const canManageSettings = hasEffectivePermission(session, 'can_manage_settings');
+    const canManageCurrency = hasEffectivePermission(session, 'can_manage_currency');
 
-    // Enforce governance RBAC first so mixed governance + currency payloads from Accountant/can_manage_currency are strictly rejected with 403
+    // Enforce governance RBAC first so mixed governance + currency payloads without can_manage_settings are strictly rejected with 403
     if (hasGovernanceKeys && !canManageSettings) {
       return NextResponse.json(
         {
@@ -191,7 +184,7 @@ export async function POST(req: Request) {
         {
           success: false,
           error:
-            'Forbidden: Only Finance Officers (Accountants), Super Administrators, or users with Currency Management permission can modify currency settings.',
+            'Forbidden: Only Super Administrators or users granted Currency Management permission (can_manage_currency) can modify currency settings.',
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );
@@ -309,7 +302,48 @@ export async function POST(req: Request) {
           { status: 400, headers: NO_CACHE_HEADERS }
         );
       }
-      updatePayload.role_permissions = body.role_permissions;
+
+      if (typeof body.role === 'string' && body.role.trim() === 'SUPER_ADMIN') {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Forbidden: Super Administrator permissions cannot be modified or stripped.',
+          },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
+      }
+
+      const incomingRolePerms = body.role_permissions as Record<string, unknown>;
+      if ('SUPER_ADMIN' in incomingRolePerms) {
+        const saVal = incomingRolePerms.SUPER_ADMIN;
+        if (!saVal || typeof saVal !== 'object' || Array.isArray(saVal)) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'Forbidden: Super Administrator permissions cannot be stripped.',
+            },
+            { status: 403, headers: NO_CACHE_HEADERS }
+          );
+        }
+        const saRecord = saVal as Record<string, unknown>;
+        const hasStrippedKey = Object.keys(DEFAULT_ROLE_PERMISSIONS.SUPER_ADMIN).some(
+          (k) => saRecord[k] === false || !(k in saRecord)
+        );
+        if (hasStrippedKey) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'Forbidden: Super Administrator permissions cannot be revoked or stripped.',
+            },
+            { status: 403, headers: NO_CACHE_HEADERS }
+          );
+        }
+      }
+
+      updatePayload.role_permissions = {
+        ...incomingRolePerms,
+        SUPER_ADMIN: { ...DEFAULT_ROLE_PERMISSIONS.SUPER_ADMIN },
+      };
     }
 
     if (Object.keys(updatePayload).length === 0) {

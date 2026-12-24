@@ -15,6 +15,7 @@ import {
   hasEffectivePermission,
   NO_CACHE_HEADERS,
   requireAuthenticatedSession,
+  VerifiedServerSession,
 } from '@/lib/auth/session';
 import {
   CanonicalRateTier,
@@ -33,6 +34,130 @@ const EXCLUDED_WEEKLY_CAP_STATUSES =
   '("REJECTED","REJECTED_BY_DEAN","REJECTED_BY_HOD","REJECTED_BY_COORDINATOR","EXPIRED","ARCHIVED")';
 
 const IMMUTABLE_CLAIM_STATUSES = new Set(['PAID', 'APPROVED', 'EXPIRED']);
+
+async function authorizeDeanFacultyAccess(
+  admin: ReturnType<typeof createAdminClient>,
+  session: VerifiedServerSession,
+  targetFacultyIds: string[]
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const roles = session.user.roles;
+  if (roles.includes('SUPER_ADMIN')) {
+    return { ok: true };
+  }
+
+  if (!hasEffectivePermission(session, 'can_review_dean_requests')) {
+    return {
+      ok: false,
+      error:
+        'Forbidden: You do not have permission to review or endorse Dean requests (can_review_dean_requests).',
+    };
+  }
+
+  if (targetFacultyIds.length === 0) {
+    return {
+      ok: false,
+      error: 'Forbidden: No authorized faculty resolved for target claims.',
+    };
+  }
+
+  const canViewAllDepts = hasEffectivePermission(session, 'can_view_all_departments');
+  const isDean = roles.includes('DEAN');
+  const isCoordinator = roles.includes('COORDINATOR');
+
+  if (isDean && !canViewAllDepts) {
+    const { data: facList } = await admin.from('faculties').select('id, dean_user_id');
+    for (const facId of targetFacultyIds) {
+      const facRecord = (facList || []).find((f) => f.id === facId);
+      const isDeanOfFac =
+        session.user.managed_faculty_id === facId ||
+        facRecord?.dean_user_id === session.user.id;
+      if (!isDeanOfFac) {
+        return {
+          ok: false,
+          error: 'Forbidden: Requested faculty is outside your assigned Dean jurisdiction.',
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (isCoordinator && !isDean && !canViewAllDepts) {
+    const { data: sysSettings } = await admin
+      .from('system_settings')
+      .select('acting_dean_coverage_enabled, acting_dean_covered_faculty_ids')
+      .limit(1)
+      .maybeSingle();
+
+    const coverageEnabled = sysSettings?.acting_dean_coverage_enabled === true;
+    const coveredIds = Array.isArray(sysSettings?.acting_dean_covered_faculty_ids)
+      ? sysSettings.acting_dean_covered_faculty_ids
+      : [];
+
+    for (const facId of targetFacultyIds) {
+      if (!coverageEnabled || !coveredIds.includes(facId)) {
+        return {
+          ok: false,
+          error:
+            'Forbidden: Acting Dean coverage is not active for this faculty.',
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (canViewAllDepts) {
+    return { ok: true };
+  }
+
+  const { data: callerRow } = await admin
+    .from('users')
+    .select('department_id, department_ids, managed_department_ids')
+    .eq('id', session.user.id)
+    .maybeSingle();
+
+  const userDeptIds = Array.from(
+    new Set(
+      [
+        session.user.department_id,
+        ...session.user.managed_department_ids,
+        callerRow?.department_id,
+        ...(Array.isArray(callerRow?.department_ids) ? callerRow.department_ids : []),
+        ...(Array.isArray(callerRow?.managed_department_ids)
+          ? callerRow.managed_department_ids
+          : []),
+      ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    )
+  );
+
+  if (userDeptIds.length === 0) {
+    return {
+      ok: false,
+      error: 'Forbidden: You have no department affiliation to resolve faculty jurisdiction.',
+    };
+  }
+
+  const { data: userDepts } = await admin
+    .from('departments')
+    .select('id, faculty_id')
+    .in('id', userDeptIds);
+
+  const allowedFacultyIds = new Set<string>(
+    (userDepts || [])
+      .map((d) => d.faculty_id)
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+  );
+
+  for (const facId of targetFacultyIds) {
+    if (!allowedFacultyIds.has(facId)) {
+      return {
+        ok: false,
+        error: 'Forbidden: Requested faculty is outside your department faculty scope.',
+      };
+    }
+  }
+
+  return { ok: true };
+}
 
 function getTeacherDepartmentIds(teacher?: {
   department_id?: string | null;
@@ -997,7 +1122,6 @@ export async function PATCH(req: Request) {
     const reviewerRoles = session.user.roles;
     const reviewerName = session.user.name;
     const reviewerEmail = session.user.email;
-    const reviewerManagedFacultyId = session.user.managed_faculty_id;
     const isSuperAdmin = reviewerRoles.includes('SUPER_ADMIN');
     const actorRoleLabel = reviewerRoles.join(' + ') || session.user.role;
 
@@ -1088,14 +1212,12 @@ export async function PATCH(req: Request) {
     // 1. RBAC & Scope Authorization (always checked BEFORE state machine / immutability so unauthorized callers get 403)
     if (isDeanAction) {
       if (!isSuperAdmin) {
-        const isDeanOrCoord =
-          reviewerRoles.includes('DEAN') || reviewerRoles.includes('COORDINATOR');
-        if (!isDeanOrCoord) {
+        if (!hasEffectivePermission(session, 'can_review_dean_requests')) {
           return NextResponse.json(
             {
               success: false,
               error:
-                'Forbidden: Only Faculty Deans, Acting-Dean Coordinators, or Super Administrators can endorse or reject Stage 1 requests.',
+                'Forbidden: You do not have permission to review or endorse Dean requests (can_review_dean_requests).',
             },
             { status: 403, headers: NO_CACHE_HEADERS }
           );
@@ -1130,15 +1252,10 @@ export async function PATCH(req: Request) {
         }
 
         const uniqueDeptIds = Array.from(new Set(rowDeptIds as string[]));
-        const [{ data: sysSettings }, { data: facList }, { data: depts }] = await Promise.all([
-          admin
-            .from('system_settings')
-            .select('acting_dean_coverage_enabled, acting_dean_covered_faculty_ids')
-            .limit(1)
-            .maybeSingle(),
-          admin.from('faculties').select('id, dean_user_id'),
-          admin.from('departments').select('id, faculty_id').in('id', uniqueDeptIds),
-        ]);
+        const { data: depts } = await admin
+          .from('departments')
+          .select('id, faculty_id')
+          .in('id', uniqueDeptIds);
 
         const deptToFaculty = new Map<string, string>();
         for (const d of depts || []) {
@@ -1160,37 +1277,12 @@ export async function PATCH(req: Request) {
         }
 
         const facultyIds = Array.from(new Set(uniqueDeptIds.map((dId) => deptToFaculty.get(dId)!)));
-        if (facultyIds.length === 0) {
+        const deanAuth = await authorizeDeanFacultyAccess(admin, session, facultyIds);
+        if (!deanAuth.ok) {
           return NextResponse.json(
-            {
-              success: false,
-              error: 'Forbidden: No authorized faculty resolved for target claims.',
-            },
+            { success: false, error: deanAuth.error },
             { status: 403, headers: NO_CACHE_HEADERS }
           );
-        }
-
-        for (const facId of facultyIds) {
-          const facRecord = (facList || []).find((f) => f.id === facId);
-          const isDeanOfFac =
-            reviewerRoles.includes('DEAN') &&
-            (reviewerManagedFacultyId === facId || facRecord?.dean_user_id === reviewerId);
-          const isCoveredByActing =
-            reviewerRoles.includes('COORDINATOR') &&
-            sysSettings?.acting_dean_coverage_enabled === true &&
-            Array.isArray(sysSettings?.acting_dean_covered_faculty_ids) &&
-            sysSettings.acting_dean_covered_faculty_ids.includes(facId);
-
-          if (!isDeanOfFac && !isCoveredByActing) {
-            return NextResponse.json(
-              {
-                success: false,
-                error:
-                  'Forbidden: You do not possess Dean endorsement authority or active Acting Dean coverage for this faculty.',
-              },
-              { status: 403, headers: NO_CACHE_HEADERS }
-            );
-          }
         }
       }
     } else if (isResubmit) {
@@ -1247,19 +1339,14 @@ export async function PATCH(req: Request) {
         }
       }
     } else if (newStatus === 'PAID') {
-      const reviewerRolesAsStrings = reviewerRoles as string[];
-      const canMarkPaid =
-        isSuperAdmin ||
-        reviewerRolesAsStrings.includes('ACCOUNTANT') ||
-        reviewerRolesAsStrings.includes('FINANCE') ||
-        session.user.custom_permissions?.can_view_finance === true;
+      const canMarkPaid = hasEffectivePermission(session, 'can_view_finance');
 
       if (!canMarkPaid) {
         return NextResponse.json(
           {
             success: false,
             error:
-              'Forbidden: Only Finance / Accountant, Super Admin, or users explicitly granted Finance authority can mark requests as PAID.',
+              'Forbidden: Only Finance / Accountant, Super Admin, or users explicitly granted Finance authority (can_view_finance) can mark requests as PAID.',
           },
           { status: 403, headers: NO_CACHE_HEADERS }
         );
@@ -2003,15 +2090,35 @@ export async function GET(req: Request) {
     const isDean = roles.includes('DEAN');
     const isHod = roles.includes('HOD');
 
+    const forFinanceParam = searchParams.get('for_finance') === 'true';
+    if (forFinanceParam && !isSuperAdmin) {
+      const statusUpper = (status || '').toUpperCase();
+      const hasFinanceAccess =
+        statusUpper === 'PAID'
+          ? hasEffectivePermission(session, 'can_view_payment_archive')
+          : hasEffectivePermission(session, 'can_view_finance');
+      if (!hasFinanceAccess) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              statusUpper === 'PAID'
+                ? 'Forbidden: Payment Archive access permission (can_view_payment_archive) is required.'
+                : 'Forbidden: Finance & Payroll Portal access permission (can_view_finance) is required.',
+          },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
+      }
+    }
+
+    const canViewAllDepartments = hasEffectivePermission(session, 'can_view_all_departments');
     const hasGlobalViewer =
       isSuperAdmin ||
       isCoordinator ||
-      isItAdmin ||
-      isAccountant ||
-      hasEffectivePermission(session, 'can_view_all_departments');
+      canViewAllDepartments;
 
     const restrictToApprovedPaid =
-      searchParams.get('for_finance') === 'true' ||
+      forFinanceParam ||
       (isAccountant && !isSuperAdmin && !isCoordinator && !isItAdmin && !isDean && !isHod);
 
     const admin = createAdminClient();
@@ -2021,14 +2128,44 @@ export async function GET(req: Request) {
       .order('created_at', { ascending: false })
       .order('date', { ascending: false });
 
-    // Enforce strict scope isolation for non-global callers
-    if (!hasGlobalViewer) {
+    // Unified Dean Queue Access Matrix when ?faculty_id=... is requested
+    if (facultyId && facultyId !== 'ALL') {
+      const deanAuth = await authorizeDeanFacultyAccess(admin, session, [facultyId]);
+      if (!deanAuth.ok) {
+        return NextResponse.json(
+          { success: false, error: deanAuth.error },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
+      }
+
+      const { data: deptRows } = await admin
+        .from('departments')
+        .select('id')
+        .eq('faculty_id', facultyId);
+      const facDeptIds = (deptRows || []).map((d) => d.id).filter(Boolean);
+      if (facDeptIds.length === 0) {
+        return NextResponse.json({ success: true, data: [] }, { headers: NO_CACHE_HEADERS });
+      }
+      if (departmentId && departmentId !== 'ALL') {
+        if (!facDeptIds.includes(departmentId)) {
+          return NextResponse.json({ success: true, data: [] }, { headers: NO_CACHE_HEADERS });
+        }
+        query = query.eq('department_id', departmentId);
+      } else {
+        query = query.in('department_id', facDeptIds);
+      }
+      if (teacherId) {
+        query = query.eq('teacher_id', teacherId);
+      }
+      if (submittedById) {
+        query = query.eq('submitted_by_id', submittedById);
+      }
+    } else if (!hasGlobalViewer) {
       if (!isHod && !isDean) {
         // TEACHER / VICE_DEAN (no leadership/admin): strictly own records only
         if (
           (teacherId && teacherId !== session.user.id) ||
           (departmentId && departmentId !== 'ALL') ||
-          (facultyId && facultyId !== 'ALL') ||
           (submittedById && submittedById !== session.user.id)
         ) {
           return NextResponse.json(
@@ -2049,13 +2186,12 @@ export async function GET(req: Request) {
           }
         }
 
-        let managedFacultyDeptIds: string[] = [];
         if (isDean && session.user.managed_faculty_id) {
           const { data: facDepts } = await admin
             .from('departments')
             .select('id')
             .eq('faculty_id', session.user.managed_faculty_id);
-          managedFacultyDeptIds = (facDepts || [])
+          const managedFacultyDeptIds = (facDepts || [])
             .map((d) => d.id)
             .filter((id): id is string => typeof id === 'string' && id.length > 0);
           for (const dId of managedFacultyDeptIds) {
@@ -2063,33 +2199,7 @@ export async function GET(req: Request) {
           }
         }
 
-        if (facultyId && facultyId !== 'ALL') {
-          if (!isDean || session.user.managed_faculty_id !== facultyId) {
-            return NextResponse.json(
-              {
-                success: false,
-                error: 'Forbidden: Requested faculty is outside your authorized scope.',
-              },
-              { status: 403, headers: NO_CACHE_HEADERS }
-            );
-          }
-          if (departmentId && departmentId !== 'ALL') {
-            if (!managedFacultyDeptIds.includes(departmentId)) {
-              return NextResponse.json(
-                {
-                  success: false,
-                  error: 'Forbidden: Requested department does not belong to your managed faculty.',
-                },
-                { status: 403, headers: NO_CACHE_HEADERS }
-              );
-            }
-            query = query.eq('department_id', departmentId);
-          } else if (managedFacultyDeptIds.length > 0) {
-            query = query.in('department_id', managedFacultyDeptIds);
-          } else {
-            return NextResponse.json({ success: true, data: [] }, { headers: NO_CACHE_HEADERS });
-          }
-        } else if (departmentId && departmentId !== 'ALL') {
+        if (departmentId && departmentId !== 'ALL') {
           if (!allowedDeptIds.has(departmentId)) {
             return NextResponse.json(
               {
@@ -2144,26 +2254,8 @@ export async function GET(req: Request) {
         }
       }
     } else {
-      // Global viewer (SUPER_ADMIN, COORDINATOR, IT_ADMIN, ACCOUNTANT, can_view_all_departments)
-      if (facultyId && facultyId !== 'ALL') {
-        const { data: deptRows } = await admin
-          .from('departments')
-          .select('id')
-          .eq('faculty_id', facultyId);
-        const deptIds = (deptRows || []).map((d) => d.id).filter(Boolean);
-        if (deptIds.length > 0) {
-          if (departmentId && departmentId !== 'ALL') {
-            if (!deptIds.includes(departmentId)) {
-              return NextResponse.json({ success: true, data: [] }, { headers: NO_CACHE_HEADERS });
-            }
-            query = query.eq('department_id', departmentId);
-          } else {
-            query = query.in('department_id', deptIds);
-          }
-        } else {
-          return NextResponse.json({ success: true, data: [] }, { headers: NO_CACHE_HEADERS });
-        }
-      } else if (departmentId && departmentId !== 'ALL') {
+      // Global viewer (SUPER_ADMIN, COORDINATOR Stage 2 queue, or can_view_all_departments)
+      if (departmentId && departmentId !== 'ALL') {
         query = query.eq('department_id', departmentId);
       }
       if (teacherId) {

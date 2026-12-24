@@ -1,7 +1,19 @@
 import { createClient } from '@/lib/supabase/client';
 import { Faculty, Department, Stage, Course } from '@/types/database';
-import { recordAuditLog, resolveClientActor } from './auditService';
 import { isDeanUser } from '@/lib/utils/roles';
+
+async function postStructureAction<T = unknown>(payload: Record<string, unknown>): Promise<T> {
+  const res = await fetch('/api/admin/structure', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.success) {
+    throw new Error(json?.error || `Academic structure operation failed (HTTP ${res.status})`);
+  }
+  return json.data as T;
+}
 
 export async function getHierarchyData() {
   const supabase = createClient();
@@ -25,284 +37,35 @@ export async function getHierarchyData() {
 }
 
 export async function createFaculty(name: string, code?: string) {
-  const supabase = createClient();
-  const { data, error } = await supabase.from('faculties').insert([{ name, code }]).select().single();
-  if (error) throw error;
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'faculty',
-      entity_id: data.id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: data.name,
-      summary: `Created Faculty: ${data.name}${code ? ` (${code})` : ''}`,
-      old_values: {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Faculty;
+  return postStructureAction<Faculty>({ action: 'CREATE_FACULTY', name, code });
 }
 
 export async function createDepartment(name: string, faculty_id: string, code?: string) {
-  const supabase = createClient();
-  const { data, error } = await supabase.from('departments').insert([{ name, faculty_id, code }]).select().single();
-  if (error) throw error;
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'department',
-      entity_id: data.id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: data.name,
-      summary: `Created Department: ${data.name}${code ? ` (${code})` : ''}`,
-      old_values: {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Department;
+  return postStructureAction<Department>({ action: 'CREATE_DEPARTMENT', name, faculty_id, code });
 }
 
 export async function createStage(name: string, level: number, department_id: string) {
-  const supabase = createClient();
-  const { data, error } = await supabase.from('stages').insert([{ name, level, department_id }]).select().single();
-  if (error) throw error;
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'stage',
-      entity_id: data.id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: data.name,
-      summary: `Created Stage: ${data.name} (Level ${level})`,
-      old_values: {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Stage;
+  return postStructureAction<Stage>({ action: 'CREATE_STAGE', name, level, department_id });
 }
 
 export async function createCourse(name: string, code: string, stage_id: string, credits: number) {
-  const supabase = createClient();
-  const { data, error } = await supabase.from('courses').insert([{ name, code, stage_id, credits }]).select().single();
-  if (error) throw error;
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'course',
-      entity_id: data.id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: `${code} - ${name}`,
-      summary: `Created Course: ${code} - ${name} (${credits} credits)`,
-      old_values: {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Course;
+  return postStructureAction<Course>({ action: 'CREATE_COURSE', name, code, stage_id, credits });
 }
 
 export async function deleteFaculty(id: string) {
-  const supabase = createClient();
-  const [{ data: old }, { count: deptCount }] = await Promise.all([
-    supabase.from('faculties').select('*').eq('id', id).maybeSingle(),
-    supabase.from('departments').select('id', { count: 'exact', head: true }).eq('faculty_id', id),
-  ]);
-  if ((deptCount || 0) > 0) {
-    throw new Error(
-      `Cannot delete "${old?.name || 'this faculty'}" while ${deptCount} linked department(s) remain affiliated with it. Reassign or remove its departments first.`
-    );
-  }
-  const { error } = await supabase.from('faculties').delete().eq('id', id);
-  if (error) {
-    if (error.code === '23503') {
-      throw new Error(
-        `Cannot delete "${old?.name || 'this faculty'}" because it is still referenced by linked academic or personnel records.`
-      );
-    }
-    throw error;
-  }
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'faculty',
-      entity_id: id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: old?.name || 'Faculty',
-      summary: `Deleted Faculty: ${old?.name || id}`,
-      old_values: old || {},
-      new_values: {},
-    });
-  } catch {}
+  await postStructureAction({ action: 'DELETE_FACULTY', id });
 }
 
 export async function deleteDepartment(id: string) {
-  const supabase = createClient();
-  const [{ data: old }, { count: stageCount }, { count: userCount }, { count: tsCount }] = await Promise.all([
-    supabase.from('departments').select('*').eq('id', id).maybeSingle(),
-    supabase.from('stages').select('id', { count: 'exact', head: true }).eq('department_id', id),
-    supabase.from('users').select('id', { count: 'exact', head: true }).eq('department_id', id),
-    supabase.from('timesheets').select('id', { count: 'exact', head: true }).eq('department_id', id),
-  ]);
-  if ((stageCount || 0) > 0 || (userCount || 0) > 0 || (tsCount || 0) > 0) {
-    const reasons: string[] = [];
-    if ((stageCount || 0) > 0) reasons.push(`${stageCount} stage(s)`);
-    if ((userCount || 0) > 0) reasons.push(`${userCount} faculty profile(s)`);
-    if ((tsCount || 0) > 0) reasons.push(`${tsCount} extra-hours record(s)`);
-    throw new Error(
-      `Cannot delete "${old?.name || 'this department'}" because it is still linked to ${reasons.join(', ')}.`
-    );
-  }
-  const { error } = await supabase.from('departments').delete().eq('id', id);
-  if (error) {
-    if (error.code === '23503') {
-      throw new Error(
-        `Cannot delete "${old?.name || 'this department'}" because it is still referenced by linked staff, stages, or timesheet records.`
-      );
-    }
-    throw error;
-  }
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'department',
-      entity_id: id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: old?.name || 'Department',
-      summary: `Deleted Department: ${old?.name || id}`,
-      old_values: old || {},
-      new_values: {},
-    });
-  } catch {}
+  await postStructureAction({ action: 'DELETE_DEPARTMENT', id });
 }
 
 export async function deleteStage(id: string) {
-  const supabase = createClient();
-  const [{ data: old }, { count: courseCount }] = await Promise.all([
-    supabase.from('stages').select('*').eq('id', id).maybeSingle(),
-    supabase.from('courses').select('id', { count: 'exact', head: true }).eq('stage_id', id),
-  ]);
-  if ((courseCount || 0) > 0) {
-    throw new Error(
-      `Cannot delete "${old?.name || 'this stage'}" while ${courseCount} course(s) remain assigned to it. Remove its courses first.`
-    );
-  }
-  const { error } = await supabase.from('stages').delete().eq('id', id);
-  if (error) {
-    if (error.code === '23503') {
-      throw new Error(
-        `Cannot delete "${old?.name || 'this stage'}" because it is still referenced by linked courses or records.`
-      );
-    }
-    throw error;
-  }
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'stage',
-      entity_id: id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: old?.name || 'Stage',
-      summary: `Deleted Stage: ${old?.name || id}`,
-      old_values: old || {},
-      new_values: {},
-    });
-  } catch {}
+  await postStructureAction({ action: 'DELETE_STAGE', id });
 }
 
 export async function deleteCourse(id: string) {
-  const supabase = createClient();
-  const { data: old } = await supabase.from('courses').select('*').eq('id', id).maybeSingle();
-  if (old?.code) {
-    const { count: tsCount } = await supabase
-      .from('timesheets')
-      .select('id', { count: 'exact', head: true })
-      .ilike('course_code', String(old.code).trim());
-    if ((tsCount || 0) > 0) {
-      throw new Error(
-        `Cannot delete course "${old.code} — ${old.name}" because it is referenced by ${tsCount} extra-hours record(s).`
-      );
-    }
-  }
-  const { error } = await supabase.from('courses').delete().eq('id', id);
-  if (error) {
-    if (error.code === '23503') {
-      throw new Error(
-        `Cannot delete course "${old?.code || old?.name || 'this course'}" because it is referenced by existing extra-hours records.`
-      );
-    }
-    throw error;
-  }
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'course',
-      entity_id: id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: old?.name || 'Course',
-      summary: `Deleted Course: ${old?.code ? `${old.code} - ` : ''}${old?.name || id}`,
-      old_values: old || {},
-      new_values: {},
-    });
-  } catch {}
+  await postStructureAction({ action: 'DELETE_COURSE', id });
 }
 
 export async function updateFaculty(
@@ -352,87 +115,15 @@ export async function updateDepartmentFaculty(
 }
 
 export async function updateDepartment(id: string, name: string, code?: string) {
-  const supabase = createClient();
-  const { data: old } = await supabase.from('departments').select('*').eq('id', id).maybeSingle();
-  const { data, error } = await supabase.from('departments').update({ name, code }).eq('id', id).select().single();
-  if (error) throw error;
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'department',
-      entity_id: id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: data.name,
-      summary: `Updated Department: ${old?.name || ''} → ${data.name}`,
-      old_values: old || {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Department;
+  return postStructureAction<Department>({ action: 'UPDATE_DEPARTMENT', id, name, code });
 }
 
 export async function updateStage(id: string, name: string, level: number) {
-  const supabase = createClient();
-  const { data: old } = await supabase.from('stages').select('*').eq('id', id).maybeSingle();
-  const { data, error } = await supabase.from('stages').update({ name, level }).eq('id', id).select().single();
-  if (error) throw error;
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'stage',
-      entity_id: id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: data.name,
-      summary: `Updated Stage: ${old?.name || ''} → ${data.name} (Level ${level})`,
-      old_values: old || {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Stage;
+  return postStructureAction<Stage>({ action: 'UPDATE_STAGE', id, name, level });
 }
 
 export async function updateCourse(id: string, name: string, code: string, credits: number) {
-  const supabase = createClient();
-  const { data: old } = await supabase.from('courses').select('*').eq('id', id).maybeSingle();
-  const { data, error } = await supabase.from('courses').update({ name, code, credits }).eq('id', id).select().single();
-  if (error) throw error;
-
-  try {
-    const actor = resolveClientActor();
-    recordAuditLog({
-      action_type: 'STRUCTURE_UPDATED',
-      action: 'STRUCTURE_UPDATED',
-      category: 'STRUCTURE',
-      entity_type: 'course',
-      entity_id: id,
-      actor_id: actor.id,
-      actor_name: actor.name,
-      actor_email: actor.email,
-      actor_role: actor.role,
-      target_label: `${code} - ${name}`,
-      summary: `Updated Course: ${old?.code || code} (${old?.name || ''}) → ${code} (${name})`,
-      old_values: old || {},
-      new_values: data,
-    });
-  } catch {}
-
-  return data as Course;
+  return postStructureAction<Course>({ action: 'UPDATE_COURSE', id, name, code, credits });
 }
 
 export async function assignFacultyDean(

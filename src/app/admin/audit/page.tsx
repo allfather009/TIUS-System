@@ -45,15 +45,17 @@ type AuditSortKey = 'created_at' | 'actor_name' | 'event_type' | 'target_label';
 
 export default function AuditLogsPage() {
   const { user, role, isSuperAdmin, hasPermission, activeViewLabel } = useSession();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   const activeRole = role || 'TEACHER';
+  const sessionChecked = Boolean(user || role) || mounted;
 
   // Strict clearance check
   const isAuthorized =
-    isSuperAdmin ||
-    activeRole === 'SUPER_ADMIN' ||
-    activeRole === 'IT_ADMIN' ||
-    hasPermission?.('can_audit_logs') ||
-    user?.custom_permissions?.['can_audit_logs'] === true;
+    isSuperAdmin || (hasPermission?.('can_audit_logs') ?? false);
 
   // Filter States
   const [selectedCategory, setSelectedCategory] = useState<AuditCategory>('ALL');
@@ -331,7 +333,7 @@ export default function AuditLogsPage() {
   };
 
   // Access Denied Screen
-  if (role && !isAuthorized) {
+  if (sessionChecked && !isAuthorized) {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
@@ -359,10 +361,10 @@ export default function AuditLogsPage() {
                 ) to view administrative audit trails.
               </p>
               <Link
-                href="/admin/roles"
+                href="/"
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-md"
               >
-                Return to User Directory
+                Return to Authorized Portal
               </Link>
             </div>
           </main>

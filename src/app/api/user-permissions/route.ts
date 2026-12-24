@@ -48,6 +48,7 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const query = searchParams.get('q') || '';
     const type = searchParams.get('type') || '';
+    const overridesOnly = searchParams.get('overridesOnly') === 'true';
     const admin = createAdminClient();
 
     // 1. If requesting role permissions specifically
@@ -73,6 +74,49 @@ export async function GET(req: Request) {
 
       return NextResponse.json(
         { success: true, role_permissions: rolePerms },
+        { headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // 1b. If requesting all users who currently have active custom_permissions overrides (no 20-row limit)
+    if (overridesOnly) {
+      const [usersRes, settingsRes] = await Promise.all([
+        admin
+          .from('users')
+          .select('id, name, email, role, academic_title, custom_permissions')
+          .not('custom_permissions', 'is', null)
+          .order('name'),
+        admin
+          .from('system_settings')
+          .select('role_permissions')
+          .eq('id', 1)
+          .maybeSingle(),
+      ]);
+
+      if (usersRes.error) {
+        console.error('Failed to query overridden users:', usersRes.error);
+        return NextResponse.json(
+          { success: false, error: `Failed to query overridden users from database: ${usersRes.error.message}` },
+          { status: 500, headers: NO_CACHE_HEADERS }
+        );
+      }
+
+      const overriddenUsers = (usersRes.data || []).filter((u) => {
+        const cp = u.custom_permissions;
+        return Boolean(cp && typeof cp === 'object' && !Array.isArray(cp) && Object.keys(cp).length > 0);
+      });
+
+      const rolePerms =
+        settingsRes.data?.role_permissions && Object.keys(settingsRes.data.role_permissions).length > 0
+          ? settingsRes.data.role_permissions
+          : DEFAULT_ROLE_PERMISSIONS;
+
+      return NextResponse.json(
+        {
+          success: true,
+          data: overriddenUsers,
+          role_permissions: rolePerms,
+        },
         { headers: NO_CACHE_HEADERS }
       );
     }
@@ -177,6 +221,16 @@ export async function POST(req: Request) {
         return NextResponse.json(
           { success: false, error: 'Invalid role specified.' },
           { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+
+      if (roleKey === 'SUPER_ADMIN') {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Forbidden: Super Administrator baseline permissions cannot be modified or restricted.',
+          },
+          { status: 403, headers: NO_CACHE_HEADERS }
         );
       }
 
@@ -309,7 +363,7 @@ export async function POST(req: Request) {
     // Fetch previous user permissions for audit diff & verify existence
     const { data: oldUser, error: oldUserErr } = await admin
       .from('users')
-      .select('id, name, email, role, custom_permissions')
+      .select('id, name, email, role, roles, custom_permissions')
       .eq('id', userId)
       .maybeSingle();
 
@@ -318,6 +372,36 @@ export async function POST(req: Request) {
         { success: false, error: 'Target user not found.' },
         { status: 404, headers: NO_CACHE_HEADERS }
       );
+    }
+
+    const targetIsSuperAdmin =
+      oldUser.role === 'SUPER_ADMIN' ||
+      (Array.isArray(oldUser.roles) && oldUser.roles.includes('SUPER_ADMIN'));
+
+    if (targetIsSuperAdmin) {
+      if (!session.user.roles.includes('SUPER_ADMIN')) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Forbidden: Only a Super Administrator can modify permissions for a Super Administrator account.',
+          },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
+      }
+
+      if (
+        customPermissions.can_manage_settings === false ||
+        customPermissions.can_manage_roles === false
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              'Forbidden: Critical administrative permissions (can_manage_settings, can_manage_roles) cannot be revoked from a Super Administrator.',
+          },
+          { status: 403, headers: NO_CACHE_HEADERS }
+        );
+      }
     }
 
     const { data, error } = await admin

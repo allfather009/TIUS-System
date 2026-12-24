@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Header } from '@/components/layout/Header';
 import { PayrollHeader } from '@/components/payroll/PayrollHeader';
@@ -25,30 +25,31 @@ import {
   updatePayrollSettings,
   getDefaultPayrollSettings,
 } from '@/lib/services/payrollSettingsService';
-import {
-  getSystemSettings,
-  updateSystemSettings,
-  checkCanEditCurrency,
-  checkCanViewCurrency,
-  checkCanManageCycles,
-} from '@/lib/services/systemSettingsService';
+import { getSystemSettings } from '@/lib/services/systemSettingsService';
+import { getHierarchyData } from '@/lib/services/hierarchyService';
 import { printCashSlipsWindow } from '@/lib/utils/printCashSlips';
 import { formatCurrencyAmount } from '@/lib/utils/currency';
 import { createClient } from '@/lib/supabase/client';
 import { useSession } from '@/lib/context/SessionContext';
 import { PayrollDisbursalSummary, EMPTY_PAYROLL_DATA } from '@/types/payroll';
-import { PayrollSettings } from '@/types/database';
-import { CheckCircle2 } from 'lucide-react';
+import { Department, Faculty, PayrollSettings } from '@/types/database';
+import { ArrowLeft, CheckCircle2, Lock, ShieldAlert } from 'lucide-react';
 
 export default function PayrollPage() {
-  const router = useRouter();
   const session = useSession();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   const [summary, setSummary] = useState<PayrollDisbursalSummary>(EMPTY_PAYROLL_DATA);
   const [settings, setSettings] = useState<PayrollSettings>(getDefaultPayrollSettings());
   const [availableCycles, setAvailableCycles] = useState<HistoricalCycleOption[]>([]);
+  const [allDepartments, setAllDepartments] = useState<Department[]>([]);
+  const [allFaculties, setAllFaculties] = useState<Faculty[]>([]);
   const [selectedMonth, setSelectedMonth] = useState('active');
   const [viewMode, setViewMode] = useState<'by-department' | 'flat-list'>('by-department');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'finalized' | 'pending'>('all');
+  const [statusFilter] = useState<'all' | 'finalized' | 'pending'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Currency state
@@ -68,71 +69,29 @@ export default function PayrollPage() {
   const [isCashSlipsModalOpen, setIsCashSlipsModalOpen] = useState(false);
 
   const userPerms = (session.user?.custom_permissions || {}) as Record<string, boolean>;
-  const currentRole = session.user?.role || session.role;
+  const currentRole = session.user?.role || session.role || 'TEACHER';
+  const sessionChecked = Boolean(session.user || session.realUser || session.role) || mounted;
+
   const canViewFinance = session.hasPermission?.('can_view_finance') ?? false;
-  const canViewFinancePortal = currentRole === 'ACCOUNTANT' || session.isSuperAdmin || canViewFinance;
+  const canViewFinancePortal = session.isSuperAdmin || canViewFinance;
 
-  const canManageCycles = session.hasPermission?.('can_lock_cycles') ?? false;
-  const canViewCurrency = session.hasPermission?.('can_view_currency_settings') ?? false;
-  const canEditCurrency = session.hasPermission?.('can_manage_currency') ?? false;
-  const canExportPayroll = session.hasPermission?.('can_export_payroll') ?? false;
-  const canViewAllDepartments = session.hasPermission?.('can_view_all_departments') ?? false;
-  const canExportCSV = session.hasPermission?.('can_export_csv') ?? false;
-  const canGenerateReport = session.hasPermission?.('can_generate_payroll_report') ?? false;
-  const canViewPaymentArchive = session.hasPermission?.('can_view_payment_archive') ?? false;
-
-  const getDefaultPortalForRole = (role: string | null | undefined): string => {
-    switch (role) {
-      case 'SUPER_ADMIN':
-      case 'IT_ADMIN':
-        return '/admin/roles';
-      case 'COORDINATOR':
-        return '/coordinator';
-      case 'HOD':
-        return '/hod';
-      case 'ACCOUNTANT':
-        return '/finance';
-      case 'DEAN':
-      case 'VICE_DEAN':
-      case 'TEACHER':
-        return '/teacher';
-      default:
-        return '/admin/roles';
-    }
-  };
-
-  // Immediate redirect back to default dashboard if user does not have permission to view Finance portal
-  useEffect(() => {
-    if (currentRole && !canViewFinancePortal && !isCurrencySettingsModalOpen && !isCycleSettingsModalOpen && !isReportModalOpen) {
-      router.replace(getDefaultPortalForRole(currentRole));
-    }
-  }, [currentRole, canViewFinancePortal, isCurrencySettingsModalOpen, isCycleSettingsModalOpen, isReportModalOpen, router]);
+  const canManageCycles = session.isSuperAdmin || (session.hasPermission?.('can_lock_cycles') ?? false);
+  const canViewCurrency = session.isSuperAdmin || (session.hasPermission?.('can_view_currency_settings') ?? false);
+  const canEditCurrency = session.isSuperAdmin || (session.hasPermission?.('can_manage_currency') ?? false);
+  const canViewAllDepartments = session.isSuperAdmin || (session.hasPermission?.('can_view_all_departments') ?? false);
+  const canExportCSV = session.isSuperAdmin || (session.hasPermission?.('can_export_csv') ?? false);
+  const canGenerateReport = session.isSuperAdmin || (session.hasPermission?.('can_generate_payroll_report') ?? false);
 
   const handleCloseCurrencyModal = () => {
     setIsCurrencySettingsModalOpen(false);
-    if (!canViewFinancePortal) {
-      router.replace(getDefaultPortalForRole(currentRole));
-    } else {
-      router.replace('/finance');
-    }
   };
 
   const handleCloseCycleModal = () => {
     setIsCycleSettingsModalOpen(false);
-    if (!canViewFinancePortal) {
-      router.replace(getDefaultPortalForRole(currentRole));
-    } else {
-      router.replace('/finance');
-    }
   };
 
   const handleCloseReportModal = () => {
     setIsReportModalOpen(false);
-    if (!canViewFinancePortal) {
-      router.replace(getDefaultPortalForRole(currentRole));
-    } else {
-      router.replace('/finance');
-    }
   };
 
   // Toast notifications
@@ -146,21 +105,24 @@ export default function PayrollPage() {
   };
 
   const loadData = async (monthVal = selectedMonth) => {
-    if (currentRole && !canViewFinancePortal) return;
+    if (!canViewFinancePortal) return;
     try {
       const opts = {
         status: 'APPROVED' as const,
         month: monthVal !== 'all' ? monthVal : undefined,
       };
 
-      const [loadedSummary, loadedSettings, loadedCycles, loadedSystemSettings] = await Promise.all([
+      const [loadedSummary, loadedSettings, loadedCycles, loadedSystemSettings, hierarchy] = await Promise.all([
         getPayrollDisbursalSummary(opts),
         getPayrollSettings(),
         getHistoricalPayrollCycles('APPROVED'),
         getSystemSettings(),
+        getHierarchyData(),
       ]);
       setSummary(loadedSummary);
       setSettings(loadedSettings);
+      setAllDepartments(hierarchy.departments || []);
+      setAllFaculties(hierarchy.faculties || []);
       setCurrency(loadedSystemSettings.base_currency);
       setExchangeRate(loadedSystemSettings.exchange_rate);
       setIqdRoundingStep(loadedSystemSettings.iqd_cash_rounding_step ?? 250);
@@ -177,6 +139,7 @@ export default function PayrollPage() {
 
   // Realtime subscription for requests/timesheets changes so Finance updates instantly
   useEffect(() => {
+    if (!canViewFinancePortal) return;
     loadData(selectedMonth);
 
     const supabase = createClient();
@@ -194,11 +157,11 @@ export default function PayrollPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [selectedMonth]);
+  }, [selectedMonth, canViewFinancePortal]);
 
   // Handle URL action triggers from sidebar navigation (?action=cycle | currency | report | export)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (!canViewFinancePortal || typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const action = params.get('action');
     if (action === 'cycle' && canManageCycles) {
@@ -210,25 +173,45 @@ export default function PayrollPage() {
     } else if (action === 'export' && canExportCSV) {
       handleExportCSV();
     }
-  }, [canManageCycles, canViewCurrency, canGenerateReport, canExportCSV]);
+  }, [canViewFinancePortal, canManageCycles, canViewCurrency, canGenerateReport, canExportCSV]);
 
-  // Filter departments based on canViewAllDepartments permission or Central Finance roles
+  // Filter departments strictly based on can_view_all_departments (fail closed when false and no dept/faculty scope)
   const effectiveDepartments = useMemo(() => {
-    if (
-      canViewAllDepartments ||
-      session.isSuperAdmin ||
-      currentRole === 'ACCOUNTANT' ||
-      canViewFinance
-    ) {
+    if (canViewAllDepartments || session.isSuperAdmin) {
       return summary.departments;
     }
     const allowedDeptIds = new Set<string>();
-    if (Array.isArray(session.user?.department_ids)) {
-      session.user.department_ids.forEach((id) => allowedDeptIds.add(id));
+    if (session.user?.department_id) {
+      allowedDeptIds.add(session.user.department_id);
     }
-    if (allowedDeptIds.size === 0) return summary.departments;
+    if (Array.isArray(session.user?.department_ids)) {
+      session.user.department_ids.forEach((id) => {
+        if (id) allowedDeptIds.add(id);
+      });
+    }
+    if (Array.isArray(session.user?.managed_department_ids)) {
+      session.user.managed_department_ids.forEach((id) => {
+        if (id) allowedDeptIds.add(id);
+      });
+    }
+    if (session.hasRole?.('DEAN')) {
+      const deanFacultyIds = new Set<string>(
+        [
+          session.user?.managed_faculty_id,
+          ...allFaculties
+            .filter((f) => session.user?.id && f.dean_user_id === session.user.id)
+            .map((f) => f.id),
+        ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      );
+      allDepartments.forEach((d) => {
+        if (d.faculty_id && deanFacultyIds.has(d.faculty_id)) {
+          allowedDeptIds.add(d.id);
+        }
+      });
+    }
+    if (allowedDeptIds.size === 0) return [];
     return summary.departments.filter((d) => allowedDeptIds.has(d.id));
-  }, [summary.departments, canViewAllDepartments, session.isSuperAdmin, session.user, currentRole, canViewFinance]);
+  }, [summary.departments, canViewAllDepartments, session, allDepartments, allFaculties]);
 
   // Single Source of Truth: synchronize KPI cards with the exact department dataset
   const effectiveSummary = useMemo(() => {
@@ -284,7 +267,7 @@ export default function PayrollPage() {
 
   // Handle Export CSV
   const handleExportCSV = () => {
-    if (!canExportPayroll) return;
+    if (!canExportCSV) return;
     exportPayrollToCSV(effectiveDepartments, currency, exchangeRate, iqdRoundingStep);
     showToast(
       'Payroll Export Downloaded',
@@ -312,12 +295,26 @@ export default function PayrollPage() {
 
   // Handle Save Currency Settings from Modal
   const handleSaveCurrencySettings = async (newExchangeRate: number) => {
-    setExchangeRate(newExchangeRate);
-    await updateSystemSettings({ exchange_rate: newExchangeRate });
-    showToast(
-      'Currency Settings Saved',
-      `Exchange rate updated to ${newExchangeRate} IQD / $100`
-    );
+    try {
+      const res = await fetch('/api/currency-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exchange_rate: newExchangeRate }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        showToast('Currency Update Failed', json?.error || `HTTP ${res.status}`);
+        return;
+      }
+      setExchangeRate(newExchangeRate);
+      showToast(
+        'Currency Settings Saved',
+        `Exchange rate updated to ${newExchangeRate} IQD / $100`
+      );
+    } catch (err) {
+      console.error('Failed to save currency settings:', err);
+      showToast('Currency Update Failed', 'Unable to save exchange rate.');
+    }
   };
 
   // Handle Print Cash Slips & Mark Paid in database
@@ -373,33 +370,46 @@ export default function PayrollPage() {
     }
   };
 
-  // If unauthorized user lands on /finance, don't show the finance portal dashboard
-  if (currentRole && !canViewFinancePortal) {
+  // Render explicit 403 Access Denied screen (no blank page or self-redirect loop)
+  if (sessionChecked && !canViewFinancePortal) {
     return (
-      <div className="min-h-screen bg-[#f8f9ff]">
-        <CurrencySettingsModal
-          isOpen={isCurrencySettingsModalOpen}
-          onClose={handleCloseCurrencyModal}
-          exchangeRate={exchangeRate}
-          onSave={handleSaveCurrencySettings}
-          financeCanEditExchange={financeCanEditExchange}
-        />
-        <CycleSettingsModal
-          isOpen={isCycleSettingsModalOpen}
-          onClose={handleCloseCycleModal}
-          settings={settings}
-          onSave={handleSaveCycleSettings}
-        />
-        <PayrollReportModal
-          summary={{ ...summary, departments: effectiveDepartments }}
-          isOpen={isReportModalOpen && canGenerateReport}
-          onClose={handleCloseReportModal}
-          onExportCSV={handleExportCSV}
-          currency={currency}
-          exchangeRate={exchangeRate}
-          roundingStep={iqdRoundingStep}
-          isCycleLocked={settings.is_locked}
-        />
+      <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
+        <Sidebar activeRole={currentRole} />
+        <div className="portal-content-offset flex-1 flex flex-col">
+          <Header
+            breadcrumbCategory="TIU Central Finance"
+            breadcrumbPage="Access Denied"
+            activeViewLabel={session.activeViewLabel || currentRole}
+          />
+          <main className="flex-1 flex items-center justify-center p-8 pt-24">
+            <div className="max-w-2xl w-full bg-white rounded-3xl shadow-xl border border-red-200 p-8 sm:p-10 text-center relative overflow-hidden">
+              <div className="w-16 h-16 rounded-2xl bg-red-50 text-[#ba1a1a] flex items-center justify-center mx-auto mb-5 border border-red-200 shadow-sm">
+                <ShieldAlert className="w-8 h-8" />
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 text-red-800 text-xs font-bold uppercase tracking-wider mb-3 border border-red-200">
+                <Lock className="w-3.5 h-3.5 text-[#ba1a1a]" />
+                403 Forbidden • Finance Clearance Required
+              </div>
+              <h1 className="font-headline text-2xl sm:text-3xl font-extrabold text-[#0b1c30] tracking-tight mb-3">
+                Payroll &amp; Finance Portal Access Blocked
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed mb-6 max-w-lg mx-auto">
+                You are currently signed in with the <strong className="text-slate-900 font-semibold">{session.activeViewLabel || currentRole}</strong> role.
+                The Payroll &amp; Finance portal requires the{' '}
+                <code className="bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded font-mono text-xs">can_view_finance</code> permission.
+              </p>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2 border-t border-slate-100">
+                <Link
+                  href="/"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 transition-colors shadow-2xs"
+                >
+                  <ArrowLeft className="w-4 h-4 text-slate-400" />
+                  <span>Return to Authorized Portal</span>
+                </Link>
+              </div>
+            </div>
+          </main>
+        </div>
       </div>
     );
   }
@@ -491,10 +501,11 @@ export default function PayrollPage() {
 
       {/* Report Modal */}
       <PayrollReportModal
-        summary={{ ...summary, departments: effectiveDepartments }}
+        summary={effectiveSummary}
         isOpen={isReportModalOpen && canGenerateReport}
         onClose={handleCloseReportModal}
-        onExportCSV={handleExportCSV}
+        onExportCSV={canExportCSV ? handleExportCSV : undefined}
+        canExportCSV={canExportCSV}
         currency={currency}
         exchangeRate={exchangeRate}
         roundingStep={iqdRoundingStep}
@@ -536,7 +547,7 @@ export default function PayrollPage() {
         onClose={handleCloseCurrencyModal}
         exchangeRate={exchangeRate}
         onSave={handleSaveCurrencySettings}
-        financeCanEditExchange={financeCanEditExchange}
+        financeCanEditExchange={canEditCurrency}
       />
 
       {/* Floating Toast Notification */}

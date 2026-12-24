@@ -365,19 +365,16 @@ function formatSignedNumber(n: number, decimals = 0): string {
 
 export default function ReportsPage() {
   const { user, role, isSuperAdmin, hasPermission, activeViewLabel } = useSession();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   const activeRole = role || 'TEACHER';
+  const sessionChecked = Boolean(user || role) || mounted;
 
   const isAuthorized =
-    isSuperAdmin ||
-    activeRole === 'SUPER_ADMIN' ||
-    activeRole === 'IT_ADMIN' ||
-    activeRole === 'COORDINATOR' ||
-    activeRole === 'ACCOUNTANT' ||
-    activeRole === 'HOD' ||
-    (Array.isArray(user?.roles) && user.roles.includes('HOD')) ||
-    hasPermission?.('can_export_payroll') ||
-    user?.custom_permissions?.['can_export_payroll'] === true ||
-    user?.custom_permissions?.['can_view_reports'] === true;
+    isSuperAdmin || (hasPermission?.('can_export_payroll') ?? false);
 
   // Period & Cycle State — defaults to Active Cycle
   const [period, setPeriod] = useState<PeriodType>('active_cycle');
@@ -1007,7 +1004,7 @@ export default function ReportsPage() {
   };
 
   // Unauthorized view
-  if (role && !isAuthorized) {
+  if (sessionChecked && !isAuthorized) {
     return (
       <div className="min-h-screen bg-[#f8f9ff] flex flex-col justify-between">
         <Sidebar activeRole={activeRole} />
@@ -1030,13 +1027,15 @@ export default function ReportsPage() {
                 Reports &amp; Analytics Access Blocked
               </h1>
               <p className="text-sm text-slate-500 max-w-md mx-auto mb-6">
-                You do not possess the required clearance to access executive reporting and analytical dashboards.
+                You do not possess the required clearance (
+                <code className="font-mono text-xs bg-slate-100 px-1 py-0.5 rounded">can_export_payroll</code>
+                ) to access executive reporting and analytical dashboards.
               </p>
               <Link
-                href="/admin/structure"
+                href="/"
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#540225] hover:bg-[#721c3b] text-white text-xs font-bold transition-all shadow-sm"
               >
-                Return to Academic Structure
+                Return to Authorized Portal
               </Link>
             </div>
           </main>

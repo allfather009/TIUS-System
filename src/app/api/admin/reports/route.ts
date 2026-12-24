@@ -306,27 +306,22 @@ export async function GET(request: NextRequest) {
     const { session } = auth;
     const caller = session.user;
 
-    const isGlobalViewer =
-      caller.roles.some((r) =>
-        ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(r)
-      ) || hasEffectivePermission(session, 'can_view_all_departments');
-
-    const isAllowed =
-      isGlobalViewer ||
-      caller.roles.includes('HOD') ||
-      hasEffectivePermission(session, 'can_export_payroll') ||
-      hasEffectivePermission(session, 'can_view_reports');
+    const isSuperAdmin = caller.roles.includes('SUPER_ADMIN');
+    const isAllowed = hasEffectivePermission(session, 'can_export_payroll');
 
     if (!isAllowed) {
       return NextResponse.json(
         {
           success: false,
           error:
-            'Forbidden: Reports & Analytics requires administrative, coordinator, finance, or HoD access.',
+            'Forbidden: Reports & Analytics permission (can_export_payroll) is required.',
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );
     }
+
+    const isGlobalViewer =
+      isSuperAdmin || hasEffectivePermission(session, 'can_view_all_departments');
 
     const searchParams = request.nextUrl.searchParams;
     const periodParamRaw = (searchParams.get('period') || 'all').toLowerCase().trim();
@@ -491,11 +486,52 @@ export async function GET(request: NextRequest) {
       }
     });
 
-    // 3. Role Scoping for HOD (supports dual Dean + HoD users as well, fail closed)
-    const isHod = !isGlobalViewer && caller.roles.includes('HOD');
-    const allowedDeptIds = new Set<string>(caller.managed_department_ids);
+    // 3. Department Scoping when !can_view_all_departments (for ALL non-SUPER_ADMIN roles, fail closed)
+    const isScopedToDept = !isGlobalViewer;
+    const allowedDeptIds = new Set<string>();
 
-    if (isHod && departmentParam && departmentParam.toLowerCase() !== 'all') {
+    if (isScopedToDept) {
+      const hasHodRole = caller.roles.includes('HOD');
+      const hasDeanRole = caller.roles.includes('DEAN');
+
+      if (hasHodRole) {
+        for (const dId of caller.managed_department_ids) {
+          if (dId) allowedDeptIds.add(dId);
+        }
+      }
+      if (hasDeanRole) {
+        const deanFacultyIds = new Set<string>(
+          [
+            caller.managed_faculty_id,
+            ...(facultiesRaw || [])
+              .filter((f) => f.dean_user_id === caller.id)
+              .map((f) => f.id),
+          ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        );
+        for (const d of departmentsRaw || []) {
+          if (d.faculty_id && deanFacultyIds.has(d.faculty_id)) {
+            allowedDeptIds.add(d.id);
+          }
+        }
+      }
+      if (!hasHodRole && !hasDeanRole) {
+        const callerRow = (usersRaw || []).find((u) => u.id === caller.id);
+        const callerDeptIds = Array.isArray(callerRow?.department_ids)
+          ? callerRow.department_ids
+          : [];
+        for (const dId of [
+          caller.department_id,
+          ...callerDeptIds,
+          ...caller.managed_department_ids,
+        ]) {
+          if (typeof dId === 'string' && dId.trim().length > 0) {
+            allowedDeptIds.add(dId.trim());
+          }
+        }
+      }
+    }
+
+    if (isScopedToDept && departmentParam && departmentParam.toLowerCase() !== 'all') {
       const matchesAllowedDept = (departmentsRaw || []).some(
         (d) =>
           allowedDeptIds.has(d.id) &&
@@ -506,7 +542,7 @@ export async function GET(request: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            error: 'Forbidden: Requested department is outside your HoD scope.',
+            error: 'Forbidden: Requested department is outside your authorized scope.',
           },
           { status: 403, headers: NO_CACHE_HEADERS }
         );
@@ -523,7 +559,7 @@ export async function GET(request: NextRequest) {
     ]);
 
     const availableDepartments = (departmentsRaw || [])
-      .filter((d) => !isHod || allowedDeptIds.has(d.id))
+      .filter((d) => !isScopedToDept || allowedDeptIds.has(d.id))
       .map((d) => {
         const facName = facultyMap.get(d.faculty_id) || 'Faculty of Engineering';
         const isAcademic = facName !== 'Administrative Affairs' && !NON_ACADEMIC_NAMES.has(d.name);
@@ -593,8 +629,8 @@ export async function GET(request: NextRequest) {
         overrideCycle?: { key: string; startDate: string; endDate: string; isActive: boolean } | null;
       }
     ): boolean => {
-      // A. Always enforce HoD scoping
-      if (isHod && !allowedDeptIds.has(meta.deptId)) {
+      // A. Always enforce department scoping when !can_view_all_departments
+      if (isScopedToDept && !allowedDeptIds.has(meta.deptId)) {
         return false;
       }
 
@@ -733,7 +769,7 @@ export async function GET(request: NextRequest) {
     ensureCycleCatalogEntry(prevCycleKey);
 
     for (const { t, meta } of enrichedTimesheets) {
-      if (isHod && !allowedDeptIds.has(meta.deptId)) continue;
+      if (isScopedToDept && !allowedDeptIds.has(meta.deptId)) continue;
       const effKey = resolveEffectivePayrollCycleKey(t);
       if (!effKey) continue;
       const entry = ensureCycleCatalogEntry(effKey);
@@ -1591,7 +1627,7 @@ export async function GET(request: NextRequest) {
             periodWeeks,
           },
           userRole: caller.role,
-          isScopedToDept: isHod,
+          isScopedToDept,
         },
       },
       { headers: NO_CACHE_HEADERS }

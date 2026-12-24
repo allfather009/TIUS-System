@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import crypto from 'node:crypto';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
 import {
@@ -24,31 +25,22 @@ export async function GET(req: NextRequest) {
     }
 
     const { session } = auth;
-    const isGlobalViewer =
-      session.user.roles.some((r) =>
-        ['SUPER_ADMIN', 'IT_ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(r)
-      ) ||
-      hasEffectivePermission(session, 'can_manage_roles') ||
-      hasEffectivePermission(session, 'can_manage_structure') ||
-      hasEffectivePermission(session, 'can_view_all_departments');
-
-    const isHod = !isGlobalViewer && session.user.roles.includes('HOD');
-
-    if (!isGlobalViewer && !isHod) {
+    if (!hasEffectivePermission(session, 'can_manage_roles')) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Forbidden: Insufficient permissions to view the staff directory.',
+          error: 'Forbidden: Manage User Roles permission is required to view the user governance directory.',
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );
     }
 
     const admin = createAdminClient();
-    const [{ data, error }, { data: faculties }, { data: deptHeads }] = await Promise.all([
+    const [{ data, error }, { data: faculties }, { data: deptHeads }, { data: allDepts }] = await Promise.all([
       admin.from('users').select('*, department:departments(*)').order('name'),
-      admin.from('faculties').select('id, dean_user_id').not('dean_user_id', 'is', null),
+      admin.from('faculties').select('id, dean_user_id'),
       admin.from('department_heads').select('user_id, department_id'),
+      admin.from('departments').select('id, faculty_id'),
     ]);
 
     if (error) {
@@ -88,28 +80,275 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    const allowedDeptIds = new Set<string>(session.user.managed_department_ids);
-    const resultUsers = isHod
-      ? enriched.filter((u: any) => {
-          if (allowedDeptIds.size === 0) return false;
-          if (u.department_id && allowedDeptIds.has(u.department_id)) return true;
-          if (
-            Array.isArray(u.department_ids) &&
-            u.department_ids.some((dId: string) => allowedDeptIds.has(dId))
-          ) {
-            return true;
+    const isSuperAdmin = session.user.roles.includes('SUPER_ADMIN');
+    const canViewAllDepartments =
+      isSuperAdmin || hasEffectivePermission(session, 'can_view_all_departments');
+
+    let resultUsers = enriched;
+    if (!canViewAllDepartments) {
+      const allowedDeptIds = new Set<string>();
+      const callerRecord = enriched.find((u: any) => u.id === session.user.id);
+      if (session.user.roles.includes('HOD')) {
+        for (const dId of session.user.managed_department_ids) {
+          if (dId) allowedDeptIds.add(dId);
+        }
+      }
+      if (session.user.roles.includes('DEAN')) {
+        const deanFacIds = new Set<string>(
+          [
+            session.user.managed_faculty_id,
+            ...(faculties || [])
+              .filter((f: { id: string; dean_user_id: string | null }) => f.dean_user_id === session.user.id)
+              .map((f: { id: string }) => f.id),
+          ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        );
+        for (const d of allDepts || []) {
+          if (d.faculty_id && deanFacIds.has(d.faculty_id)) {
+            allowedDeptIds.add(d.id);
           }
-          if (
-            Array.isArray(u.managed_department_ids) &&
-            u.managed_department_ids.some((dId: string) => allowedDeptIds.has(dId))
-          ) {
-            return true;
+        }
+      }
+      if (!session.user.roles.includes('HOD') && !session.user.roles.includes('DEAN')) {
+        const callerDeptIds = Array.isArray(callerRecord?.department_ids) ? callerRecord.department_ids : [];
+        for (const dId of [
+          session.user.department_id,
+          ...callerDeptIds,
+          ...session.user.managed_department_ids,
+        ]) {
+          if (typeof dId === 'string' && dId.trim().length > 0) {
+            allowedDeptIds.add(dId.trim());
           }
-          return false;
-        })
-      : enriched;
+        }
+      }
+
+      resultUsers = enriched.filter((u: any) => {
+        if (allowedDeptIds.size === 0) return false;
+        if (u.department_id && allowedDeptIds.has(u.department_id)) return true;
+        if (
+          Array.isArray(u.department_ids) &&
+          u.department_ids.some((dId: string) => allowedDeptIds.has(dId))
+        ) {
+          return true;
+        }
+        if (
+          Array.isArray(u.managed_department_ids) &&
+          u.managed_department_ids.some((dId: string) => allowedDeptIds.has(dId))
+        ) {
+          return true;
+        }
+        return false;
+      });
+    }
 
     return NextResponse.json({ success: true, data: resultUsers }, { headers: NO_CACHE_HEADERS });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ success: false, error: msg }, { status: 500, headers: NO_CACHE_HEADERS });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    if (!hasEffectivePermission(session, 'can_manage_roles')) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only authorized role managers or Super Admin can create user accounts.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      body = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json(
+        { success: false, error: 'Invalid JSON request body.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!name || !email) {
+      return NextResponse.json(
+        { success: false, error: 'Name and institutional email are required.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const caller = session.user;
+    const callerIsSuperAdmin = caller.roles.includes('SUPER_ADMIN');
+
+    const normalizedRoles: UserRole[] = normalizeRolesArray(
+      typeof body.role === 'string' ? body.role : 'TEACHER',
+      Array.isArray(body.roles) ? (body.roles as string[]) : undefined
+    );
+    const effectiveRoles: UserRole[] = normalizedRoles.length > 0 ? normalizedRoles : ['TEACHER'];
+
+    if (effectiveRoles.includes('SUPER_ADMIN') && !callerIsSuperAdmin) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Super Admin can create a Super Admin account.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const admin = createAdminClient();
+    const { data: existingByEmail } = await admin
+      .from('users')
+      .select('id')
+      .ilike('email', email)
+      .maybeSingle();
+
+    if (existingByEmail?.id) {
+      return NextResponse.json(
+        { success: false, error: `A user with email "${email}" already exists.` },
+        { status: 409, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const canonicalRole = resolveCanonicalPrimaryRole(effectiveRoles);
+    const hasHod = effectiveRoles.includes('HOD');
+    const hasDean = effectiveRoles.includes('DEAN');
+
+    let resolvedDeptId: string | null =
+      typeof body.department_id === 'string' && body.department_id.trim()
+        ? body.department_id.trim()
+        : Array.isArray(body.department_ids) &&
+          typeof body.department_ids[0] === 'string' &&
+          body.department_ids[0].trim()
+        ? body.department_ids[0].trim()
+        : null;
+
+    let resolvedManagedIds: string[] = [];
+    if (hasHod) {
+      const rawManaged: unknown[] = Array.isArray(body.managed_department_ids)
+        ? body.managed_department_ids
+        : Array.isArray(body.department_ids)
+        ? body.department_ids
+        : resolvedDeptId
+        ? [resolvedDeptId]
+        : [];
+      resolvedManagedIds = Array.from(
+        new Set(
+          rawManaged.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        )
+      ).slice(0, 2);
+      if (!resolvedDeptId && resolvedManagedIds.length > 0) {
+        resolvedDeptId = resolvedManagedIds[0];
+      }
+    }
+
+    const resolvedFacultyId =
+      hasDean && typeof body.managed_faculty_id === 'string' && body.managed_faculty_id.trim()
+        ? body.managed_faculty_id.trim()
+        : null;
+
+    const newId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const insertPayload: Record<string, unknown> = {
+      id: newId,
+      name,
+      email,
+      role: canonicalRole,
+      roles: effectiveRoles,
+      department_id: resolvedDeptId,
+      department_ids: hasHod ? resolvedManagedIds : resolvedDeptId ? [resolvedDeptId] : [],
+      managed_department_ids: resolvedManagedIds,
+      managed_faculty_id: resolvedFacultyId,
+      academic_title:
+        typeof body.academic_title === 'string' && body.academic_title.trim()
+          ? body.academic_title.trim()
+          : 'Lecturer',
+      employment_type:
+        body.employment_type === 'PART_TIME' ? 'PART_TIME' : 'FULL_TIME',
+      hourly_rate:
+        body.hourly_rate !== undefined && body.hourly_rate !== null && Number.isFinite(Number(body.hourly_rate))
+          ? Number(body.hourly_rate)
+          : 35.0,
+      max_weekly_hours:
+        body.max_weekly_hours !== undefined && body.max_weekly_hours !== null && Number.isFinite(Number(body.max_weekly_hours))
+          ? Number(body.max_weekly_hours)
+          : 8.0,
+      staff_id:
+        typeof body.staff_id === 'string' && body.staff_id.trim()
+          ? body.staff_id.trim()
+          : `TIU-${Math.floor(1000 + Math.random() * 9000)}`,
+      is_active: body.is_active !== undefined ? Boolean(body.is_active) : true,
+      custom_permissions:
+        body.custom_permissions &&
+        typeof body.custom_permissions === 'object' &&
+        !Array.isArray(body.custom_permissions)
+          ? body.custom_permissions
+          : {},
+      created_at: now,
+      updated_at: now,
+    };
+
+    const { data: createdUser, error: insertErr } = await admin
+      .from('users')
+      .insert([insertPayload])
+      .select('*, department:departments(*)')
+      .maybeSingle();
+
+    if (insertErr || !createdUser) {
+      return NextResponse.json(
+        { success: false, error: insertErr?.message || 'Failed to create user.' },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    if (hasHod && resolvedManagedIds.length > 0) {
+      for (const deptId of resolvedManagedIds) {
+        await admin
+          .from('department_heads')
+          .upsert({ department_id: deptId, user_id: newId }, { onConflict: 'department_id,user_id' });
+      }
+    }
+
+    if (hasDean && resolvedFacultyId) {
+      await admin
+        .from('faculties')
+        .update({ dean_user_id: newId })
+        .eq('id', resolvedFacultyId);
+    }
+
+    await logAuditEvent({
+      action_type: 'USER_CREATED',
+      category: 'GOVERNANCE',
+      entity_type: 'user',
+      entity_id: String(createdUser.id),
+      actor_id: caller.id,
+      actor_name: caller.name,
+      actor_email: caller.email,
+      actor_role: caller.role,
+      target_label: createdUser.name,
+      summary: `Created staff user account for ${createdUser.name} (${effectiveRoles.join(' + ')})`,
+      old_values: {},
+      new_values: {
+        role: createdUser.role,
+        roles: effectiveRoles,
+        name: createdUser.name,
+        email: createdUser.email,
+        academic_title: createdUser.academic_title,
+        hourly_rate: createdUser.hourly_rate,
+      },
+    });
+
+    return NextResponse.json(
+      { success: true, data: createdUser, user: createdUser },
+      { status: 201, headers: NO_CACHE_HEADERS }
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ success: false, error: msg }, { status: 500, headers: NO_CACHE_HEADERS });
@@ -124,16 +363,13 @@ export async function PATCH(req: NextRequest) {
     }
 
     const { session } = auth;
-    const canManageUsers =
-      session.user.roles.includes('SUPER_ADMIN') ||
-      session.user.roles.includes('IT_ADMIN') ||
-      hasEffectivePermission(session, 'can_manage_roles');
+    const canManageUsers = hasEffectivePermission(session, 'can_manage_roles');
 
     if (!canManageUsers) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Forbidden: Only Super Admin, IT Admin, or authorized role managers can update users.',
+          error: 'Forbidden: Only Super Admin or authorized role managers can update users.',
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );
@@ -153,6 +389,7 @@ export async function PATCH(req: NextRequest) {
       academic_title,
       hourly_rate,
       max_weekly_hours,
+      is_active,
     } = body;
     const targetUserId = userId || id;
 
@@ -193,6 +430,16 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    if (targetEffectiveRoles.includes('SUPER_ADMIN') && is_active === false) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Super Admin accounts cannot be deactivated.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     // Resolve normalized roles array + canonical primary role
     const normalizedRoles: UserRole[] =
       roles !== undefined || role !== undefined
@@ -207,6 +454,31 @@ export async function PATCH(req: NextRequest) {
         },
         { status: 403, headers: NO_CACHE_HEADERS }
       );
+    }
+
+    // Prevent self-deactivation or self-demotion
+    if (String(targetUserId) === String(caller.id)) {
+      if (is_active === false) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Cannot deactivate your own currently active account.',
+          },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
+      const prevRoleSet = new Set(targetEffectiveRoles);
+      const nextRoleSet = new Set(normalizedRoles);
+      const removedAnyOwnRole = Array.from(prevRoleSet).some((r) => !nextRoleSet.has(r));
+      if (removedAnyOwnRole) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Cannot demote or remove your own currently active role.',
+          },
+          { status: 400, headers: NO_CACHE_HEADERS }
+        );
+      }
     }
 
     const canonicalRole = resolveCanonicalPrimaryRole(normalizedRoles);
@@ -272,6 +544,7 @@ export async function PATCH(req: NextRequest) {
     if (academic_title !== undefined) updatePayload.academic_title = academic_title;
     if (hourly_rate !== undefined && hourly_rate !== null) updatePayload.hourly_rate = Number(hourly_rate);
     if (max_weekly_hours !== undefined) updatePayload.max_weekly_hours = Number(max_weekly_hours);
+    if (typeof is_active === 'boolean') updatePayload.is_active = is_active;
 
     const { data: updatedUser, error: updateErr } = await admin
       .from('users')
@@ -387,6 +660,9 @@ export async function PATCH(req: NextRequest) {
     if (oldUser.managed_faculty_id !== resolvedFacultyId) {
       diffParts.push(`Faculty: ${oldUser.managed_faculty_id || 'None'} → ${resolvedFacultyId || 'None'}`);
     }
+    if (typeof is_active === 'boolean' && Boolean(oldUser.is_active !== false) !== is_active) {
+      diffParts.push(`Account: ${oldUser.is_active !== false ? 'Active' : 'Inactive'} → ${is_active ? 'Active' : 'Inactive'}`);
+    }
 
     const diffSummary =
       diffParts.length > 0
@@ -431,6 +707,130 @@ export async function PATCH(req: NextRequest) {
       { success: true, data: updatedUser },
       { headers: NO_CACHE_HEADERS }
     );
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ success: false, error: msg }, { status: 500, headers: NO_CACHE_HEADERS });
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const auth = await requireAuthenticatedSession(req);
+    if (!auth.ok) {
+      return auth.response;
+    }
+
+    const { session } = auth;
+    if (!hasEffectivePermission(session, 'can_manage_roles')) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Super Admin or authorized role managers can delete user accounts.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const { searchParams } = new URL(req.url);
+    let targetUserId = (searchParams.get('id') || searchParams.get('userId') || '').trim();
+    if (!targetUserId) {
+      try {
+        const body = (await req.json()) as Record<string, unknown>;
+        if (body && typeof body === 'object') {
+          const rawId = body.userId || body.id;
+          if (typeof rawId === 'string') targetUserId = rawId.trim();
+        }
+      } catch {
+        // Optional body
+      }
+    }
+
+    if (!targetUserId) {
+      return NextResponse.json(
+        { success: false, error: 'Target userId is required.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const caller = session.user;
+    if (targetUserId === caller.id) {
+      return NextResponse.json(
+        { success: false, error: 'Cannot delete your own currently active account.' },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const admin = createAdminClient();
+    const { data: targetUser, error: fetchErr } = await admin
+      .from('users')
+      .select('*')
+      .eq('id', targetUserId)
+      .maybeSingle();
+
+    if (fetchErr || !targetUser) {
+      return NextResponse.json(
+        { success: false, error: fetchErr?.message || 'User not found.' },
+        { status: 404, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const callerIsSuperAdmin = caller.roles.includes('SUPER_ADMIN');
+    const targetEffectiveRoles = getEffectiveRoles(targetUser);
+    if (targetEffectiveRoles.includes('SUPER_ADMIN') && !callerIsSuperAdmin) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Forbidden: Only Super Admin can delete a Super Admin account.',
+        },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    // Clear leadership links before deleting the user row
+    await Promise.all([
+      admin.from('department_heads').delete().eq('user_id', targetUserId),
+      admin.from('faculties').update({ dean_user_id: null }).eq('dean_user_id', targetUserId),
+    ]);
+
+    const { error: deleteErr } = await admin.from('users').delete().eq('id', targetUserId);
+    if (deleteErr) {
+      if (deleteErr.code === '23503') {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Cannot delete "${targetUser.name || 'this user'}" because they are referenced by existing timesheet or academic records.`,
+          },
+          { status: 409, headers: NO_CACHE_HEADERS }
+        );
+      }
+      return NextResponse.json(
+        { success: false, error: deleteErr.message },
+        { status: 500, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    await logAuditEvent({
+      action_type: 'USER_DELETED',
+      category: 'GOVERNANCE',
+      entity_type: 'user',
+      entity_id: targetUserId,
+      actor_id: caller.id,
+      actor_name: caller.name,
+      actor_email: caller.email,
+      actor_role: caller.role,
+      target_label: targetUser.name || 'Staff User',
+      summary: `Deleted user account for ${targetUser.name || 'user'} (${targetEffectiveRoles.join(' + ') || targetUser.role || 'User'})`,
+      old_values: {
+        id: targetUser.id,
+        name: targetUser.name,
+        email: targetUser.email,
+        role: targetUser.role,
+        roles: targetEffectiveRoles,
+      },
+      new_values: {},
+    });
+
+    return NextResponse.json({ success: true }, { headers: NO_CACHE_HEADERS });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ success: false, error: msg }, { status: 500, headers: NO_CACHE_HEADERS });

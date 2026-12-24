@@ -17,6 +17,7 @@ interface PayrollReportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onExportCSV?: () => void;
+  canExportCSV?: boolean;
   currency?: 'USD' | 'IQD';
   exchangeRate?: number;
   roundingStep?: number;
@@ -28,6 +29,7 @@ export function PayrollReportModal({
   isOpen,
   onClose,
   onExportCSV,
+  canExportCSV = false,
   currency = 'USD',
   exchangeRate = 152000,
   roundingStep = 250,
@@ -158,8 +160,14 @@ export function PayrollReportModal({
     }
   };
 
-  // Dedicated CSV export handler based on active tab
+  // Dedicated CSV export handler based on active tab (calls onExportCSV alone when provided to avoid double download)
   const handleExportCSVInternal = () => {
+    if (!canExportCSV) return;
+    if (onExportCSV) {
+      onExportCSV();
+      return;
+    }
+
     const cleanCycleName = cycleName.replace(/[^a-zA-Z0-9_-]/g, '_');
 
     if (activeTab === 'roster') {
@@ -232,10 +240,6 @@ export function PayrollReportModal({
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
     }
-
-    if (onExportCSV) {
-      onExportCSV();
-    }
   };
 
   return (
@@ -283,14 +287,16 @@ export function PayrollReportModal({
               <span>Print / Save PDF</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportCSVInternal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer shadow-2xs"
-            >
-              <Download className="w-3.5 h-3.5 text-slate-500" />
-              <span>Export CSV</span>
-            </button>
+            {canExportCSV && (
+              <button
+                type="button"
+                onClick={handleExportCSVInternal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer shadow-2xs"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-500" />
+                <span>Export CSV</span>
+              </button>
+            )}
 
             <button
               type="button"

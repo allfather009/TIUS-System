@@ -4,6 +4,7 @@ import { PayrollSettings } from '@/types/database';
 import { logAuditEvent } from '@/lib/services/serverAuditService';
 import { ensureActiveCycleAndExpirePending } from '@/lib/services/serverBillingCycleService';
 import {
+  hasEffectivePermission,
   NO_CACHE_HEADERS,
   requireAuthenticatedSession,
 } from '@/lib/auth/session';
@@ -49,12 +50,7 @@ export async function POST(req: Request) {
     }
     const { session } = auth;
 
-    const rolesAsStrings = session.user.roles as string[];
-    const isAllowed =
-      rolesAsStrings.includes('SUPER_ADMIN') ||
-      rolesAsStrings.includes('ACCOUNTANT') ||
-      rolesAsStrings.includes('FINANCE') ||
-      session.user.custom_permissions?.can_lock_cycles === true;
+    const isAllowed = hasEffectivePermission(session, 'can_lock_cycles');
 
     if (!isAllowed) {
       return NextResponse.json(
